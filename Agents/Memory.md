@@ -48,8 +48,18 @@ The repository holds docs, the roadmap and the folder skeleton only. No code, no
 
 ## Recent changes
 
-- 2026-12-28: M0 done. Wrote `Docs/Architecture.md` and `Docs/Repo-Layout.md` first, then the folder skeleton, `.gitignore` (ignores `AGENTS.local.md`), root files, all 15 `Docs/` files, `AGENTS.md`, `AGENTS.local.md`, `Agents/Decisions.md`, `Agents/Memory.md`, `Agents/Roadmap.md` and the 9 research notes. One initial commit, no push. Reviewer agent findings and fixes: see the commit log and the M0 review note below.
+- 2026-12-28: M0 done. Wrote `Docs/Architecture.md` and `Docs/Repo-Layout.md` first, then the folder skeleton, `.gitignore` (ignores `AGENTS.local.md`), root files, all 15 `Docs/` files, `AGENTS.md`, `AGENTS.local.md`, `Agents/Decisions.md`, `Agents/Memory.md`, `Agents/Roadmap.md` and the 9 research notes. Initial commit `1a49226` (`docs: add M0 repo basis, roadmap and agent docs`), no push. M0 checklist ticked after the review fixes.
 
 ## Review log
 
-- M0 review: (filled in after the reviewer agent runs).
+- 2026-12-28, M0 review (fresh reviewer agent, no implementation context). Findings and fixes:
+  1. Reference loader named in `Agents/Research/inspiration-analysis.md`. Fixed: rewrote to generic wording; loader, repository and author are not named.
+  2. M0 checklist unticked while claiming done. Fixed: ticks added after the review fixes, this log filled.
+  3. "flyout" used alone in `Agents/Research/rendering-and-glass.md` and `Docs/Settings-and-Data.md`. Fixed: "Control Panel flyout" everywhere.
+  4. `Docs/Architecture.md` said `island_ui` applies to every surface including the dock, against D-002. Fixed: the D2D/DComp stack applies to every surface; the dock uses its own compact code and does not link `island_ui`.
+  5. `Agents/Research/apple-hig.md` lacked the `What we know` heading. Fixed: heading added.
+  6. Monitor placement of the launcher differed between `Docs/Architecture.md` and `Docs/Launcher.md`. Fixed: Architecture defers to `Docs/Launcher.md` for the launcher.
+  7. Performance overlay toggle location differed between `Docs/Performance.md` and `Docs/Settings-and-Data.md`. Fixed: About pane.
+  8. `Docs/Architecture.md` had no lifecycle sequence. Fixed: `Lifecycle` section added (startup, safe mode, shutdown).
+  9. Launcher history and action registry ownership not stated. Fixed: `launcher.json` added to the data table in `Docs/Settings-and-Data.md`; action registry owner `Src/launcher/` stated in `Docs/Launcher.md`.
+  10. `Docs/Design.md` draft numbers read as owner-set (24 px status item target, one-line title). Fixed: marked as draft theme-token values.

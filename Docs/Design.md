@@ -62,7 +62,7 @@ Status items are Wi-Fi, Bluetooth, battery and similar compact indicators.
 - Icon first, compact, with a state symbol for on and off.
 - Essential items get space first. When space is short, less important items collapse into an overflow menu.
 - Details open in a menu or a small anchored panel, not inline.
-- One status item is one compact target, at least 24 px at 100 % scale (larger in touch-friendly layouts if the theme sets it).
+- One status item is one compact target. The minimum target size is a theme token (draft value: 24 px at 100 % scale).
 
 ## Control Panel widgets
 
@@ -87,7 +87,7 @@ Live activities are ongoing tasks: downloads, transfers, timers, recording, medi
 
 ## Notifications
 
-- Short title, clear body. Titles fit on one line at the theme's notification text size.
+- Short title, clear body. The title should fit on one line at the theme's notification text size (a design goal, not a hard limit; long titles truncate with an ellipsis).
 - Actions do real work. Destructive actions are last and shown in red.
 - No duplicates: a repeated notification for the same item updates the shown card.
 - No sensitive data in previews; message bodies are shown as generic text until revealed.

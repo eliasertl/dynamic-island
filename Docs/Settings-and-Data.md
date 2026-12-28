@@ -9,7 +9,7 @@ The Control Panel flyout and the Settings window are different surfaces. Do not 
 | | Control Panel flyout | Settings window |
 | --- | --- | --- |
 | Opens from | The island or bar | Start menu, tray menu, or a gear button in the Control Panel flyout |
-| Form | Flyout panel with quick toggles and rearrangeable widgets | Separate window, resizable, with panes |
+| Form | Control Panel flyout with quick toggles and rearrangeable widgets | Separate window, resizable, with panes |
 | Holds | Quick toggles (Wi-Fi, Bluetooth, Night light, light/dark, airplane) and Control Panel widgets | Components, accounts, shortcuts, appearance, profiles, extension manager, updates, about |
 | Size | Grid of cells snapped to the desktop grid | Window |
 | State | Rearrange by drag; layout is saved | Opens on the last used pane; window title shows the pane |
@@ -47,6 +47,7 @@ Rules:
 | `widgets\` | Widget configuration and saved widget state. |
 | `history.json` | Notification history. |
 | `notes\` | Notes and scratchpad data. |
+| `launcher.json` | Launcher usage history and recent searches (clearable in the launcher UI). |
 | `accounts.json` | Account metadata only (no secrets: provider, account label, scopes, token reference). |
 
 `%LOCALAPPDATA%\dynamic-island\`

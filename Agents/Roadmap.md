@@ -36,10 +36,10 @@ Milestones M0 to M8. This file is binding for scope, version and done criteria.
   - All 15 `Docs/*.md` files, including `Docs/Design.md` and `Docs/Performance.md`.
   - `git init` and one initial commit.
 - Done criteria:
-  - [ ] Every folder and file in the plan exists; every doc is filled; no empty sections.
-  - [ ] `AGENTS.local.md` exists locally, is ignored, and no inspiration URL is in a tracked file.
-  - [ ] `Docs/Design.md` and `Agents/Research/apple-hig.md` exist; Roadmap.md has M0-M8 with checklists; Memory.md says M0 done, M1 next.
-  - [ ] One initial commit (plus at most one small review-fix commit); `git status` is clean; no CI workflow; no tag, push or release.
+  - [x] Every folder and file in the plan exists; every doc is filled; no empty sections.
+  - [x] `AGENTS.local.md` exists locally, is ignored, and no inspiration URL is in a tracked file.
+  - [x] `Docs/Design.md` and `Agents/Research/apple-hig.md` exist; Roadmap.md has M0-M8 with checklists; Memory.md says M0 done, M1 next.
+  - [x] One initial commit (plus at most one small review-fix commit); `git status` is clean; no CI workflow; no tag, push or release.
 - Release: no.
 
 ## M1 Core shell and renderer

@@ -35,7 +35,7 @@ These numbers are binding. A milestone does not pass if a number is not met.
 ## Performance overlay
 
 - Shows FPS, frame time in milliseconds, and the app's RAM, GPU and CPU use.
-- Lives in debug builds and can be turned on in Settings (Appearance or About).
+- Lives in debug builds and can be turned on in Settings > About.
 - The overlay itself must not change the measured numbers in idle state: it samples instead of redrawing every frame when the overlay is closed, and it stops sampling when hidden.
 
 ## Measuring

@@ -1,12 +1,12 @@
 # Inspiration Analysis
 
-Reference mod: see AGENTS.local.md. This file only describes it in general terms. Every internal detail below is marked "verify" until we read the reference source ourselves in the milestone that needs it.
+Reference mod: see AGENTS.local.md. This file only describes it in general terms. Every internal detail below is marked "verify" until we read the reference source ourselves in the milestone that needs it. The mod loader, the mod repository and the mod author are not named in tracked files.
 
 ## What we know
 
-- The reference is a Windhawk mod that turns the Windows 11 taskbar into a macOS-style island and dock. Windhawk is the mod loader; the mod itself is a single C++ file (verify exact structure).
-- The island runs in its own process (the mod's process), not inside `explorer.exe`. (verify)
-- The dock runs inside `explorer.exe`, injected by Windhawk. (verify)
+- The reference is a C++ mod for a Windows mod loader that turns the Windows 11 taskbar into a macOS-style island and dock. It is distributed as a single source file (verify exact structure).
+- The island runs in its own process, not inside `explorer.exe`. (verify)
+- The dock runs inside `explorer.exe`, injected by the mod loader. (verify)
 - It restyles and hides the real taskbar instead of only drawing on top. It hooks taskbar window procedures and paints over the taskbar area. (verify)
 - It uses window and taskbar events (WinEvent hooks, subclassing, taskbar messages) instead of polling timers. (verify)
 - It keeps the real tray icons by watching taskbar messages and moving/re-parenting the tray area instead of re-implementing tray icons. (verify)
@@ -25,12 +25,12 @@ Reference mod: see AGENTS.local.md. This file only describes it in general terms
 ## What we take, what we do differently
 
 - Take: two-location model (island in a normal process, dock in `explorer.exe`), event-driven updates, tray kept from the real taskbar.
-- Different: we ship a standalone app with its own installer (no Windhawk), our own `island_ui` toolkit on D2D/DComp, a notification replacement based on `UserNotificationListener` with the user's consent, Lua/native extensions, themes, settings, and a watchdog with safe mode.
+- Different: we ship a standalone app with its own installer (no mod loader), our own `island_ui` toolkit on D2D/DComp, a notification replacement based on `UserNotificationListener` with the user's consent, Lua/native extensions, themes, settings, and a watchdog with safe mode.
 - Lyrics are not in our product (see `Docs/Components.md`, "Not in the product").
 
 ## What to verify
 
-- Exact injection method Windhawk uses into `explorer.exe` and whether it needs admin rights.
+- Exact injection method the reference and its loader use into `explorer.exe`, and whether it needs admin rights.
 - Which taskbar windows and messages it hooks.
 - How it handles Explorer restarts and unhooking.
 - How it draws the island (renderer, blur technique).
@@ -40,6 +40,7 @@ Reference mod: see AGENTS.local.md. This file only describes it in general terms
 ## Constraints
 
 - The reference URL must never appear in a tracked file. Use "reference mod: see AGENTS.local.md".
+- Do not name the reference's loader, repository or author in tracked files.
 - No code is copied from the reference unless its license allows it and a decision records it.
 - Our own product rules win over the reference behavior (for example, we never fall back to native Windows banners).
 

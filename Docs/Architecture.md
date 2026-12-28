@@ -53,7 +53,7 @@ Dependency rule:
 
 ## Rendering
 
-All UI uses our own retained UI toolkit `island_ui` on Direct2D 1.3, DirectWrite, WIC and DirectComposition. There is no XAML, no WinUI and no WebView2. This applies to every surface, including the Settings window and the dock.
+All UI uses the same rendering stack: Direct2D 1.3, DirectWrite, WIC and DirectComposition. There is no XAML, no WinUI and no WebView2. In the app this stack is our own retained UI toolkit `island_ui`, used for every app surface including the Settings window. The dock inside Explorer uses its own compact D2D/DComp code and does not link `island_ui` (see D-002).
 
 - Every window is a DComp visual tree on a D2D device context.
 - Every rounded shape is drawn by the squircle primitive: a superellipse with continuous curvature. True circles are only for dots and radial gauges.
@@ -76,6 +76,29 @@ See `Docs/Performance.md` for the binding budget.
 | Settings window | `Src/shell/` | M4 |
 | Dock (inside Explorer) | `Hook/` | M5 |
 | Desktop widgets (below normal windows) | `Src/shell/`, `Src/widgets/` | M8 |
+
+## Lifecycle
+
+Startup order of `dynamic-island.exe`:
+
+1. Single-instance check (named mutex per user session). A second start focuses the running window and exits.
+2. Load `settings.json` and the active profile, theme and layouts. Missing files fall back to defaults; bad files log an error and fall back.
+3. Read and clear the crash flag. If it was set, enter safe mode: no hook and no extensions for this run.
+4. Register autostart if the setting says so.
+5. Start the IPC server (named pipe, shared memory) and the local HTTP server.
+6. Start the tray icon and the surfaces (island or bar, overlays).
+7. Start the watchdog, then the injector if the dock is enabled and the app is not in safe mode.
+8. Start the launcher input hook, the notification listener (if consented and registered) and the enabled components and extensions.
+
+Shutdown order (reverse):
+
+1. Stop extensions and components; stop the notification listener.
+2. Stop the launcher input hook.
+3. Send `unhook` to the hook and wait for the reply; stop the watchdog.
+4. Verify the taskbar is visible; restore it or restart Explorer only if it is not.
+5. Remove the tray icon, stop the HTTP server, flush and close the IPC server, save settings, exit.
+
+The hook writes the crash flag before attaching detours and clears it on clean exit. A crash of the hook alone does not set safe mode; the app sets the flag when the watchdog had to restore Explorer.
 
 ## Hook, injector, watchdog and safe mode
 
@@ -113,7 +136,7 @@ See `Docs/Performance.md` for the binding budget.
 
 ## Multi-monitor
 
-- The island and the dock run per monitor. The Settings window and the launcher overlay open on the monitor with focus or the primary monitor (per setting).
+- The island and the dock run per monitor. The launcher overlay opens on the monitor with focus (see `Docs/Launcher.md`). The Settings window opens on the primary monitor or the monitor with focus, per setting.
 - The Settings window has a primary monitor setting.
 - Desktop widgets (M8) snap to the live desktop grid of each monitor.
 

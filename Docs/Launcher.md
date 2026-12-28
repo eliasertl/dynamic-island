@@ -36,6 +36,7 @@ Ranking (draft, fixed in M3):
 
 ## Actions and shortcuts
 
+- The action registry is owned by `Src/launcher/` (target `island_launcher`). Components and extensions register actions with an id, title, optional subtitle, icon and run function.
 - Every component and extension can expose actions to the launcher. An action has an id, a short verb title, an optional subtitle, an icon and a run function.
 - An app shows up to 10 shortcuts.
 - An app shows up to 4 quick actions on its entry (for example "New window", "New private window").

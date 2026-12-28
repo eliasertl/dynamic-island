@@ -2,9 +2,11 @@
 
 Public Apple Human Interface Guidelines pages were used as background for `Docs/Design.md`. Where the HIG and our binding design guide differ (for example, we use three glass modes), `Docs/Design.md` wins. Text below is a short paraphrase of public Apple HIG pages, not copied text.
 
-Links: all on `https://developer.apple.com/design/human-interface-guidelines/`.
+## What we know
 
-## Pages reviewed and rules adopted
+Links: all on `https://developer.apple.com/design/human-interface-guidelines/`. The table below lists the 17 public HIG pages we reviewed and the rule each one supports in `Docs/Design.md`.
+
+### Pages reviewed and rules adopted
 
 | HIG page | URL | Notes | Rule adopted in `Docs/Design.md` |
 | --- | --- | --- | --- |

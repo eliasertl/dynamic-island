@@ -47,7 +47,7 @@ Research notes for M1 and M2. Reference mod: see AGENTS.local.md.
 
 ## Constraints
 
-- Glass only on the functional layer (island, bar, dock, flyout, menus, notifications, widget containers); never inside content.
+- Glass only on the functional layer (island, bar, dock, Control Panel flyout, menus, notifications, widget containers); never inside content.
 - `off` is always available and uses no GPU effect; it is the forced fallback.
 - 60 FPS minimum on integrated graphics; idle budgets in `Docs/Performance.md`.
 - Every rounded shape is a squircle with concentric radii.
