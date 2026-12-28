@@ -1,6 +1,6 @@
 # Theming
 
-Status: draft for M0 - refined in the milestone that implements it
+Status: refined in M1
 
 ## Theme files
 
@@ -11,7 +11,7 @@ Status: draft for M0 - refined in the milestone that implements it
 
 ## Tokens
 
-Token groups (names are final, values are refined in M1):
+Token groups (names are final; default values are in `Assets/themes/default.json` and match the built-in fallback):
 
 | Group | Examples |
 | --- | --- |
@@ -51,5 +51,4 @@ The glass mode is one setting in Settings > Appearance: `off`, `blur`, `liquid`.
 
 ## Open questions
 
-- Which token values define the default theme (to be set in M1 with the first visual review).
 - Whether a theme pack may ship fonts (licensing and load size). Owner: M8.

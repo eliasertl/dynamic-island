@@ -1,6 +1,6 @@
 # Architecture
 
-Status: draft for M0 - refined in the milestone that implements it
+Status: refined in M1 - refined further in the milestones that implement each target
 
 This file describes how the app is put together. Milestones M1 to M8 implement it. Target names, the dependency rule and the process model are binding.
 
@@ -24,7 +24,7 @@ The hook is injected into `explorer.exe` of the same user with no admin rights. 
 
 ## Targets and dependency rule
 
-Targets are built from M1 on.
+M1 builds `island_core`, `island_platform`, `island_ui`, `dynamic-island.exe`, `dynamic-island-cli.exe` and `island_tests`. The other targets are added with their milestone.
 
 | Target | Kind | Owns |
 | --- | --- | --- |
@@ -61,6 +61,7 @@ All UI uses the same rendering stack: Direct2D 1.3, DirectWrite, WIC and DirectC
 - Animations run on a frame clock. The clock stops when nothing visible moves. Hidden or idle surfaces schedule no redraws.
 - Only dirty regions are redrawn.
 - Glass is one setting with three modes: `off`, `blur`, `liquid`. `off` draws a flat theme fill and needs no GPU effect. See `Docs/Design.md` and `Agents/Research/rendering-and-glass.md`.
+- M1 glass implementation (D-019): the backdrop is a desktop snapshot of the surface rectangle captured before the window is shown. `blur` draws a cached D2D Gaussian blur effect graph over the snapshot with the theme tint. `liquid` adds a refraction displacement map built from the squircle distance field and an inner edge highlight. If no snapshot is available, `blur` and `liquid` fall back to a flat fill plus tint. Live per-frame backdrop capture is evaluated in M2.
 
 See `Docs/Performance.md` for the binding budget.
 
@@ -152,7 +153,7 @@ The hook writes the crash flag before attaching detours and clears it on clean e
 Recorded here so the milestone that owns them resolves or cites them:
 
 1. Injection method into `explorer.exe` with no admin rights (AppInit, SetWindowsHookEx, thread creation with `CreateRemoteThread` + `LoadLibrary`, or a shell extension). Owner: M5.
-2. Exact glass implementation for `blur` and `liquid` (DWM system backdrop where it applies, D2D effects or custom shaders for the island and bar). Owner: M1, refined in M2.
+2. Live backdrop capture and cheaper `liquid` effect graph for `blur` and `liquid` (DWM system backdrop where it applies, Windows Graphics Capture, downscaled blur, custom shaders for the island and bar). M1 uses a pre-show desktop snapshot and a D2D effect graph (D-019). Owner: M2.
 3. How `island-hook.dll` draws the dock without `island_ui` (own compact D2D/DComp code that shares only the squircle math and theme tokens). Owner: M5.
 4. Tray icon ownership between the hook and the app. Owner: M5.
 5. Sparse MSIX identity and how it is registered before M8 has an installer. Owner: M6.

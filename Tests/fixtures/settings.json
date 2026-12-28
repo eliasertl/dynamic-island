@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "mode": "island",
+  "glassMode": "blur",
+  "theme": "default",
+  "autostart": true,
+  "performanceOverlay": false
+}

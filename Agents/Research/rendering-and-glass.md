@@ -23,6 +23,8 @@ Research notes for M1 and M2. Reference mod: see AGENTS.local.md.
 | `blur` | Backdrop capture + Gaussian blur (downscaled) + tint. No refraction. | 60 FPS minimum; idle budgets hold. |
 | `liquid` | Blur + refraction via SDF displacement + edge highlight. `regular` for text-heavy surfaces, `clear` only over rich media. | 60 FPS minimum; idle budgets hold. |
 
+M1 implementation (D-019): the backdrop is a desktop snapshot of the surface rectangle captured with GDI BitBlt before the window is shown. `blur` draws a cached D2D Gaussian blur effect graph over the snapshot with the theme tint. `liquid` adds a D2D displacement map built from the squircle distance field plus an inner edge highlight. `off` is a flat fill with no GPU effect. Effect objects and the displacement map are cached; the snapshot refreshes only at start and on move. Live per-frame backdrop capture is evaluated in M2.
+
 ## Options to verify (M1/M2)
 
 1. Backdrop capture method: Windows Graphics Capture (`GraphicsCaptureItem` on the monitor, `Direct3D11CaptureFramePool`) vs `Dwm` thumbnail APIs (`DwmRegisterThumbnail` does not give pixels) vs DXGI desktop duplication (excluded: cannot capture own window/overlays and needs careful handling of protected content). Verify latency and overlay exclusion; our own windows must not appear in the capture.
@@ -42,7 +44,7 @@ Research notes for M1 and M2. Reference mod: see AGENTS.local.md.
 - Minimum D2D/DComp API set available on 22H2 (DComp 1.3 features).
 - Whether DWM system backdrop can be clipped to a squircle for the Settings window or must be replaced by our own glass.
 - Blur/refraction shader cost at 60 FPS on the reference laptop.
-- How to exclude our own overlays from the backdrop capture (capture of the desktop excluding our windows).
+- How to exclude our own overlays from the backdrop capture (M1 captures the snapshot before the window is shown; a live capture path in M2 must exclude our windows).
 - Protected content (DRM video) behavior: the capture may be black; the glass falls back to tint only.
 
 ## Constraints

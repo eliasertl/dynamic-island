@@ -1,0 +1,90 @@
+#include "island/core/config.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <filesystem>
+#include <string>
+
+using namespace island::core;
+
+TEST_CASE("valid settings parse", "[core][config]") {
+    const SettingsResult result = parse_settings(R"({
+        "version": 1,
+        "mode": "bar",
+        "glassMode": "liquid",
+        "theme": "midnight",
+        "autostart": false,
+        "performanceOverlay": true
+    })");
+    REQUIRE(result.ok);
+    REQUIRE(result.settings.version == 1);
+    REQUIRE(result.settings.mode == AppMode::Bar);
+    REQUIRE(result.settings.glass_mode == GlassMode::Liquid);
+    REQUIRE(result.settings.theme == "midnight");
+    REQUIRE_FALSE(result.settings.autostart);
+    REQUIRE(result.settings.performance_overlay);
+}
+
+TEST_CASE("missing settings fields fall back to defaults", "[core][config]") {
+    const SettingsResult result = parse_settings(R"({"version": 1, "glassMode": "blur"})");
+    REQUIRE(result.ok);
+    const Settings defaults;
+    REQUIRE(result.settings.mode == defaults.mode);
+    REQUIRE(result.settings.glass_mode == GlassMode::Blur);
+    REQUIRE(result.settings.theme == defaults.theme);
+    REQUIRE(result.settings.autostart == defaults.autostart);
+    REQUIRE(result.settings.performance_overlay == defaults.performance_overlay);
+}
+
+TEST_CASE("bad settings are rejected", "[core][config]") {
+    REQUIRE_FALSE(parse_settings("not json").ok);
+    REQUIRE_FALSE(parse_settings("[]").ok);
+    REQUIRE_FALSE(parse_settings(R"({"version": 99})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"version": "1"})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"glassMode": "sparkle"})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"mode": "sidebar"})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"autostart": "yes"})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"theme": ""})").ok);
+}
+
+TEST_CASE("settings load and save round trip", "[core][config]") {
+    const std::filesystem::path fixture =
+        std::filesystem::path(ISLAND_SOURCE_DIR) / "Tests" / "fixtures" / "settings.json";
+    Settings loaded;
+    std::string error;
+    REQUIRE(load_settings(fixture, loaded, error));
+    REQUIRE(loaded.glass_mode == GlassMode::Blur);
+    REQUIRE(loaded.mode == AppMode::Island);
+    REQUIRE(loaded.autostart);
+
+    const std::filesystem::path temp =
+        std::filesystem::temp_directory_path() / "island_test_settings.json";
+    Settings changed = loaded;
+    changed.glass_mode = GlassMode::Liquid;
+    changed.performance_overlay = true;
+    changed.theme = "night";
+    REQUIRE(save_settings(temp, changed, error));
+    Settings reloaded;
+    REQUIRE(load_settings(temp, reloaded, error));
+    REQUIRE(reloaded.glass_mode == GlassMode::Liquid);
+    REQUIRE(reloaded.performance_overlay);
+    REQUIRE(reloaded.theme == "night");
+    std::error_code ec;
+    std::filesystem::remove(temp, ec);
+
+    REQUIRE_FALSE(load_settings(fixture.parent_path() / "missing.json", loaded, error));
+}
+
+TEST_CASE("glass mode strings round trip", "[core][config]") {
+    REQUIRE(to_string(GlassMode::Off) == "off");
+    REQUIRE(to_string(GlassMode::Blur) == "blur");
+    REQUIRE(to_string(GlassMode::Liquid) == "liquid");
+    REQUIRE(glass_mode_from_string("off") == GlassMode::Off);
+    REQUIRE(glass_mode_from_string("blur") == GlassMode::Blur);
+    REQUIRE(glass_mode_from_string("liquid") == GlassMode::Liquid);
+    REQUIRE_FALSE(glass_mode_from_string("glass").has_value());
+    REQUIRE(to_string(AppMode::Island) == "island");
+    REQUIRE(to_string(AppMode::Bar) == "bar");
+    REQUIRE(app_mode_from_string("bar") == AppMode::Bar);
+    REQUIRE_FALSE(app_mode_from_string("dock").has_value());
+}

@@ -129,3 +129,24 @@ Format: id, date (YYYY-MM-DD), status, decision, why.
 - Status: accepted
 - Decision: The sparse MSIX identity for notifications (M6) is registered by a script in `Packaging/msix/` until the M8 installer registers it during setup. The uninstall path for this early registration is part of the same script.
 - Why: M6 needs package identity before M8 exists, and the installer must take over cleanly later.
+
+## D-019 M1 glass implementation
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: `off` draws a flat theme fill with no GPU effect. `blur` draws a cached Direct2D Gaussian blur effect graph over a desktop snapshot of the surface rectangle (captured with GDI BitBlt before the window is shown) plus the theme tint. `liquid` adds a refraction displacement map built from the squircle distance field and an inner edge highlight. Effect objects and the displacement map are cached. If the snapshot is unavailable, `blur` and `liquid` fall back to a flat fill plus tint. Live per-frame backdrop capture is evaluated in M2.
+- Why: it gives all three glass modes on a shaped squircle window with the allowed stack, keeps `off` free of GPU effects, and keeps the snapshot from blurring the surface itself. The live capture path (Windows Graphics Capture and self-exclusion) needs its own evaluation in M2.
+
+## D-020 Build and test setup
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: vcpkg manifest baseline `e456309491fd875487bf02b8a0dca76c1b1b00cc`. A triplet overlay `CMake/triplets/x64-windows-island.cmake` pins `VCPKG_PLATFORM_TOOLSET=v143`. Presets are `x64-debug` and `x64-release` (Ninja Multi-Config, `Debug;Release`) and share `build/vcpkg_installed`. The version header is generated from `VERSION` via `CMake/version_generated.hpp.in`; `Tools/bump-version.py` edits `VERSION` and the `version` field of `vcpkg.json`. C++/WinRT headers come from the Windows SDK. M1 builds `island_core`, `island_platform`, `island_ui`, `dynamic-island.exe`, `dynamic-island-cli.exe` and `island_tests`; other targets come with their milestones. Tests are one Catch2 v3 suite `island_tests` run through CTest.
+- Why: dependency binaries must match the MSVC v143 toolchain, and one shared install folder keeps local configure fast. Versions stay in one file for the app.
+
+## D-021 M1 defaults and test surface
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: Default settings: mode `island`, glass mode `off`, theme `default`, autostart `true`, performance overlay `false`. The M1 test window is a top-centre transparent `island_ui` window that draws a squircle pill. Keys `1`, `2`, `3` switch glass mode, `Space` toggles the test animation, `O` toggles the performance overlay, `Esc` closes. `ISLAND_DATA_DIR` and `ISLAND_LOG_DIR` override the data and log folders for local runs. Local smoke flags: `--glass`, `--animate`, `--overlay`, `--no-autostart`, `--exit-after-ms`.
+- Why: safe defaults meet the performance budget; the test window and flags make every M1 checklist item testable without user setup.

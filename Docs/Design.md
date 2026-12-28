@@ -1,6 +1,6 @@
 # Design
 
-Status: draft for M0 - refined in the milestone that implements it
+Status: refined in M1 - refined further in the milestone that implements each surface
 
 This is the binding design guide for every surface of dynamic-island. Where the Apple HIG notes in `Agents/Research/apple-hig.md` differ from this file (for example, the three glass modes), this file wins. Numbers in this file are binding unless a later decision in `Agents/Decisions.md` changes them.
 

@@ -1,6 +1,6 @@
 # Glossary
 
-Status: draft for M0 - refined in the milestone that implements it
+Status: refined in M1
 
 Terms used across the repository. Use these words exactly.
 

@@ -4,26 +4,30 @@ Current state and working memory for dynamic-island. Update this file in every s
 
 ## Current state
 
-**M0 complete, M1 next.**
+**M1 complete, M2 next.** Version `0.1.1`.
 
-The repository holds docs, the roadmap and the folder skeleton only. No code, no build files, no tests, no installer.
+The repo builds locally with CMake presets and vcpkg. `dynamic-island.exe` is the first runnable app: a single-instance top-centre transparent `island_ui` window (Direct2D 1.3 + DirectComposition) with a squircle pill, three glass modes (`off`, `blur`, `liquid`), config and theme hot reload, autostart registration, a performance overlay and a CLI skeleton that prints the version. The island and bar surfaces, components and the dock are still planned.
 
 ## What exists
 
-- Repo basis: `README.md`, `LICENSE` (MIT), `VERSION` (`0.1.0`), `.gitignore`, `.editorconfig`, `.clang-format`.
-- Agent docs: `AGENTS.md`, `Agents/Roadmap.md`, `Agents/Decisions.md` (D-001 to D-018), `Agents/Memory.md`, `Agents/Research/*.md` (9 files).
-- Product docs: all 15 files in `Docs/`.
-- Folder skeleton: every folder from `Docs/Repo-Layout.md`, with `.gitkeep` in empty folders (including one folder per built-in component in `Src/components/`).
-- Local only, untracked: `AGENTS.local.md`.
-- Git: one initial commit on `main`, no tag, no push, no release, no CI.
+- Build: `CMakeLists.txt`, `CMakePresets.json` (`x64-debug`, `x64-release`, Ninja Multi-Config), `vcpkg.json` (baseline `e456309491fd875487bf02b8a0dca76c1b1b00cc`; nlohmann-json, spdlog, Catch2), `CMake/triplets/x64-windows-island.cmake` (v143 toolset), `CMake/version_generated.hpp.in`, `Tools/bump-version.py`, `Tools/format.sh`.
+- `island_core` (`Src/core/`): version from `VERSION`, paths (`ISLAND_DATA_DIR`/`ISLAND_LOG_DIR` overrides), spdlog rolling file log, settings parse/load/save with defaults and validation, theme token model with defaults matching `Assets/themes/default.json`, strict theme parsing and validation.
+- `island_platform` (`Src/platform/`): system theme/animations/high contrast, autostart (HKCU Run value `dynamic-island`), single instance (per-session mutex + focus existing window), event-driven directory watcher (`ReadDirectoryChangesW`), D3D11/D2D/DComp/DirectWrite device and per-window composition surface, screen snapshot (GDI BitBlt), resource sampler (CPU, RAM, PDH GPU Engine counters).
+- `island_ui` (`Src/ui/`): squircle SDF/gradient, concentric radius, harmonic scale, cell grid snapping, superellipse path geometry, D2D renderer (squircle fill, cached blur/displacement effects, tint, edge highlight, cached text layouts), `FrameScheduler` (idle = no timer, no redraws), transparent composition window with animation timer.
+- App (`Src/app/`): startup order (single instance, settings, theme seed/load, autostart, device, window, pre-show backdrop, watchers), test pill window, keyboard controls (`1`/`2`/`3` glass modes, `Space` animation, `O` overlay, `Esc` close), config/theme hot reload, performance overlay, `PerfOverlay` state unit, local flags `--glass`, `--animate`, `--overlay`, `--no-autostart`, `--exit-after-ms`.
+- CLI (`Cli/`): `dynamic-island-cli.exe` prints `dynamic-island 0.1.1` (also `--version`, `--help`).
+- Assets: `Assets/themes/default.json` (copied next to the exe and seeded to `%APPDATA%\dynamic-island\themes\default.json`).
+- Tests: `Tests/unit/` Catch2 suite `island_tests` (config parse + file round trip, theme validation and default match, version file check, squircle/shapes, grid, `FrameScheduler` performance gate). Fixtures in `Tests/fixtures/`.
+- Docs: all `Docs/*.md` refined for M1 where affected; `Agents/Decisions.md` has D-001 to D-021.
+- Git: local commits on `main`; M1 release tag `v0.1.1` and GitHub release with `dynamic-island-0.1.1-win-x64.zip`.
 
 ## Milestones
 
 | Milestone | Title | Version | State |
 | --- | --- | --- | --- |
 | M0 | Repo basis and agent docs | 0.1.0 | done |
-| M1 | Core shell and renderer | 0.1.1 | next |
-| M2 | Island and bar modes + base components | 0.1.2 | planned |
+| M1 | Core shell and renderer | 0.1.1 | done |
+| M2 | Island and bar modes + base components | 0.1.2 | next |
 | M3 | Launcher and Windows key | 0.1.3 | planned |
 | M4 | Flyout, Settings window, widget runtime | 0.1.4 | planned |
 | M5 | Dock | 0.2.0 | planned |
@@ -31,27 +35,52 @@ The repository holds docs, the roadmap and the folder skeleton only. No code, no
 | M7 | Online components and accounts | 0.4.0 | planned |
 | M8 | Desktop widgets, polish, installer | 0.5.0 | planned |
 
+## M1 measurements (release build, local machine, AMD Radeon 860M, 2880x1800 60 Hz, 150 % DPI)
+
+- Test pill animation runs at 61 to 66 FPS in all three glass modes.
+- Glass `off` while animating: ~0.6 % GPU, 62 MB RAM, 0 % CPU (overlay visible).
+- Glass `blur` while animating: ~1.2 % GPU, 68 MB RAM.
+- Glass `liquid` while animating: ~5.3 % GPU, 83 MB RAM, ~6 % CPU (overlay visible, displacement map cached).
+- Idle without animation and overlay closed: no frame timer, no redraws (unit test covers `FrameScheduler`; app does not start a timer until `Space` or `--animate`).
+- Reference laptop with the oldest supported Intel iGPU still needs the manual check before M2.
+
 ## Open questions
 
 | # | Question | Owner | Status |
 | --- | --- | --- | --- |
 | 1 | Hook injection method into `explorer.exe` with no admin rights | M5 | open |
-| 2 | Exact glass implementation for `blur` and `liquid` (DWM backdrop, D2D effects, custom shaders) | M1, refined M2 | open |
+| 2 | Live glass backdrop capture (Windows Graphics Capture, self-exclusion) and cheaper `liquid` graph | M1, refined M2 | M1 uses pre-show snapshot (D-019); live capture open for M2 |
 | 3 | How `island-hook.dll` draws the dock without `island_ui` | M5 | open |
 | 4 | Tray icon ownership between hook and app | M5 | open |
 | 5 | Sparse MSIX registration and removal before M8 has an installer | M6 | open (plan: D-018) |
 | 6 | Per-app banner suppression API and notification center policy key | M6 | open |
-| 7 | vcpkg baseline, preset names, C++/WinRT header source | M1 | open |
+| 7 | vcpkg baseline, preset names, C++/WinRT header source | M1 | resolved in M1 (D-020) |
 | 8 | File search index source and scope for the launcher | M3 | open |
-| 9 | Default theme token values | M1 | open |
+| 9 | Default theme token values | M1 | resolved in M1 (`Assets/themes/default.json`) |
 | 10 | Hardware sensor source without adding a heavy dependency | M7 | open |
+
+## Known M1 limitations (owned by M2)
+
+- The glass backdrop is a desktop snapshot taken before the window is shown. It does not update when content behind the surface changes.
+- After a DPI change the snapshot is dropped; `blur` and `liquid` fall back to a flat fill plus tint until restart.
+- Only the `off`/`blur`/`liquid` glass modes exist; the `regular`/`clear` liquid variants, live activities and both island/bar surfaces are M2.
+- The test window stays at the top centre of the primary monitor.
 
 ## Recent changes
 
-- 2026-12-28: M0 done. Wrote `Docs/Architecture.md` and `Docs/Repo-Layout.md` first, then the folder skeleton, `.gitignore` (ignores `AGENTS.local.md`), root files, all 15 `Docs/` files, `AGENTS.md`, `AGENTS.local.md`, `Agents/Decisions.md`, `Agents/Memory.md`, `Agents/Roadmap.md` and the 9 research notes. Initial commit `1a49226` (`docs: add M0 repo basis, roadmap and agent docs`), no push. M0 checklist ticked after the review fixes.
+- 2026-12-28: M1 done. Added build system and presets, `island_core`, `island_platform`, `island_ui`, app, CLI, tests, default theme, tools, M1 docs and decisions D-019 to D-021. Bumped `VERSION` to 0.1.1. Verified locally: debug and release build, `ctest` pass (14 test cases), single instance focus, autostart Run value, live glass mode switch and theme hot reload (screenshots), overlay FPS/GPU numbers, CLI version. Tag `v0.1.1`, push and GitHub release with `dynamic-island-0.1.1-win-x64.zip`.
 
 ## Review log
 
+- 2026-12-28, M1 review (fresh reviewer agent, no implementation context). Findings and fixes:
+  1. Definition-of-done docs still said M1 next and `VERSION` was 0.1.0. Fixed: bumped to 0.1.1, ticked M1 roadmap boxes, rewrote Memory, refreshed Repo-Layout and Glossary statuses.
+  2. Theme typography had one weight while app hard-coded 600/400. Fixed: added `titleWeight` token in the model, default theme, fixture and parser; renderer reads both weights.
+  3. `--glass`/`--overlay` overrides were re-applied after hot reload, so key changes reverted. Fixed: CLI overrides apply only at startup.
+  4. DPI change left a stale backdrop. Fixed: backdrop is cleared on `WM_DPICHANGED` (flat tint fallback) and text cache is invalidated; live capture is M2 work.
+  5. FPS and frame time could disagree and had two owners. Fixed: extracted `PerfOverlay` (one owner for frame timing, resource samples and text); stopping animation clears frame history.
+  6. Unused pieces: dead `initguid.h` include removed; unused `wil` dependency removed from manifest, CMake and docs; unused fixture wired into a settings load/save round-trip test; stale `.gitkeep` files removed from populated folders.
+  7. `App` duplicated animation state with `Window::scheduler_`. Fixed: `Window` is the single animation owner; removed `App::animating_`.
+  8. Release steps were pending. Done after the fixes: final local release build and `ctest`, zip artifact, commit, tag `v0.1.1`, push, GitHub release.
 - 2026-12-28, M0 review (fresh reviewer agent, no implementation context). Findings and fixes:
   1. Reference loader named in `Agents/Research/inspiration-analysis.md`. Fixed: rewrote to generic wording; loader, repository and author are not named.
   2. M0 checklist unticked while claiming done. Fixed: ticks added after the review fixes, this log filled.

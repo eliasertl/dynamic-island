@@ -1,6 +1,6 @@
 # Releases
 
-Status: draft for M0 - refined in the milestone that implements it
+Status: refined in M1
 
 This file holds the commit rules, versioning, the release process and the update flow. These rules are binding. `AGENTS.md` points here.
 
@@ -35,7 +35,7 @@ This file holds the commit rules, versioning, the release process and the update
 
 - Never reuse a version number.
 - User-facing fixes between milestones bump the patch number.
-- `Tools/` gets a version bump helper from M1 (it edits `VERSION` and reports the new value).
+- `Tools/bump-version.py` edits `VERSION` (and the `version` field of `vcpkg.json`) and reports the new value.
 
 ## Releases
 

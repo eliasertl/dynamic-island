@@ -54,10 +54,10 @@ Milestones M0 to M8. This file is binding for scope, version and done criteria.
   - A few high-value tests.
   - First release: tag `v0.1.1`, GitHub release with `dynamic-island-0.1.1-win-x64.zip`.
 - Done criteria:
-  - [ ] Configure, build and `ctest` pass locally with MSVC and vcpkg; no CI workflow exists.
-  - [ ] `dynamic-island.exe` starts once (double start focuses the first), registers autostart, shows an `island_ui` window with a squircle test shape, switches all three glass modes live, and reloads the theme without restart.
-  - [ ] Performance overlay shows FPS, frame time, CPU, RAM and GPU; glass mode Off stays under GPU 1 % while animating; idle state has no redraws.
-  - [ ] CLI skeleton prints the version from `VERSION`; `Tests/` holds a few high-value tests only.
+  - [x] Configure, build and `ctest` pass locally with MSVC and vcpkg; no CI workflow exists.
+  - [x] `dynamic-island.exe` starts once (double start focuses the first), registers autostart, shows an `island_ui` window with a squircle test shape, switches all three glass modes live, and reloads the theme without restart.
+  - [x] Performance overlay shows FPS, frame time, CPU, RAM and GPU; glass mode Off stays under GPU 1 % while animating; idle state has no redraws.
+  - [x] CLI skeleton prints the version from `VERSION`; `Tests/` holds a few high-value tests only.
 - Release: yes.
 
 ## M2 Island and bar modes + base components

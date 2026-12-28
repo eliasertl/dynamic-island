@@ -1,0 +1,73 @@
+{
+  "name": "Default",
+  "color": {
+    "dark": {
+      "surface": "#1C1C1E",
+      "surfaceRaised": "#2C2C2E",
+      "text": "#FFFFFF",
+      "textMuted": "#A1A1A6",
+      "accent": "#0A84FF",
+      "danger": "#FF453A",
+      "onTint": "#FFFFFF",
+      "separator": "#38383A"
+    },
+    "light": {
+      "surface": "#F5F5F7",
+      "surfaceRaised": "#FFFFFF",
+      "text": "#1C1C1E",
+      "textMuted": "#6E6E73",
+      "accent": "#007AFF",
+      "danger": "#FF3B30",
+      "onTint": "#FFFFFF",
+      "separator": "#D1D1D6"
+    }
+  },
+  "radius": {
+    "radiusIsland": 22,
+    "radiusBar": 12,
+    "radiusDock": 16,
+    "radiusPanel": 20,
+    "radiusCard": 12,
+    "radiusControl": 8,
+    "radiusBadge": 6
+  },
+  "squircle": {
+    "squircleExponent": 4.0
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "xxl": 32
+  },
+  "typography": {
+    "family": "Segoe UI Variable Text",
+    "bodySize": 13,
+    "captionSize": 11,
+    "titleSize": 15,
+    "weight": 400,
+    "titleWeight": 600
+  },
+  "glass": {
+    "glassTint": "#FFFFFF",
+    "glassStrength": 0.35,
+    "glassBlurRadius": 20,
+    "glassRefraction": 0.6,
+    "glassEdgeHighlight": "#FFFFFF",
+    "glassEdgeWidth": 1.0
+  },
+  "motion": {
+    "shortMs": 120,
+    "mediumMs": 200,
+    "longMs": 320,
+    "easing": "easeOut"
+  },
+  "elevation": {
+    "shadowBlur": 24,
+    "shadowY": 8,
+    "shadowColor": "#000000",
+    "shadowOpacity": 0.25
+  }
+}

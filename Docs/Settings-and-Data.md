@@ -1,6 +1,6 @@
 # Settings and Data
 
-Status: draft for M0 - refined in the milestone that implements it
+Status: refined in M1
 
 ## Two surfaces: Control Panel flyout and Settings window
 
@@ -49,6 +49,8 @@ Rules:
 | `notes\` | Notes and scratchpad data. |
 | `launcher.json` | Launcher usage history and recent searches (clearable in the launcher UI). |
 | `accounts.json` | Account metadata only (no secrets: provider, account label, scopes, token reference). |
+
+`settings.json` in M1 holds: `version` (1), `mode` (`island`/`bar`), `glassMode` (`off`/`blur`/`liquid`), `theme` (theme name), `autostart` (default true), `performanceOverlay` (default false). Missing fields fall back to defaults. An unknown version or bad JSON is rejected; the app logs the error and keeps the last good settings (defaults on start). Changes to the file and to `themes\<name>.json` hot-reload without restart; a broken theme keeps the last good theme.
 
 `%LOCALAPPDATA%\dynamic-island\`
 

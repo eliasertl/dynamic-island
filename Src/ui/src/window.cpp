@@ -1,0 +1,236 @@
+#include "island/ui/window.hpp"
+
+#include <spdlog/spdlog.h>
+
+#include <timeapi.h>
+
+#include <algorithm>
+#include <cstdlib>
+
+namespace island::ui {
+namespace {
+
+constexpr UINT kMessageRender = WM_APP + 1;
+constexpr UINT_PTR kFrameTimerId = 1;
+constexpr int kFrameTimerMs = 15;
+
+} // namespace
+
+std::unique_ptr<Window> Window::create(HINSTANCE instance, const std::wstring& class_name,
+                                       const std::wstring& title, platform::GfxDevice& gfx,
+                                       std::string& error) {
+    auto window = std::unique_ptr<Window>(new Window());
+    window->instance_ = instance;
+    window->gfx_ = &gfx;
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = &Window::wnd_proc;
+    wc.hInstance = instance;
+    wc.lpszClassName = class_name.c_str();
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    if (RegisterClassExW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        error = "RegisterClassExW failed";
+        return nullptr;
+    }
+
+    constexpr DWORD style = WS_POPUP;
+    constexpr DWORD ex_style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+    HWND hwnd = CreateWindowExW(ex_style, class_name.c_str(), title.c_str(), style, 0, 0, 1, 1,
+                                nullptr, nullptr, instance, window.get());
+    if (hwnd == nullptr) {
+        error = "CreateWindowExW failed";
+        return nullptr;
+    }
+    window->hwnd_ = hwnd;
+
+    UINT dpi = GetDpiForWindow(hwnd);
+    window->dpi_ = dpi > 0 ? static_cast<float>(dpi) : 96.0f;
+    window->surface_ = platform::CompositionSurface::create(gfx, hwnd, 1, 1, window->dpi_, error);
+    if (window->surface_ == nullptr) {
+        DestroyWindow(hwnd);
+        return nullptr;
+    }
+    window->renderer_ = std::make_unique<Renderer>(gfx);
+    return window;
+}
+
+Window::~Window() {
+    if (scheduler_.animating()) {
+        timeEndPeriod(1);
+    }
+    if (hwnd_ != nullptr && IsWindow(hwnd_)) {
+        DestroyWindow(hwnd_);
+    }
+    hwnd_ = nullptr;
+}
+
+void Window::configure_surface(int width_px, int height_px, float dpi) {
+    if (surface_ == nullptr || width_px <= 0 || height_px <= 0) {
+        return;
+    }
+    dpi_ = dpi;
+    std::string error;
+    if (!surface_->resize(width_px, height_px, dpi, error)) {
+        spdlog::error("surface resize failed: {}", error);
+    }
+}
+
+void Window::show(int x, int y, int width_px, int height_px) {
+    if (hwnd_ == nullptr) {
+        return;
+    }
+    SetWindowPos(hwnd_, HWND_TOPMOST, x, y, width_px, height_px, SWP_SHOWWINDOW);
+    request_redraw();
+}
+
+void Window::focus() {
+    if (hwnd_ == nullptr) {
+        return;
+    }
+    ShowWindow(hwnd_, SW_SHOW);
+    SetForegroundWindow(hwnd_);
+    SetFocus(hwnd_);
+}
+
+void Window::request_redraw() {
+    if (hwnd_ == nullptr) {
+        return;
+    }
+    scheduler_.invalidate();
+    PostMessageW(hwnd_, kMessageRender, 0, 0);
+}
+
+void Window::set_animating(bool animating) {
+    if (scheduler_.animating() == animating) {
+        return;
+    }
+    scheduler_.set_animating(animating);
+    if (hwnd_ == nullptr) {
+        return;
+    }
+    if (animating) {
+        // 1 ms timer resolution keeps the 15 ms frame timer at 60 FPS or more.
+        timeBeginPeriod(1);
+        SetTimer(hwnd_, kFrameTimerId, kFrameTimerMs, nullptr);
+    } else {
+        KillTimer(hwnd_, kFrameTimerId);
+        timeEndPeriod(1);
+        request_redraw();
+    }
+}
+
+void Window::quit() {
+    if (hwnd_ != nullptr) {
+        PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+    }
+}
+
+int Window::run_message_loop() {
+    MSG msg{};
+    BOOL result = FALSE;
+    while ((result = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    return result == -1 ? 1 : static_cast<int>(msg.wParam);
+}
+
+void Window::do_render() {
+    if (hwnd_ == nullptr || !IsWindowVisible(hwnd_) || surface_ == nullptr ||
+        renderer_ == nullptr) {
+        return;
+    }
+    if (!scheduler_.needs_frame()) {
+        return;
+    }
+    scheduler_.begin_frame();
+    if (!renderer_->begin_frame(*surface_)) {
+        return;
+    }
+    if (callbacks_.paint) {
+        callbacks_.paint(*renderer_, dpi_);
+    }
+    renderer_->end_frame(*surface_);
+}
+
+LRESULT CALLBACK Window::wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    Window* window = nullptr;
+    if (message == WM_NCCREATE) {
+        const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lparam);
+        window = static_cast<Window*>(create->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(window));
+        if (window != nullptr) {
+            window->hwnd_ = hwnd;
+        }
+    } else {
+        window = reinterpret_cast<Window*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    }
+    if (window == nullptr) {
+        return DefWindowProcW(hwnd, message, wparam, lparam);
+    }
+    return window->handle_message(message, wparam, lparam);
+}
+
+LRESULT Window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
+    switch (message) {
+    case kMessageRender:
+        do_render();
+        return 0;
+    case WM_TIMER:
+        if (static_cast<UINT_PTR>(wparam) == kFrameTimerId) {
+            if (scheduler_.animating()) {
+                if (callbacks_.tick) {
+                    callbacks_.tick();
+                }
+                do_render();
+            }
+            return 0;
+        }
+        if (callbacks_.message) {
+            callbacks_.message(message, wparam, lparam);
+        }
+        return 0;
+    case WM_SIZE:
+        if (wparam != SIZE_MINIMIZED) {
+            configure_surface(LOWORD(lparam), HIWORD(lparam), dpi_);
+        }
+        return 0;
+    case WM_DPICHANGED: {
+        const float dpi = static_cast<float>(HIWORD(wparam));
+        const auto* suggested = reinterpret_cast<const RECT*>(lparam);
+        if (suggested != nullptr) {
+            SetWindowPos(hwnd_, nullptr, suggested->left, suggested->top,
+                         suggested->right - suggested->left, suggested->bottom - suggested->top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        configure_surface(
+            suggested != nullptr ? suggested->right - suggested->left : surface_->width_px(),
+            suggested != nullptr ? suggested->bottom - suggested->top : surface_->height_px(), dpi);
+        if (callbacks_.message) {
+            callbacks_.message(message, wparam, lparam);
+        }
+        return 0;
+    }
+    case WM_KEYDOWN:
+        if (callbacks_.key_down) {
+            callbacks_.key_down(static_cast<UINT>(wparam));
+        }
+        return 0;
+    case WM_CLOSE:
+        DestroyWindow(hwnd_);
+        return 0;
+    case WM_DESTROY:
+        hwnd_ = nullptr;
+        PostQuitMessage(0);
+        return 0;
+    default:
+        if (callbacks_.message && message >= WM_APP) {
+            callbacks_.message(message, wparam, lparam);
+            return 0;
+        }
+        return DefWindowProcW(hwnd_, message, wparam, lparam);
+    }
+}
+
+} // namespace island::ui

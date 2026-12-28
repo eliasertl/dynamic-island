@@ -1,6 +1,6 @@
 # Build
 
-Status: draft for M0 - refined in the milestone that implements it
+Status: implemented in M1
 
 Builds run locally only. There is no CI and no hosted build.
 
@@ -14,21 +14,29 @@ Builds run locally only. There is no CI and no hosted build.
 - vcpkg in manifest mode (`vcpkg.json`). The dependency list stays short: WIL, C++/WinRT, MinHook, nlohmann/json, Lua 5.4, spdlog, cpp-httplib, Catch2 v3.
 - Compiler flags: `/W4 /WX` and `/permissive-`. A warning is an error.
 
+## vcpkg
+
+- `VCPKG_ROOT` points to the local vcpkg clone.
+- `vcpkg.json` pins baseline `e456309491fd875487bf02b8a0dca76c1b1b00cc` and lists only the dependencies a milestone needs. M1 uses nlohmann-json, spdlog and Catch2.
+- The triplet overlay `CMake/triplets/x64-windows-island.cmake` pins the MSVC v143 toolset (`VCPKG_PLATFORM_TOOLSET=v143`) so dependency binaries match the app toolchain.
+- Dependencies install to `build/vcpkg_installed` and are shared by both presets.
+- C++/WinRT headers come from the Windows SDK (`cppwinrt` folder in the SDK include directory). No vcpkg package is needed.
+
 ## Presets
 
-`CMakePresets.json` defines configure, build and test presets for `x64-debug` and `x64-release` (with `relwithdebinfo` only if needed). Preset names are fixed in M1.
-
-These files do not exist yet (M1): `CMakeLists.txt`, `CMakePresets.json`, `vcpkg.json`, `CMake/` helpers, the version header template.
+`CMakePresets.json` defines configure, build and test presets for `x64-debug` and `x64-release`. Both use Ninja Multi-Config with the `Debug;Release` configurations.
 
 ## Commands
 
-Set in M1. Expected shape:
+Run from an x64 Native Tools Command Prompt for Visual Studio with the v143 toolset, with `VCPKG_ROOT` set and a real `ninja.exe` first on `PATH`:
 
-- Configure: `cmake --preset <configure-preset>`
-- Build: `cmake --build --preset <build-preset>`
-- Test: `ctest --preset <test-preset>`
+- Configure: `cmake --preset x64-debug` (or `x64-release`)
+- Build: `cmake --build --preset x64-debug` (or `x64-release`)
+- Test: `ctest --preset x64-debug` (or `x64-release`)
 
-Commands are added to this file, `AGENTS.md` and `README.md` in M1.
+The app is `build/<preset>/<Config>/dynamic-island.exe`. The build copies `Assets/` next to the exe.
+
+Local run overrides: `ISLAND_DATA_DIR` and `ISLAND_LOG_DIR` replace the data and log folders. M1 test flags: `--glass off|blur|liquid`, `--animate`, `--overlay`, `--no-autostart`, `--exit-after-ms <n>`.
 
 ## Targets
 
@@ -40,23 +48,20 @@ See `Docs/Architecture.md` for the target table. From M1 on, the build produces:
 - Sample extension (Lua and native sample from `Sdk/`).
 - Tests (Catch2 v3).
 
+M1 builds `island_core`, `island_platform`, `island_ui`, `dynamic-island.exe`, `dynamic-island-cli.exe` and `island_tests`. The other targets land with their milestones.
+
 ## Version
 
-`VERSION` in the repo root is the single source of truth for the version. CMake reads it in M1 and writes a version header from the template in `CMake/`. See `Docs/Releases.md`.
+`VERSION` in the repo root is the single source of truth. CMake reads it and generates `island/core/version_generated.hpp` from `CMake/version_generated.hpp.in`. `Tools/bump-version.py <major.minor.patch>` edits `VERSION` and the `version` field of `vcpkg.json` and prints the new value. Re-run configure after a version bump so the generated header updates.
 
 ## Code style
 
 - `.clang-format`: LLVM base, 4-space indent, 100 columns.
 - `.editorconfig`: UTF-8, LF, 4 spaces, final newline.
-- clang-tidy config is planned for M1.
-- `Tools/` holds the format helper. Run it before a commit.
+- `Tools/format.sh` runs clang-format over the C++ sources. Run it before a commit.
+- Warnings are errors (`/W4 /WX`). A clang-tidy config is not set up yet.
 
 ## Local builds only
 
 - No GitHub Actions and no hosted CI. Do not add a workflow file.
 - A release is prepared from a clean local release build and a passing local `ctest` run (`Docs/Releases.md`).
-
-## Open questions
-
-- vcpkg baseline commit and the exact preset names. Owner: M1.
-- Whether C++/WinRT headers come from the Windows SDK or from a vcpkg package. Owner: M1.

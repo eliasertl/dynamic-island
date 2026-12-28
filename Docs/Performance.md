@@ -1,6 +1,6 @@
 # Performance
 
-Status: draft for M0 - refined in the milestone that implements it
+Status: refined in M1
 
 These numbers are binding. A milestone does not pass if a number is not met.
 
@@ -47,5 +47,5 @@ These numbers are binding. A milestone does not pass if a number is not met.
 
 ## Open questions
 
-- Which exact D2D effect graph keeps `liquid` at 60 FPS on the oldest Intel iGPU (see `Agents/Research/rendering-and-glass.md`). Owner: M1/M2.
-- GPU use is measured with Windows Task Manager (GPU engine view) until a better local tool is chosen. Owner: M1.
+- Which exact D2D effect graph keeps `liquid` at 60 FPS on the oldest Intel iGPU (see `Agents/Research/rendering-and-glass.md`). Owner: M2.
+- GPU use is read from the Windows GPU Engine performance counters (`\GPU Engine(*)\Utilization Percentage`, own process) by the performance overlay and cross-checked in Windows Task Manager. Owner: M1, resolved.

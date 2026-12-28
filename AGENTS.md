@@ -60,7 +60,14 @@ See `Docs/Repo-Layout.md` for the full tree and ownership rules. Short form: `Sr
 
 ## Build and test commands
 
-Set in M1 (CMake presets, vcpkg, `ctest`). Until then there is no build system. Do not add a CI workflow. See `Docs/Build.md` and `Docs/Testing.md`.
+Run from an x64 Native Tools Command Prompt for Visual Studio with the v143 toolset, with `VCPKG_ROOT` set to the local vcpkg clone and a real `ninja.exe` first on `PATH`. No CI workflow.
+
+- Configure: `cmake --preset x64-debug` (or `x64-release`)
+- Build: `cmake --build --preset x64-debug` (or `x64-release`)
+- Test: `ctest --preset x64-debug` (or `x64-release`)
+
+Details in `Docs/Build.md` and `Docs/Testing.md`.
+Run `Tools/format.sh` before a commit.
 
 ## Performance budget
 

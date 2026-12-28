@@ -1,6 +1,6 @@
 # Repo Layout
 
-Status: draft for M0 - refined in the milestone that implements it
+Status: refined in M1
 
 This file maps every folder in the repository and says who owns it. Every folder exists from M0. Empty folders hold a `.gitkeep` file until the first real file lands.
 
@@ -11,7 +11,7 @@ dynamic-island/
   AGENTS.md                 committed agent guide
   AGENTS.local.md           LOCAL ONLY - gitignored, never committed
   README.md  LICENSE  .gitignore  .editorconfig  .clang-format  VERSION
-  CMake/                    CMake helpers + version header template (M1)
+  CMake/                    CMake helpers, version header template, vcpkg triplet overlay
   Src/
     app/                    exe entry: startup, single instance, autostart, watchdog, tray
     core/                   config, paths, logging, JSON helpers, events, version, profiles
@@ -35,7 +35,7 @@ dynamic-island/
   Cli/                      dynamic-island-cli source
   Packaging/msix/           sparse package manifest + assets (identity for notifications)
   Packaging/installer/      installer script (M8)
-  Tools/                    bump-version, format, benchmark scripts
+  Tools/                    bump-version.py, format.sh, benchmark scripts
   Tests/                    unit/ integration/ fixtures/
   Assets/                   icons, fonts, default themes, placeholders
   Agents/
