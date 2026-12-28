@@ -1,0 +1,135 @@
+# Architecture
+
+Status: draft for M0 - refined in the milestone that implements it
+
+This file describes how the app is put together. Milestones M1 to M8 implement it. Target names, the dependency rule and the process model are binding.
+
+## Process model
+
+dynamic-island has two main processes and one optional helper:
+
+| Process | What it does |
+| --- | --- |
+| `dynamic-island.exe` | Owns all UI outside the dock, all components, the launcher, notifications, widgets, extensions, settings and the HTTP API. Starts and stops the injector, runs the watchdog and the tray icon. |
+| `island-hook.dll` (inside `explorer.exe`) | Hides the Windows taskbar and draws the dock on every monitor. Reads layout, theme and icon data from the app. Stays small. |
+| `dynamic-island-cli.exe` | Small command-line client. Sends notifications and commands over the local IPC. |
+
+Why two processes:
+
+- The dock must live in `explorer.exe` to replace the taskbar and keep tray icons working.
+- Explorer can crash or restart. The app must survive that and restore the taskbar.
+- The UI must never be blocked by Explorer and the hook must never crash the app.
+
+The hook is injected into `explorer.exe` of the same user with no admin rights. The injection method is an open question (see `Agents/Research/win11-shell-hook.md`).
+
+## Targets and dependency rule
+
+Targets are built from M1 on.
+
+| Target | Kind | Owns |
+| --- | --- | --- |
+| `island_core` | static lib | Config, paths, logging, JSON helpers, events, version, profiles, theme token model. Depends on no internal target. |
+| `island_platform` | static lib | Win32/COM wrappers: D2D/DComp devices, DWM, shell, WinHTTP, Credential Manager, WinEvent hooks, tray. Depends on `island_core`. |
+| `island_ui` | static lib | `island_ui` toolkit: window, renderer, layout, animation, controls, effects (squircle, blur, refraction). Depends on `island_core` and `island_platform`. |
+| `island_ipc` | static lib | Protocol, named-pipe transport, shared memory. Depends on `island_core`. |
+| `island_widgets` | static lib | Manifest, data sources (HTTP/CLI), Lua host, native plugin host, actions, permissions. Depends on `island_core`, `island_platform`, `island_ui`. |
+| `island_notifications` | static lib | Listener adapter, suppression, own API, adapters, history. Depends on `island_core`, `island_platform`, `island_ui`. |
+| `island_launcher` | static lib | Win-key tap detection, search providers, ranking, actions. Depends on `island_core`, `island_platform`, `island_ui`. |
+| `island_hook_core` | static lib | Hook logic that can be tested outside Explorer: taskbar hooks, dock model, tray model. Depends on `island_core`, `island_platform` only. |
+| `dynamic-island.exe` | exe | App entry: startup, single instance, autostart, watchdog, tray. Wires all libs and features together. |
+| `island-hook.dll` | dll | Injection entry, taskbar hooks, dock drawing. Uses `island_hook_core` and `island_ipc`. Must not depend on `island_ui` or feature libs. |
+| `dynamic-island-cli.exe` | exe | CLI skeleton in M1, notification and command client later. Uses `island_ipc`. |
+| sample extension | dll/zip | Native C ABI sample in `Sdk/cpp/`, Lua sample in `Sdk/lua/`. |
+| tests | exe | Catch2 v3 tests, run with `ctest`. |
+
+Dependency rule:
+
+- `core` depends on nothing internal.
+- `platform` depends on `core`.
+- `ui` depends on `core` + `platform`.
+- Feature libs depend on `core`, `platform`, `ui`.
+- `app` wires everything.
+- `hook` must not depend on `ui` or feature libs. It stays small and safe.
+
+## Rendering
+
+All UI uses our own retained UI toolkit `island_ui` on Direct2D 1.3, DirectWrite, WIC and DirectComposition. There is no XAML, no WinUI and no WebView2. This applies to every surface, including the Settings window and the dock.
+
+- Every window is a DComp visual tree on a D2D device context.
+- Every rounded shape is drawn by the squircle primitive: a superellipse with continuous curvature. True circles are only for dots and radial gauges.
+- Layout is computed from theme tokens and the harmonic grid. Widgets read the live desktop shortcut grid.
+- Animations run on a frame clock. The clock stops when nothing visible moves. Hidden or idle surfaces schedule no redraws.
+- Only dirty regions are redrawn.
+- Glass is one setting with three modes: `off`, `blur`, `liquid`. `off` draws a flat theme fill and needs no GPU effect. See `Docs/Design.md` and `Agents/Research/rendering-and-glass.md`.
+
+See `Docs/Performance.md` for the binding budget.
+
+## Surfaces
+
+| Surface | Owner | Milestone |
+| --- | --- | --- |
+| Island (notch/pill, expands for notifications and activity) | `Src/shell/` | M2 |
+| Top bar | `Src/shell/` | M2 |
+| Notification overlay (below the bar in bar mode) | `Src/shell/` | M2 (basic), M6 (full) |
+| Launcher overlay | `Src/launcher/` | M3 |
+| Control Panel flyout | `Src/shell/` | M4 |
+| Settings window | `Src/shell/` | M4 |
+| Dock (inside Explorer) | `Hook/` | M5 |
+| Desktop widgets (below normal windows) | `Src/shell/`, `Src/widgets/` | M8 |
+
+## Hook, injector, watchdog and safe mode
+
+- `Injector/` is a library used by the app process. It injects `island-hook.dll` into `explorer.exe` of the same user.
+- `Hook/` holds `island-hook.dll`. It detours taskbar window procedures with MinHook, hides the taskbar, draws the dock and keeps tray icons by watching taskbar messages.
+- The hook gets layout, theme, icon and tray data from the app over IPC. See below.
+- The app sends a heartbeat to the hook. If the hook stops answering, or the pipe breaks, the watchdog removes the hook (or restarts Explorer when it does not answer) so the real taskbar returns.
+- The hook writes a crash marker before a risky step and clears it on clean exit. If the marker is set on the next app start, the app enters safe mode: it starts without the hook and without extensions. The user turns them back on in Settings.
+- Stopping the hook, or an Explorer restart, must always bring the real taskbar back. The hook never patches Explorer on disk.
+
+## IPC
+
+- Named pipe per user session (name fixed in `island_ipc`). Framed messages with a protocol version, a message type and a payload (JSON for control, binary for layout and icon bitmaps).
+- Shared memory for large, frequently read data: dock layout, theme tokens, icon bitmaps, tray state.
+- The pipe carries requests, replies and events. The hook and the CLI are clients. The app is the server.
+- A loopback HTTP server (`cpp-httplib`, bound to `127.0.0.1` with a random port and a token) serves the local notification API and the OAuth loopback redirect. It is not the IPC channel for internal processes.
+- The protocol is versioned. A version mismatch refuses the connection with a clear error.
+
+## Notifications
+
+- `UserNotificationListener` reads all Windows app toasts. It needs package identity (a sparse MSIX) and a one-time user consent.
+- Per app, the app turns off native banners, reads the toast and clears the Windows copy at once.
+- The Windows notification center is hidden by policy.
+- Apps that do not use Windows toasts use our own API (CLI, local HTTP, plugins) or a per-app adapter.
+- If the app is not running, nothing intercepts toasts: they stay in Windows history as a safety net. The app never falls back to Windows toast banners for its own notifications.
+- Details: `Docs/Notifications.md`.
+
+## Widgets and extensions runtime
+
+- One manifest format (JSON). Two authoring paths: JSON manifest plus optional sandboxed Lua 5.4, or a native DLL with a versioned C ABI.
+- The runtime lives in `island_widgets` and runs in the app process. Native plugins are loaded only after the user enables them; safe mode skips all extensions.
+- Data sources (HTTP, CLI, file) have timeouts and run off the UI thread.
+- Components and extensions expose actions to the launcher through one action registry.
+- Details: `Docs/Widgets-and-Extensions.md`.
+
+## Multi-monitor
+
+- The island and the dock run per monitor. The Settings window and the launcher overlay open on the monitor with focus or the primary monitor (per setting).
+- The Settings window has a primary monitor setting.
+- Desktop widgets (M8) snap to the live desktop grid of each monitor.
+
+## Data, logs and secrets
+
+- Config and data: `%APPDATA%\dynamic-island` (`settings.json`, layouts, themes, profiles, manifests).
+- Logs: `%LOCALAPPDATA%\dynamic-island\logs`.
+- Secrets: Windows Credential Manager. Never in files, never in the repo.
+- Details: `Docs/Settings-and-Data.md`.
+
+## Open questions
+
+Recorded here so the milestone that owns them resolves or cites them:
+
+1. Injection method into `explorer.exe` with no admin rights (AppInit, SetWindowsHookEx, thread creation with `CreateRemoteThread` + `LoadLibrary`, or a shell extension). Owner: M5.
+2. Exact glass implementation for `blur` and `liquid` (DWM system backdrop where it applies, D2D effects or custom shaders for the island and bar). Owner: M1, refined in M2.
+3. How `island-hook.dll` draws the dock without `island_ui` (own compact D2D/DComp code that shares only the squircle math and theme tokens). Owner: M5.
+4. Tray icon ownership between the hook and the app. Owner: M5.
+5. Sparse MSIX identity and how it is registered before M8 has an installer. Owner: M6.

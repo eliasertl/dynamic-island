@@ -1,0 +1,131 @@
+# Decisions
+
+Decision log for dynamic-island. New entries are appended. A changed decision gets a new entry that supersedes the old one; the old entry keeps its text and gets status "superseded".
+
+Format: id, date (YYYY-MM-DD), status, decision, why.
+
+## D-001 Stack
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: C++20, MSVC v143 (19.40+), CMake 3.28+ with `CMakePresets.json`, Ninja Multi-Config, vcpkg manifest mode, `/W4 /WX`, `/permissive-`. UI uses our own retained toolkit `island_ui` on Direct2D 1.3 + DirectWrite + WIC + DirectComposition. No XAML, no WinUI, no WebView2.
+- Why: full control over squircle shapes, glass effects and frame timing; no large web or XAML runtime in memory or on the GPU; one code path for every surface, including the Settings window and the dock.
+
+## D-002 Two-process model
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: `dynamic-island.exe` owns all UI and features. `island-hook.dll` runs inside `explorer.exe` of the same user with no admin rights, hides the taskbar, draws the dock and keeps tray icons. The app injects the hook, talks to it over a named pipe and shared memory, and runs a watchdog. The hook must not depend on `island_ui` or feature libs.
+- Why: the dock must live in Explorer to replace the taskbar and keep tray icons. Separating it keeps Explorer crashes away from the app and lets the watchdog restore the taskbar.
+
+## D-003 Platform floor
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: Windows 11 22H2+ (build 22621+) only, Windows SDK 10.0.26100 or newer.
+- Why: the WinRT APIs we need (notifications, media sessions, focus) and the DComp/D2D features exist only on this floor, and it keeps the supported matrix small.
+
+## D-004 Notifications
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: Replace Windows toasts. Read them with `UserNotificationListener` (sparse MSIX identity, one-time consent), turn off native banners per app, clear the Windows copy at once, hide the Windows notification center by policy. Own API (CLI, local HTTP, plugins) and per-app adapters cover apps that do not use Windows toasts. With the app off, toasts stay in Windows history. The app never falls back to Windows toast banners for its own notifications.
+- Why: a notification UI inside the island or bar is the core product. A silent fallback to native banners would look broken and break the design.
+
+## D-005 Dual widget/extension paths
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: Extensions use a JSON manifest with optional sandboxed Lua 5.4, or a native DLL with a versioned C ABI (plain C types only). Both paths get the same data sources, actions and permissions.
+- Why: Lua keeps simple extensions safe and easy; the C ABI lets serious integrations reach real APIs. One manifest and one permission model keep the user experience the same.
+
+## D-006 Components vs extensions
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: Built-in features that ship with the app are components. Installable add-ons are extensions. Built-ins are never called extensions.
+- Why: the two have different trust, install and update rules; the names must match that difference.
+
+## D-007 Control Panel flyout and Settings window
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: The Control Panel flyout opens from the island or bar and holds quick toggles and rearrangeable widgets. The Settings window is a separate window with seven panes (Components, Accounts, Shortcuts, Appearance, Extensions, Updates, About). `Control Panel flyout` is the only flyout and is always called by that full name.
+- Why: quick controls and configuration are different tasks with different frequency, size and state.
+
+## D-008 Launcher and Windows key
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: A tap of the Windows key opens the launcher. Win+key combinations still go to Windows. The trigger key or combo can be rebound. Every component can expose actions; an app shows up to 10 shortcuts and up to 4 quick actions.
+- Why: the Windows key is the most natural launcher key, and users need Win+key shortcuts to keep working.
+
+## D-009 Glass modes
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: One glass mode setting with three values: `off` (flat fill, no blur, no refraction), `blur` (basic frosted blur plus tint), `liquid` (blur, refraction and edge highlights; `regular` and `clear` variants). Glass sits only on the functional layer. `off` is always available and uses no GPU effect.
+- Why: one switch is easy to understand; `off` is the fallback for weak GPUs and for users who want less GPU load.
+
+## D-010 Performance budget
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: 60 FPS minimum for every animation on integrated graphics. Idle bar mode: CPU < 0.5 %, RAM < 150 MB, GPU < 2 %. Hidden or idle island: no redraws, GPU < 1 %. Glass `off` while animating: GPU < 1 %. The numbers are binding and live in `Docs/Performance.md`.
+- Why: the app sits on the desktop all day; it must be invisible in resource use.
+
+## D-011 License
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: MIT license, copyright "dynamic-island contributors".
+- Why: permissive, simple and standard for a community tool.
+
+## D-012 Versioning and release policy
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: SemVer in the root `VERSION` file, changed in the same commit as the milestone finish. Fixed milestone versions: M0 0.1.0, M1 0.1.1, M2 0.1.2, M3 0.1.3, M4 0.1.4, M5 0.2.0, M6 0.3.0, M7 0.4.0, M8 0.5.0. Release only for a finished milestone (never M0, never bug fixes): tag `vX.Y.Z`, push, GitHub release with the artifact and 2 to 4 short notes lines. Bug fixes are commits only. Artifact before M8: `dynamic-island-<version>-win-x64.zip`. From M8: `dynamic-island-Setup-<version>.exe`; the portable zip is manual only.
+- Why: one clear version per milestone makes reports and update checks unambiguous.
+
+## D-013 Updates through GitHub releases
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: The Update button in Settings reads the latest GitHub release of `eliasertl/dynamic-island` over WinHTTP. It offers an update only when the release has `dynamic-island-Setup-<version>.exe`; otherwise it shows the notes and says that no installer is available. Checks run on demand, once at startup, at most once a day. Nothing installs silently.
+- Why: GitHub releases are the only distribution channel; no separate update server is needed. A clear no-installer message prevents broken downloads.
+
+## D-014 No CI
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: No GitHub Actions and no hosted CI. Builds, tests and releases run locally.
+- Why: the project is Windows-only with a Win32/Explorer hook that needs a real interactive desktop; hosted runners cannot run it. Local runs are the source of truth.
+
+## D-015 Squircles and the desktop grid
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: Every rounded shape in our surfaces is a squircle (superellipse, continuous curvature); true circles only for dots and radial gauges. Inner radii are concentric (inner = outer - padding). Spacing uses the harmonic scale 4, 8, 12, 16, 24, 32 px at 100 %. Desktop widgets read the live Explorer desktop shortcut grid and snap cell for cell; Control Panel and other widget grids use the same cell size and gaps.
+- Why: one geometric language makes the surfaces look like one product and lets desktop widgets line up with the real desktop.
+
+## D-016 Component milestone and default assignment
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: Built-in components are split across milestones as listed in `Docs/Components.md`. Now playing and output switcher, clipboard history, transfers, quick toggles, sensors, shelf, OBS, VLC, Calendar, Inbox, RSS and To-do are built in M7; tray in M5; Focus/DND in M6; launcher basic in M2 and full in M3. Components that need an account or a third-party app start off until configured.
+- Why: the roadmap groups components by their shared infrastructure (dock, notifications, online accounts). This fills the gap between the roadmap's short lists and the full component list without adding features.
+
+## D-017 Documentation layout
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: The 15 `Docs/` files are the binding product and engineering documentation; `Agents/` holds roadmap, memory, decisions and research. Research notes use the structure What we know / What to verify / Constraints / Sources. The inspiration link lives only in `AGENTS.local.md` and is never in a tracked file.
+- Why: a future session must find the product rules in one place without depending on local notes.
+
+## D-018 External MSIX identity before the installer
+
+- Date: 2026-12-28
+- Status: accepted
+- Decision: The sparse MSIX identity for notifications (M6) is registered by a script in `Packaging/msix/` until the M8 installer registers it during setup. The uninstall path for this early registration is part of the same script.
+- Why: M6 needs package identity before M8 exists, and the installer must take over cleanly later.

@@ -1,0 +1,21 @@
+# Local-only agent notes (never commit)
+AGENTS.local.md
+
+# Freebuff Desktop project state
+.freebuff/
+
+# Build output
+build/
+out/
+vcpkg_installed/
+.cache/
+.vs/
+*.user
+
+# Secrets and local state
+*.pem
+*.key
+.env
+secrets/
+*.log
+logs/
