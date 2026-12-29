@@ -44,14 +44,14 @@ float squircle_sdf(float2 p)
     return max(q.x, q.y) - radius;
 }
 
-float2 squircle_gradient(float2 p)
+// Smooth lens normal over the whole shape: radial in normalized shape coordinates. The distance
+// field gradient has creases along the corner diagonals, which show as facets when the lens
+// covers the whole shape.
+float2 shape_normal(float2 p, float2 half_size)
 {
-    const float e = 0.75;
-    float dx = squircle_sdf(p + float2(e, 0.0)) - squircle_sdf(p - float2(e, 0.0));
-    float dy = squircle_sdf(p + float2(0.0, e)) - squircle_sdf(p - float2(0.0, e));
-    float2 g = float2(dx, dy);
-    float len = length(g);
-    return len > 1e-6 ? g / len : float2(0.0, -1.0);
+    float2 q = (p - (shape_rect.xy + shape_rect.zw) * 0.5) / max(half_size, float2(0.001, 0.001));
+    float len = length(q);
+    return len > 1e-4 ? q / len : float2(0.0, -1.0);
 }
 
 D2D_PS_ENTRY(main)
@@ -61,6 +61,7 @@ D2D_PS_ENTRY(main)
     float4 coord = D2DGetInputCoordinate(0);
     float2 size = image_data.xy;
     float2 p = D2DGetScenePosition().xy;
+    float2 half_size = (shape_rect.zw - shape_rect.xy) * 0.5;
 
     float depth = max(-squircle_sdf(p), 0.0);
     float band = max(shape_data.z, 1.0);
@@ -68,7 +69,7 @@ D2D_PS_ENTRY(main)
     // Convex lens profile across the whole shape: strongest at the rim, zero at the center.
     float lens = falloff;
 
-    float2 normal = squircle_gradient(p);
+    float2 normal = shape_normal(p, half_size);
     float2 offset = normal * (edge_data.z * lens);
     float dispersion = edge_data.w * lens;
 
