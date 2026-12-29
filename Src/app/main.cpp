@@ -302,6 +302,8 @@ private:
         Notes,
     };
     CardKind card_kind() const;
+    /// Horizontal center of the widget a flyout card opens under, in line-local DIPs.
+    float card_anchor_x(CardKind kind);
 
     HINSTANCE instance_ = nullptr;
     AppOptions options_;
@@ -765,6 +767,11 @@ island::shell::SurfaceInput App::make_surface_input() {
     input.notification = notification_active_;
     input.bar_position = settings_.bar_notification_position;
     input.monitor_width = monitor_width_dip();
+    const CardKind kind = card_kind();
+    input.use_anchor = kind == CardKind::Launcher || kind == CardKind::Notes;
+    if (input.use_anchor) {
+        input.anchor_x = card_anchor_x(kind);
+    }
     if (is_island_like(settings_.mode)) {
         input.content_width = row_content_width();
         if (edit_mode_) {
@@ -1554,6 +1561,24 @@ float App::row_content_width() {
     return std::max(island::shell::kIslandCompactWidth, width);
 }
 
+float App::card_anchor_x(CardKind kind) {
+    const char* id = kind == CardKind::Launcher ? "launcher" : "notes";
+    island::shell::SurfaceLayout base;
+    if (is_island_like(settings_.mode)) {
+        base.width = row_content_width();
+        base.main = island::ui::RectF{0.0f, 0.0f, base.width, island::shell::kIslandCompactHeight};
+    } else {
+        base.width = monitor_width_dip();
+        base.main = island::ui::RectF{0.0f, 0.0f, base.width, island::shell::kBarHeight};
+    }
+    for (const RowSlot& item : row_slots(base)) {
+        if (item.id == id) {
+            return (item.rect.left + item.rect.right) * 0.5f;
+        }
+    }
+    return base.width * 0.5f;
+}
+
 void App::render_launcher(island::ui::Renderer& renderer, const island::ui::RectF& content,
                           const island::components::ViewStyle& style) {
     (void)style;
@@ -1738,20 +1763,33 @@ void App::render(island::ui::Renderer& renderer, float dpi) {
     }
 
     if (settings_.performance_overlay) {
-        const island::ui::RectF panel{8.0f, surface.height + 6.0f, surface.width - 8.0f,
-                                      surface.height + 46.0f};
+        // Compact debug card under the line, sized to its two text lines instead of spanning
+        // the full surface width.
+        const float body_size = effective_theme_.typography.body_size;
+        const float caption_size = effective_theme_.typography.caption_size;
+        const float text_width =
+            std::max(renderer.measure_text(overlay_.line1(), body_size,
+                                           effective_theme_.typography.title_weight),
+                     renderer.measure_text(overlay_.line2(), caption_size,
+                                           effective_theme_.typography.weight));
+        const float max_width = std::max(120.0f, surface.width - 16.0f);
+        const float panel_width =
+            std::clamp(text_width + 24.0f, 120.0f, std::min(360.0f, max_width));
+        float panel_left = island_mode ? surface.main.left + 8.0f : 8.0f;
+        panel_left =
+            std::clamp(panel_left, 8.0f, std::max(8.0f, surface.width - 8.0f - panel_width));
+        const island::ui::RectF panel{panel_left, surface.height + 6.0f, panel_left + panel_width,
+                                      surface.height + 48.0f};
         renderer.draw_squircle_glass(panel, effective_theme_.radius.card, exponent,
                                      effective_theme_, dark_variant_, settings_.glass_mode);
         renderer.draw_text(overlay_.line1(),
-                           island::ui::RectF{panel.left + 12.0f, panel.top + 2.0f,
-                                             panel.right - 12.0f, panel.top + 20.0f},
-                           effective_theme_.typography.body_size,
-                           effective_theme_.typography.title_weight, colors.text);
+                           island::ui::RectF{panel.left + 12.0f, panel.top + 3.0f,
+                                             panel.right - 12.0f, panel.top + 21.0f},
+                           body_size, effective_theme_.typography.title_weight, colors.text);
         renderer.draw_text(overlay_.line2(),
                            island::ui::RectF{panel.left + 12.0f, panel.top + 20.0f,
-                                             panel.right - 12.0f, panel.bottom - 2.0f},
-                           effective_theme_.typography.caption_size,
-                           effective_theme_.typography.weight, colors.text_muted);
+                                             panel.right - 12.0f, panel.bottom - 3.0f},
+                           caption_size, effective_theme_.typography.weight, colors.text_muted);
     }
 }
 

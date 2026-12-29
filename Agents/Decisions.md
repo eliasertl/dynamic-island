@@ -264,3 +264,13 @@ Format: id, date (YYYY-MM-DD), status, decision, why.
   - Card open and close animate again (D-031 had made them snap to avoid the 50% pop). The fix for the pop is in the animation itself: a closed card layout keeps the card rect at its card position with zero height, `SurfaceAnimator` keeps `show_notification` true while either end of the transition has a card, and the app keeps the closing card's content (`closing_card_` in `App`) on screen while the card shrinks into the line. Content is only cleared when the animation ends. Switching between two open cards (notes ↔ launcher) still animates via the card height change.
   - The `Apps` slot toggles the launcher card: clicking it while open closes it (same as `Notes`), and `close_launcher` keeps the query until the close animation ends.
 - Why: the owner wants the one-line `Notes` label to stay fixed, wants the flyout open and close animated (switching between notes and launcher already animated), and wants the launcher card to close by clicking its slot.
+
+## D-033 Anchored flyout cards and compact performance overlay
+
+- Date: 2026-12-29
+- Status: accepted (owner feedback on D-032)
+- Decision:
+  - Flyout cards (launcher, notes) open centered under their own widget in the line: the `Apps` slot for the launcher, the `notes` slot for the notes flyout. `SurfaceInput` gets `use_anchor` and `anchor_x` (widget center in line-local DIPs); `App::card_anchor_x()` measures it from the packed row. Notifications keep the existing placement (bar position setting; centered under the pill).
+  - The card is clamped to the monitor with an 8 DIP gap on each side (same as the gap between the line and the card): `anchored_card_left(anchor_monitor, monitor_width)` uses `clamp(anchor - 180, 8, monitor - 360 - 8)`. For island/pill the base coordinate is the pill left edge; the card anchor is converted through the pill's centered monitor position, then the window is widened to span pill and card plus the 8 DIP gaps, so the pill stays centered on the monitor and the card never clips the screen edge. Closed layouts keep the collapsed zero-height card rect at the same anchored position, so open/close grows out of / into the widget.
+  - The performance overlay is a compact card under the line, sized to its two text lines plus 24 DIP padding (120 to 360 DIP, clamped to the window), placed at the line's left edge with an 8 DIP gap (bar: 8 DIP from the left) instead of a full-width glass panel.
+- Why: the owner wants flyouts to appear under their widgets without clipping at screen edges, and wants the debug overlay to stop covering the screen from left to right.

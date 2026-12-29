@@ -34,6 +34,10 @@ struct SurfaceInput {
     float content_width = 0.0f;    // width of the one-line pill row from the layout, DIPs
     bool launcher = false;         // basic launcher panel open
     bool notes = false;            // notes flyout open
+    // Flyout card horizontal anchor (launcher/notes): center under the widget in line-local
+    // DIPs (pill: from the pill left edge; bar: from the monitor left edge).
+    bool use_anchor = false;
+    float anchor_x = 0.0f;
     float island_radius = 16.0f;
     float card_radius = 12.0f;
     float panel_radius = 16.0f;
@@ -59,6 +63,9 @@ ui::RectF slot_rect(const core::LayoutSlot& slot, float surface_width, bool in_p
 
 /// Bar notification card rect for a position. Shared by rendering and tests.
 ui::RectF bar_notification_rect(float monitor_width, core::BarNotificationPosition position);
+
+/// Left edge of an anchored card, clamped to the monitor with one gap on each side.
+float anchored_card_left(float anchor_x, float monitor_width);
 
 /// Smoothly animates between two surface layouts (card drop, mode change).
 class SurfaceAnimator {

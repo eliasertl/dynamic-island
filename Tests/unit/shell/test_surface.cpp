@@ -50,9 +50,11 @@ TEST_CASE("island and pill are the same one-line pill sized to content", "[shell
         input.notification = false;
         input.panel_radius = 20.0f;
         SurfaceLayout launcher = compute_surface(input);
-        REQUIRE(launcher.width == Catch::Approx(kBarNotificationWidth + 2.0f * kBarSideMargin));
-        REQUIRE(launcher.main.left ==
-                Catch::Approx((kBarNotificationWidth + 2.0f * kBarSideMargin - 300.0f) * 0.5f));
+        REQUIRE(launcher.width ==
+                Catch::Approx(kBarNotificationWidth + 2.0f * kBarNotificationGap));
+        REQUIRE(
+            launcher.main.left ==
+            Catch::Approx((kBarNotificationWidth + 2.0f * kBarNotificationGap - 300.0f) * 0.5f));
         REQUIRE(launcher.notification.top ==
                 Catch::Approx(kIslandCompactHeight + kBarNotificationGap));
         REQUIRE(launcher.notification.bottom ==
@@ -68,6 +70,51 @@ TEST_CASE("island and pill are the same one-line pill sized to content", "[shell
         REQUIRE(notes.notification_radius == Catch::Approx(20.0f));
         REQUIRE(notes.height == Catch::Approx(notes.notification.bottom + kBarNotificationGap));
     }
+}
+
+TEST_CASE("flyout cards anchor under their widget and stay on the monitor", "[shell][surface]") {
+    // Pill centered on a 1920 DIP monitor, 956 wide, so the pill starts at 482 DIP.
+    SurfaceInput input;
+    input.mode = AppMode::Pill;
+    input.content_width = 956.0f;
+    input.monitor_width = 1920.0f;
+    input.notes = true;
+    input.use_anchor = true;
+
+    // Widget near the right end of the pill: card is centered under it, window grows right.
+    input.anchor_x = 900.0f;
+    SurfaceLayout right = compute_surface(input);
+    // Pill center on the monitor is 482 + 478 = 960; the widget center is 482 + 900 = 1382.
+    REQUIRE(right.main.left == Catch::Approx(0.0f));
+    REQUIRE(right.notification.left == Catch::Approx(900.0f - 180.0f));
+    REQUIRE(right.notification.width() == Catch::Approx(kBarNotificationWidth));
+    REQUIRE(right.width == Catch::Approx(900.0f - 180.0f + 360.0f + kBarNotificationGap));
+    // Pill keeps its centered monitor position inside the wider window.
+    REQUIRE(right.main.width() == Catch::Approx(956.0f));
+
+    // Widget at the left edge of the monitor: the card clamps to the left gap and the window
+    // grows around it on the left, so the card stays 8 DIP from the screen edge.
+    input.content_width = 300.0f;
+    input.anchor_x = 0.0f; // pill left edge, which sits at 810 DIP on the monitor
+    SurfaceLayout left = compute_surface(input);
+    REQUIRE(left.notification.left == Catch::Approx(kBarNotificationGap));
+    REQUIRE(left.main.left > 0.0f);
+    REQUIRE(left.width > 300.0f);
+
+    // Bar: anchor under the widget, clamped to both monitor edges.
+    input.mode = AppMode::Bar;
+    input.monitor_width = 1920.0f;
+    input.notes = false;
+    input.launcher = true;
+    input.anchor_x = 1900.0f;
+    SurfaceLayout bar_right = compute_surface(input);
+    REQUIRE(bar_right.notification.right == Catch::Approx(1920.0f - kBarNotificationGap));
+    input.anchor_x = 0.0f;
+    SurfaceLayout bar_left = compute_surface(input);
+    REQUIRE(bar_left.notification.left == Catch::Approx(kBarNotificationGap));
+    input.anchor_x = 300.0f;
+    SurfaceLayout bar_mid = compute_surface(input);
+    REQUIRE(bar_mid.notification.left == Catch::Approx(120.0f));
 }
 
 TEST_CASE("surface radii come from theme tokens", "[shell][surface]") {

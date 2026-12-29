@@ -20,6 +20,12 @@ ui::RectF bar_notification_rect(float monitor_width, core::BarNotificationPositi
                      kBarHeight + kBarNotificationGap + kBarNotificationHeight};
 }
 
+float anchored_card_left(float anchor_x, float monitor_width) {
+    const float max_left =
+        std::max(kBarNotificationGap, monitor_width - kBarNotificationWidth - kBarNotificationGap);
+    return std::clamp(anchor_x - kBarNotificationWidth * 0.5f, kBarNotificationGap, max_left);
+}
+
 SurfaceLayout compute_surface(const SurfaceInput& input) {
     SurfaceLayout layout;
     const bool card = input.notification || input.launcher || input.notes;
@@ -36,32 +42,47 @@ SurfaceLayout compute_surface(const SurfaceInput& input) {
         layout.main = ui::RectF{0.0f, 0.0f, width, kBarHeight};
         layout.main_radius = 0.0f; // solid full-width bar, no corners
         layout.show_notification = card;
-        // Without a card the notification rect is the card position collapsed to zero height,
-        // so opening and closing animate as the card growing out of and back into the line.
+        // Flyout cards open under their widget (clamped to the monitor with one gap on each
+        // side); notifications follow the barNotificationPosition setting. Without a card
+        // the rect is the card position collapsed to zero height, so opening and closing
+        // animate as the card growing out of and back into the line.
+        const float left = input.use_anchor ? anchored_card_left(input.anchor_x, width)
+                                            : bar_notification_rect(width, input.bar_position).left;
+        const float top = kBarHeight + kBarNotificationGap;
         layout.notification_radius = panel_card ? input.panel_radius : input.card_radius;
-        layout.notification = bar_notification_rect(width, input.bar_position);
-        layout.notification.bottom =
-            card ? layout.notification.top + card_height : layout.notification.top;
-        layout.height = card ? layout.notification.bottom + kBarNotificationGap : kBarHeight;
+        layout.notification =
+            ui::RectF{left, top, left + kBarNotificationWidth, card ? top + card_height : top};
+        layout.height = card ? top + card_height + kBarNotificationGap : kBarHeight;
         return layout;
     }
 
     // Island and pill show the same one line: a pill sized to its content, flush with the top.
-    // A card (notification or launcher) drops below the pill; the window widens to fit it.
+    // A card drops below the line. Flyouts anchor under their widget; notifications center
+    // under the pill. The window grows around pill and card, so the pill stays centered on
+    // the monitor and the card stays inside the monitor with one gap on each side.
     const float pill_width = std::max(kIslandCompactWidth, input.content_width);
-    const float width =
-        card ? std::max(pill_width, kBarNotificationWidth + 2.0f * kBarSideMargin) : pill_width;
-    layout.width = width;
-    const float main_left = (width - pill_width) * 0.5f;
-    layout.main = ui::RectF{main_left, 0.0f, main_left + pill_width, kIslandCompactHeight};
+    const float monitor = std::max(input.monitor_width, pill_width);
+    const float pill_monitor_left = (monitor - pill_width) * 0.5f;
+    const float anchor_monitor =
+        pill_monitor_left + (input.use_anchor ? input.anchor_x : pill_width * 0.5f);
+    const float card_monitor_left = anchored_card_left(anchor_monitor, monitor);
+    const float card_left_base = card_monitor_left - pill_monitor_left;
+    const bool reserve_card = card || input.use_anchor;
+    const float base_left =
+        reserve_card ? std::min(0.0f, card_left_base - kBarNotificationGap) : 0.0f;
+    const float base_right =
+        reserve_card
+            ? std::max(pill_width, card_left_base + kBarNotificationWidth + kBarNotificationGap)
+            : pill_width;
+    layout.width = base_right - base_left;
+    layout.main = ui::RectF{-base_left, 0.0f, -base_left + pill_width, kIslandCompactHeight};
     layout.main_radius = input.island_radius;
     layout.show_notification = card;
-    // Without a card the notification rect is the card position collapsed to zero height.
-    const float left = (width - kBarNotificationWidth) * 0.5f;
+    const float card_left = card_left_base - base_left;
     const float top = kIslandCompactHeight + kBarNotificationGap;
     layout.notification_radius = panel_card ? input.panel_radius : input.card_radius;
-    layout.notification =
-        ui::RectF{left, top, left + kBarNotificationWidth, card ? top + card_height : top};
+    layout.notification = ui::RectF{card_left, top, card_left + kBarNotificationWidth,
+                                    card ? top + card_height : top};
     layout.height = card ? top + card_height + kBarNotificationGap : kIslandCompactHeight;
     return layout;
 }
