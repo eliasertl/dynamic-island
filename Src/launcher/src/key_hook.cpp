@@ -107,7 +107,7 @@ TapDecision KeyTriggerHook::handle_key(unsigned int message, unsigned int vk,
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) {
-            detector_.on_key_down(vk, time_ms);
+            decision = detector_.on_key_down(vk, time_ms);
         } else if (message == WM_KEYUP || message == WM_SYSKEYUP) {
             decision = detector_.on_key_up(vk, time_ms);
             if (decision.open) {
@@ -125,10 +125,27 @@ void* KeyTriggerHook::hook_proc(int code, unsigned long long wparam, long long l
     if (code == HC_ACTION && t_hook != nullptr && lparam != 0) {
         const auto* key = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lparam);
         if ((key->flags & LLKHF_INJECTED) == 0) {
-            // The hook never swallows keys. Suppressing the Win key-up leaves Windows thinking the
-            // Win modifier is still held, so the next key becomes a Win+key shortcut.
-            (void)t_hook->handle_key(static_cast<unsigned int>(wparam), key->vkCode,
-                                     GetTickCount64());
+            const TapDecision decision = t_hook->handle_key(static_cast<unsigned int>(wparam),
+                                                            key->vkCode, GetTickCount64());
+            if (decision.inject_combo) {
+                // Replay the swallowed Win key-down with the key that turned it into a combo,
+                // in one ordered SendInput call. Our hook ignores injected events.
+                INPUT inputs[2]{};
+                inputs[0].type = INPUT_KEYBOARD;
+                inputs[0].ki.wVk = static_cast<WORD>(decision.win_vk);
+                inputs[0].ki.wScan =
+                    static_cast<WORD>(MapVirtualKeyW(decision.win_vk, MAPVK_VK_TO_VSC));
+                inputs[0].ki.dwFlags = KEYEVENTF_EXTENDEDKEY;
+                inputs[1].type = INPUT_KEYBOARD;
+                inputs[1].ki.wVk = static_cast<WORD>(key->vkCode);
+                inputs[1].ki.wScan = static_cast<WORD>(key->scanCode);
+                inputs[1].ki.dwFlags =
+                    (key->flags & LLKHF_EXTENDED) != 0 ? KEYEVENTF_EXTENDEDKEY : 0;
+                SendInput(2, inputs, sizeof(INPUT));
+            }
+            if (decision.swallow) {
+                return reinterpret_cast<void*>(static_cast<INT_PTR>(1));
+            }
         }
     }
     return reinterpret_cast<void*>(

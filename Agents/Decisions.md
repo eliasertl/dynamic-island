@@ -308,3 +308,14 @@ Format: id, date (YYYY-MM-DD), status, decision, why.
   - A Win tap now reaches Windows fully, so the modifier state is always correct. If the Start menu opens, the launcher window takes focus back: a 60 ms one-shot timer runs for up to 6 checks (about 360 ms) after the launcher opens and refocuses the launcher when the foreground window belongs to `StartMenuExperienceHost.exe`.
   - `TapDecision` loses the `suppress` field; the hook always calls the next hook.
 - Why: the Windows keyboard state must stay correct after a tap. Dismissing the Start menu by focus keeps the tap working without breaking the next key press or Win+key shortcuts.
+
+## D-037 Launcher Win trigger: swallow the tap, replay combinations
+
+- Date: 2026-12-29
+- Status: accepted (owner bug report after D-036; supersedes D-036)
+- Decision:
+  - For the Win-alone trigger the hook swallows the Win key-down (when no other modifier is held) and the key-up of a tap. Windows never sees the tap, so the Start menu does not open, the Win modifier never stays held, and the next key is a normal key.
+  - When another key arrives while the swallowed Win is held, the hook swallows that key-down and replays the swallowed Win key-down together with that key in one ordered `SendInput` call (the hook ignores injected events). The real key-up and real Win key-up then pass through, so Windows sees a normal Win+key combination (verified with Win+E and Win+R).
+  - Key repeat of the swallowed Win key-down is swallowed; holding Win longer than the tap window does not open the launcher. Win pressed while Ctrl/Alt/Shift is held passes through untouched. Combo triggers (for example `Ctrl+Space`) are only observed, never swallowed.
+  - The Start menu focus-takeback timer from D-036 is removed: it could not take foreground from the Start/Search host (`SearchHost.exe`) on Windows 11 24H2.
+- Why: Windows must not keep the Win modifier held, and the Start menu cannot be dismissed reliably from a background process. Owning the whole tap and replaying only real combinations keeps both the launcher trigger and Win+key shortcuts working.

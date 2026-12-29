@@ -41,44 +41,58 @@ TEST_CASE("trigger text parses and formats canonically", "[launcher][trigger]") 
 }
 
 TEST_CASE("tap of Win opens the launcher and combinations pass through", "[launcher][trigger]") {
-    // A pure tap opens on key-up; the hook never swallows a key.
+    // Pure tap: the Win down and up are swallowed so Windows never sees the tap.
     TapDetector tap;
-    tap.on_key_down(kLWin, 100);
+    const TapDecision down = tap.on_key_down(kLWin, 100);
+    REQUIRE(down.swallow);
+    REQUIRE_FALSE(down.inject_combo);
     const TapDecision opened = tap.on_key_up(kLWin, 220);
     REQUIRE(opened.open);
+    REQUIRE(opened.swallow);
 
     // Right Win works too.
     TapDetector right;
     right.on_key_down(kRWin, 0);
-    REQUIRE(right.on_key_up(kRWin, 80).open);
+    const TapDecision right_up = right.on_key_up(kRWin, 80);
+    REQUIRE(right_up.open);
+    REQUIRE(right_up.swallow);
 
-    // Win+E: another key while Win is down marks a combination. Nothing opens, nothing is
-    // swallowed.
+    // Win+E: the swallowed Win down is replayed with E, nothing opens, later events pass.
     TapDetector combo;
-    combo.on_key_down(kLWin, 0);
-    combo.on_key_down('E', 30);
-    const TapDecision e_up = combo.on_key_up('E', 60);
-    REQUIRE_FALSE(e_up.open);
+    REQUIRE(combo.on_key_down(kLWin, 0).swallow);
+    const TapDecision e_down = combo.on_key_down('E', 30);
+    REQUIRE(e_down.swallow);
+    REQUIRE(e_down.inject_combo);
+    REQUIRE(e_down.win_vk == kLWin);
+    REQUIRE_FALSE(combo.on_key_up('E', 60).swallow);
     const TapDecision win_up = combo.on_key_up(kLWin, 90);
     REQUIRE_FALSE(win_up.open);
+    REQUIRE_FALSE(win_up.swallow); // Windows must see this up to release the replayed Win down
 
-    // Ctrl+Win is a combination too.
+    // After a combo the next tap works normally.
+    REQUIRE(combo.on_key_down(kLWin, 200).swallow);
+    const TapDecision next_tap = combo.on_key_up(kLWin, 260);
+    REQUIRE(next_tap.open);
+    REQUIRE(next_tap.swallow);
+
+    // Ctrl+Win passes through untouched: Win is only swallowed when no modifier is held.
     TapDetector ctrl_win;
-    ctrl_win.on_key_down(VK_LCONTROL, 0);
-    ctrl_win.on_key_down(kLWin, 10);
+    REQUIRE_FALSE(ctrl_win.on_key_down(VK_LCONTROL, 0).swallow);
+    REQUIRE_FALSE(ctrl_win.on_key_down(kLWin, 10).swallow);
     REQUIRE_FALSE(ctrl_win.on_key_up(kLWin, 40).open);
-    ctrl_win.on_key_up(VK_LCONTROL, 50);
+    REQUIRE_FALSE(ctrl_win.on_key_up(VK_LCONTROL, 50).swallow);
 
     // Holding the key longer than the tap window does not open.
     TapDetector slow;
-    slow.on_key_down(kLWin, 0);
+    REQUIRE(slow.on_key_down(kLWin, 0).swallow);
     const TapDecision late = slow.on_key_up(kLWin, 700);
     REQUIRE_FALSE(late.open);
+    REQUIRE(late.swallow);
 
-    // Key repeat while Win is held does not reset the tap.
+    // Key repeat while Win is held is swallowed and does not reset the tap.
     TapDetector repeat;
-    repeat.on_key_down(kLWin, 0);
-    repeat.on_key_down(kLWin, 100);
+    REQUIRE(repeat.on_key_down(kLWin, 0).swallow);
+    REQUIRE(repeat.on_key_down(kLWin, 100).swallow);
     REQUIRE(repeat.on_key_up(kLWin, 250).open);
 }
 
@@ -86,10 +100,11 @@ TEST_CASE("rebound combos open only with their exact modifiers", "[launcher][tri
     const auto combo = parse_trigger(L"Ctrl+Space");
     REQUIRE(combo.has_value());
     TapDetector detector(*combo);
-    detector.on_key_down(VK_LCONTROL, 0);
-    detector.on_key_down(VK_SPACE, 20);
+    REQUIRE_FALSE(detector.on_key_down(VK_LCONTROL, 0).swallow);
+    REQUIRE_FALSE(detector.on_key_down(VK_SPACE, 20).swallow);
     const TapDecision opened = detector.on_key_up(VK_SPACE, 80);
     REQUIRE(opened.open);
+    REQUIRE_FALSE(opened.swallow);
     detector.on_key_up(VK_LCONTROL, 90);
 
     // An extra modifier blocks the combo.
@@ -118,5 +133,6 @@ TEST_CASE("rebound combos open only with their exact modifiers", "[launcher][tri
     detector.on_key_down('K', 110);
     const TapDecision rebound = detector.on_key_up('K', 150);
     REQUIRE(rebound.open);
+    REQUIRE_FALSE(rebound.swallow);
     detector.on_key_up(VK_LMENU, 160);
 }

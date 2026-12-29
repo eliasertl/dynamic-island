@@ -30,11 +30,16 @@ std::wstring format_trigger(const TriggerCombo& combo);
 
 /// Result of a key event from the tap state machine.
 struct TapDecision {
-    bool open = false;
+    bool open = false;         // key-up of a pure trigger tap
+    bool swallow = false;      // the hook must not pass this event to Windows
+    bool inject_combo = false; // combo start: inject win_vk down and this key down
+    std::uint32_t win_vk = 0;  // the Win key whose key-down was swallowed for this combo
 };
 
-/// Detects a tap of the trigger key/combo. Win+key combinations never trigger. The hook
-/// never swallows a key, so Windows keyboard state (including the Win modifier) stays correct.
+/// Detects a tap of the trigger key/combo. For the Win-alone trigger the Win key-down and the
+/// key-up of a tap are swallowed, so Windows never sees the tap (no Start menu, no stuck Win
+/// modifier). When another key arrives while Win is held, the swallowed Win key-down is replayed
+/// with that key, so Win+key combinations reach Windows unchanged.
 class TapDetector {
 public:
     explicit TapDetector(TriggerCombo combo = default_trigger());
@@ -43,7 +48,7 @@ public:
         return combo_;
     }
 
-    void on_key_down(std::uint32_t vk, std::uint64_t time_ms);
+    TapDecision on_key_down(std::uint32_t vk, std::uint64_t time_ms);
     TapDecision on_key_up(std::uint32_t vk, std::uint64_t time_ms);
 
     std::uint64_t tap_window_ms = 400;
@@ -60,6 +65,8 @@ private:
     bool candidate_ = false;
     bool interrupted_ = false;
     bool trigger_down_ = false;
+    bool swallowed_win_down_ = false;
+    bool win_replayed_ = false;
     std::uint64_t start_ms_ = 0;
     std::uint32_t trigger_vk_ = 0;
 };

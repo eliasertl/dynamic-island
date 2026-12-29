@@ -73,9 +73,6 @@ constexpr UINT_PTR kOverlayTimerId = 2;
 constexpr UINT_PTR kExitTimerId = 3;
 constexpr UINT_PTR kGlassTimerId = 4;
 constexpr UINT_PTR kComponentTimerId = 5;
-constexpr UINT_PTR kDismissStartTimerId = 6;
-constexpr UINT kDismissStartIntervalMs = 60;
-constexpr int kDismissStartAttempts = 6;
 constexpr int kOverlayTimerMs = 500;
 constexpr UINT kGlassFastTimerMs = 33;
 constexpr UINT kGlassSlowTimerMs = 2000;
@@ -104,30 +101,6 @@ island::core::Color with_alpha(island::core::Color color, float alpha) {
 
 bool rect_contains(const island::ui::RectF& rect, float x, float y) {
     return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
-}
-
-bool is_start_menu_window(HWND hwnd) {
-    if (hwnd == nullptr) {
-        return false;
-    }
-    DWORD pid = 0;
-    GetWindowThreadProcessId(hwnd, &pid);
-    if (pid == 0) {
-        return false;
-    }
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (process == nullptr) {
-        return false;
-    }
-    wchar_t path[MAX_PATH * 2]{};
-    DWORD length = static_cast<DWORD>(std::size(path));
-    const bool ok = QueryFullProcessImageNameW(process, 0, path, &length) != FALSE;
-    CloseHandle(process);
-    if (!ok) {
-        return false;
-    }
-    const std::filesystem::path image(path);
-    return _wcsicmp(image.filename().c_str(), L"StartMenuExperienceHost.exe") == 0;
 }
 
 struct AppOptions {
@@ -317,7 +290,6 @@ private:
     void hide_notification();
     void open_launcher();
     void close_launcher();
-    void dismiss_start_menu_tick();
     void init_launcher();
     void apply_launcher_trigger();
     void refresh_launcher_entries();
@@ -449,7 +421,6 @@ private:
     std::thread launcher_apps_thread_;
     uint64_t launcher_apps_refreshed_ms_ = 0;
     island::launcher::KeyTriggerHook launcher_hook_;
-    int start_dismiss_attempts_ = 0;
     int launcher_selected_ = 0;
     struct LauncherRowHit {
         island::ui::RectF rect;
@@ -1740,26 +1711,6 @@ void App::open_launcher() {
     if (window_ != nullptr) {
         window_->focus();
     }
-    // A Win tap also reaches Windows, which may open the Start menu just after we take focus.
-    // Check briefly for the Start menu in front and take focus back.
-    start_dismiss_attempts_ = 0;
-    SetTimer(hwnd_, kDismissStartTimerId, kDismissStartIntervalMs, nullptr);
-}
-
-void App::dismiss_start_menu_tick() {
-    if (!launcher_open_ || window_ == nullptr || hwnd_ == nullptr) {
-        KillTimer(hwnd_, kDismissStartTimerId);
-        start_dismiss_attempts_ = 0;
-        return;
-    }
-    const HWND foreground = GetForegroundWindow();
-    if (foreground != nullptr && foreground != hwnd_ && is_start_menu_window(foreground)) {
-        window_->focus();
-    }
-    if (++start_dismiss_attempts_ >= kDismissStartAttempts) {
-        KillTimer(hwnd_, kDismissStartTimerId);
-        start_dismiss_attempts_ = 0;
-    }
 }
 
 void App::close_launcher() {
@@ -2582,8 +2533,6 @@ void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
             on_glass_tick();
         } else if (wparam == kComponentTimerId) {
             on_component_tick();
-        } else if (wparam == kDismissStartTimerId) {
-            dismiss_start_menu_tick();
         }
         return;
     }

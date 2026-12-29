@@ -248,6 +248,9 @@ void TapDetector::set_combo(const TriggerCombo& combo) {
     candidate_ = false;
     interrupted_ = false;
     trigger_down_ = false;
+    trigger_vk_ = 0;
+    swallowed_win_down_ = false;
+    win_replayed_ = false;
 }
 
 bool TapDetector::modifiers_match() const {
@@ -281,48 +284,97 @@ void TapDetector::update_modifier(std::uint32_t vk, bool down) {
     }
 }
 
-void TapDetector::on_key_down(std::uint32_t vk, std::uint64_t time_ms) {
-    const bool modifier = is_modifier_vk(vk);
-    update_modifier(vk, true);
-
-    if (candidate_) {
-        if (vk == trigger_vk_) {
-            return; // key repeat
-        }
-        // Any other key while the trigger is down turns the input into a combination.
-        if (combo_.key != 0 || !modifier || !is_win_vk(vk)) {
+TapDecision TapDetector::on_key_down(std::uint32_t vk, std::uint64_t time_ms) {
+    TapDecision decision;
+    if (combo_.key != 0) {
+        update_modifier(vk, true);
+        if (candidate_) {
+            if (vk == trigger_vk_) {
+                return decision; // key repeat
+            }
+            // Any other key or modifier while the trigger is down is a combination.
             interrupted_ = true;
+            return decision;
         }
-        return;
-    }
-
-    if (combo_.key == 0) {
-        // Win alone: LWIN/RWIN is both the modifier and the trigger key.
-        if (is_win_vk(vk) && !ctrl_held_ && !alt_held_ && !shift_held_ && !trigger_down_) {
+        if (vk == combo_.key && !trigger_down_ && modifiers_match()) {
             candidate_ = true;
             interrupted_ = false;
             start_ms_ = time_ms;
             trigger_vk_ = vk;
             trigger_down_ = true;
         }
-        return;
+        return decision;
     }
 
-    if (vk == combo_.key && !trigger_down_ && modifiers_match()) {
+    // Win alone: LWin/RWin is both the modifier and the trigger key.
+    update_modifier(vk, true);
+    if (!is_win_vk(vk)) {
+        if (candidate_ && !interrupted_) {
+            // Another key while Win is held: replay the swallowed Win key-down together with
+            // this key so Windows sees the combination.
+            interrupted_ = true;
+            if (swallowed_win_down_) {
+                decision.swallow = true;
+                decision.inject_combo = true;
+                decision.win_vk = trigger_vk_;
+                swallowed_win_down_ = false;
+                win_replayed_ = true;
+            }
+        }
+        return decision;
+    }
+    if (trigger_down_) {
+        // Key repeat of the swallowed Win key-down.
+        if (swallowed_win_down_ && candidate_ && !interrupted_) {
+            decision.swallow = true;
+        }
+        return decision;
+    }
+    if (!ctrl_held_ && !alt_held_ && !shift_held_) {
         candidate_ = true;
         interrupted_ = false;
         start_ms_ = time_ms;
         trigger_vk_ = vk;
         trigger_down_ = true;
+        swallowed_win_down_ = true;
+        win_replayed_ = false;
+        decision.swallow = true;
     }
+    // Win with another modifier held is a normal Windows combination: pass it through.
+    return decision;
 }
 
 TapDecision TapDetector::on_key_up(std::uint32_t vk, std::uint64_t time_ms) {
     TapDecision decision;
-    if (!trigger_down_ || vk != trigger_vk_) {
-        if (candidate_ && is_modifier_vk(vk)) {
-            interrupted_ = true;
+    if (combo_.key != 0) {
+        if (!trigger_down_ || vk != trigger_vk_) {
+            if (candidate_ && is_modifier_vk(vk)) {
+                interrupted_ = true;
+            }
+            update_modifier(vk, false);
+            return decision;
         }
+        const bool was_candidate = candidate_;
+        const bool was_interrupted = interrupted_;
+        const bool within = time_ms >= start_ms_ && (time_ms - start_ms_) <= tap_window_ms;
+        update_modifier(vk, false);
+        candidate_ = false;
+        interrupted_ = false;
+        trigger_down_ = false;
+        trigger_vk_ = 0;
+        if (was_candidate && !was_interrupted && within) {
+            decision.open = true;
+        }
+        return decision;
+    }
+
+    if (is_win_vk(vk) && trigger_down_ && vk != trigger_vk_ && candidate_ && !interrupted_) {
+        // The other Win key is released while the trigger Win key is still held.
+        update_modifier(vk, false);
+        decision.swallow = swallowed_win_down_;
+        return decision;
+    }
+    if (!trigger_down_ || vk != trigger_vk_) {
         update_modifier(vk, false);
         return decision;
     }
@@ -330,14 +382,20 @@ TapDecision TapDetector::on_key_up(std::uint32_t vk, std::uint64_t time_ms) {
     const bool was_candidate = candidate_;
     const bool was_interrupted = interrupted_;
     const bool within = time_ms >= start_ms_ && (time_ms - start_ms_) <= tap_window_ms;
+    const bool replayed = win_replayed_;
     update_modifier(vk, false);
     candidate_ = false;
     interrupted_ = false;
     trigger_down_ = false;
     trigger_vk_ = 0;
-
-    if (was_candidate && !was_interrupted && within) {
-        decision.open = true;
+    swallowed_win_down_ = false;
+    win_replayed_ = false;
+    if (was_candidate && !was_interrupted) {
+        // Pure tap: Windows never saw the Win key-down, so swallow the key-up too.
+        decision.open = within;
+        decision.swallow = true;
+    } else if (!replayed) {
+        decision.swallow = true;
     }
     return decision;
 }
