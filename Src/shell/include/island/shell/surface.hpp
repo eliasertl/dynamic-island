@@ -67,6 +67,11 @@ ui::RectF bar_notification_rect(float monitor_width, core::BarNotificationPositi
 /// Left edge of an anchored card, clamped to the monitor with one gap on each side.
 float anchored_card_left(float anchor_x, float monitor_width);
 
+/// Collapsed start layout for a card opening from the closed state: same window, pill and card
+/// position as the target, with the card at zero height, so a new flyout grows straight down
+/// from under its widget instead of sliding in from where the last card or the pill center was.
+SurfaceLayout collapsed_card_start(const SurfaceLayout& target);
+
 /// Smoothly animates between two surface layouts (card drop, mode change).
 class SurfaceAnimator {
 public:

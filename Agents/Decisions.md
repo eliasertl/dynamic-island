@@ -274,3 +274,12 @@ Format: id, date (YYYY-MM-DD), status, decision, why.
   - The card is clamped to the monitor with an 8 DIP gap on each side (same as the gap between the line and the card): `anchored_card_left(anchor_monitor, monitor_width)` uses `clamp(anchor - 180, 8, monitor - 360 - 8)`. For island/pill the base coordinate is the pill left edge; the card anchor is converted through the pill's centered monitor position, then the window is widened to span pill and card plus the 8 DIP gaps, so the pill stays centered on the monitor and the card never clips the screen edge. Closed layouts keep the collapsed zero-height card rect at the same anchored position, so open/close grows out of / into the widget.
   - The performance overlay is a compact card under the line, sized to its two text lines plus 24 DIP padding (120 to 360 DIP, clamped to the window), placed at the line's left edge with an 8 DIP gap (bar: 8 DIP from the left) instead of a full-width glass panel.
 - Why: the owner wants flyouts to appear under their widgets without clipping at screen edges, and wants the debug overlay to stop covering the screen from left to right.
+
+## D-034 New cards open from their own position
+
+- Date: 2026-12-29
+- Status: accepted (owner feedback on D-033)
+- Decision:
+  - When a card opens from the fully closed state (no open card and no animation running), the open animation starts from `collapsed_card_start(target)`: the target layout with the card at zero height, same window, pill rect and card position. The card therefore grows straight down from under its widget instead of sliding in from the pill center or the previous card's place.
+  - A card replacing another open card (notes <-> launcher, notification replacing a card) still animates from the current layout, as does a card opening while a close animation is running.
+- Why: the owner wants the opening of a new flyout to start at its own position, not at the last flyout's position.

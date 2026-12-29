@@ -117,6 +117,48 @@ TEST_CASE("flyout cards anchor under their widget and stay on the monitor", "[sh
     REQUIRE(bar_mid.notification.left == Catch::Approx(120.0f));
 }
 
+TEST_CASE("a card opening from closed starts collapsed at its own position", "[shell][surface]") {
+    SurfaceInput input;
+    input.mode = AppMode::Pill;
+    input.content_width = 956.0f;
+    input.monitor_width = 1920.0f;
+    input.notes = true;
+    input.use_anchor = true;
+    input.anchor_x = 900.0f;
+    const SurfaceLayout target = compute_surface(input);
+    const SurfaceLayout start = collapsed_card_start(target);
+    // Same window, pill and anchored card position as the target; card at zero height.
+    REQUIRE_FALSE(start.show_notification);
+    REQUIRE(start.width == Catch::Approx(target.width));
+    REQUIRE(start.main.left == Catch::Approx(target.main.left));
+    REQUIRE(start.main.width() == Catch::Approx(target.main.width()));
+    REQUIRE(start.notification.left == Catch::Approx(target.notification.left));
+    REQUIRE(start.notification.top == Catch::Approx(target.notification.top));
+    REQUIRE(start.notification.height() == Catch::Approx(0.0f));
+    REQUIRE(start.height == Catch::Approx(kIslandCompactHeight));
+
+    // Animating from that start grows the card straight down; it never crosses the pill center.
+    SurfaceAnimator animator;
+    animator.begin(start, target, 30.0, 0.2);
+    const SurfaceLayout mid = animator.sample(30.05);
+    REQUIRE(mid.show_notification);
+    REQUIRE(mid.notification.left == Catch::Approx(target.notification.left));
+    REQUIRE(mid.notification.top == Catch::Approx(target.notification.top));
+    REQUIRE(mid.notification.height() > 0.0f);
+    REQUIRE(mid.notification.height() < target.notification.height());
+
+    // The same holds for a bar flyout near the edge.
+    input.mode = AppMode::Bar;
+    input.notes = false;
+    input.launcher = true;
+    input.anchor_x = 1900.0f;
+    const SurfaceLayout bar_target = compute_surface(input);
+    const SurfaceLayout bar_start = collapsed_card_start(bar_target);
+    REQUIRE(bar_start.notification.left == Catch::Approx(bar_target.notification.left));
+    REQUIRE(bar_start.notification.height() == Catch::Approx(0.0f));
+    REQUIRE(bar_start.height == Catch::Approx(kBarHeight));
+}
+
 TEST_CASE("surface radii come from theme tokens", "[shell][surface]") {
     SurfaceInput input;
     input.mode = AppMode::Island;

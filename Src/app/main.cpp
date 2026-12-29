@@ -805,7 +805,14 @@ void App::refresh_surface(bool allow_animation) {
     } else if (!surface_equal(animator_.target(), target)) {
         if (allow_animation && animations_on_) {
             const double duration = std::max(60, effective_theme_.motion.medium_ms) / 1000.0;
-            animator_.begin(animator_.current(), target, now_seconds(), duration);
+            // A card opening from the fully closed state starts collapsed at its own target
+            // position. A card replacing another open card keeps the normal transition from the
+            // current layout.
+            const bool card_opening = target.show_notification &&
+                                      !animator_.target().show_notification && !animator_.active();
+            const island::shell::SurfaceLayout from =
+                card_opening ? island::shell::collapsed_card_start(target) : animator_.current();
+            animator_.begin(from, target, now_seconds(), duration);
             window_->set_animating(true);
         } else {
             animator_.snap(target);

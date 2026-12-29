@@ -26,6 +26,14 @@ float anchored_card_left(float anchor_x, float monitor_width) {
     return std::clamp(anchor_x - kBarNotificationWidth * 0.5f, kBarNotificationGap, max_left);
 }
 
+SurfaceLayout collapsed_card_start(const SurfaceLayout& target) {
+    SurfaceLayout start = target;
+    start.show_notification = false;
+    start.notification.bottom = start.notification.top;
+    start.height = start.main.height();
+    return start;
+}
+
 SurfaceLayout compute_surface(const SurfaceInput& input) {
     SurfaceLayout layout;
     const bool card = input.notification || input.launcher || input.notes;
