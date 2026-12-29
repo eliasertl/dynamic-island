@@ -68,7 +68,6 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Image> blur_image_;
     Microsoft::WRL::ComPtr<ID2D1Effect> liquid_effect_;
     Microsoft::WRL::ComPtr<ID2D1Image> liquid_image_;
-    bool liquid_registration_attempted_ = false;
     bool liquid_shader_failed_ = false;
     bool liquid_params_valid_ = false;
     LiquidGlassParams liquid_params_{};

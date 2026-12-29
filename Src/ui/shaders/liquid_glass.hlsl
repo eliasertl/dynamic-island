@@ -13,11 +13,11 @@
 cbuffer LiquidGlassConstants : register(b0)
 {
     float4 shape_rect;   // left, top, right, bottom in backdrop pixels
-    float4 shape_data;   // x radius px, y squircle exponent, z refraction, w bend band px
+    float4 shape_data;   // x radius px, y squircle exponent, z bend band px, w unused
     float4 edge_data;    // x edge width px, y pixels per DIP, z max displacement px, w dispersion
     float4 edge_color;   // rgb edge highlight, a highlight alpha
     float4 tint_color;   // rgb theme tint x surface color, a tint alpha
-    float4 image_data;   // x backdrop width px, y backdrop height px, z padding px, w unused
+    float4 image_data;   // x backdrop width px, y backdrop height px, z and w unused
 };
 
 float squircle_sdf(float2 p)
@@ -29,7 +29,8 @@ float squircle_sdf(float2 p)
     float2 q = abs(p - center) - (half_size - radius);
     if (radius <= 0.001)
     {
-        return max(q.x, q.y);
+        // Euclidean distance to the box, matching the CPU squircle_sdf.
+        return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
     }
     if (q.x > 0.0 && q.y > 0.0)
     {
@@ -90,7 +91,6 @@ D2D_PS_ENTRY(main)
     // sheen inside the bend band, and a thin shadow line on the opposite side.
     float edge_width = edge_data.x;
     float edge_on = step(0.001, edge_width);
-    float rim = saturate(1.0 - depth / band);
     float rim_line = saturate(1.0 - depth / max(edge_width * 1.8, 0.75));
     rim_line *= rim_line;
     float2 light_dir = normalize(float2(-0.45, -0.9));
@@ -98,10 +98,10 @@ D2D_PS_ENTRY(main)
     float lit = saturate(ndl);
     float shade = saturate(-ndl);
 
-    float highlight = edge_on * (rim_line * (0.22 + 0.78 * lit) * 0.58 + lit * rim * rim * 0.10);
+    float highlight = edge_on * (rim_line * (0.22 + 0.78 * lit) * 0.58 + lit * lens * 0.10);
     color += edge_color.rgb * edge_color.a * highlight;
     color *= 1.0 - edge_on * shade * rim_line * 0.34;
-    color *= 1.0 - rim * rim * shade * 0.05;
+    color *= 1.0 - lens * shade * 0.05;
     color *= 1.0 - edge_on * rim_line * 0.05;
 
     return float4(saturate(color), 1.0);

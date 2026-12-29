@@ -9,6 +9,7 @@
 #include <cstring>
 #include <new>
 #include <sstream>
+#include <vector>
 
 #include "liquid_glass_shader.hpp"
 
@@ -96,8 +97,15 @@ public:
         if (draw_info_ == nullptr) {
             return E_FAIL;
         }
-        return draw_info_->SetPixelShaderConstantBuffer(reinterpret_cast<const BYTE*>(&params_),
-                                                        sizeof(params_));
+        if (!constants_dirty_) {
+            return S_OK;
+        }
+        const HRESULT hr = draw_info_->SetPixelShaderConstantBuffer(
+            reinterpret_cast<const BYTE*>(&params_), sizeof(params_));
+        if (SUCCEEDED(hr)) {
+            constants_dirty_ = false;
+        }
+        return hr;
     }
     IFACEMETHODIMP SetGraph(ID2D1TransformGraph*) override {
         return E_NOTIMPL;
@@ -129,9 +137,9 @@ public:
         // output rect, otherwise the input texture is cropped to the shape and the rim samples
         // hit the empty border.
         const float px_per_dip = params_.edge_data[1] > 0.001f ? params_.edge_data[1] : 1.0f;
-        const long expansion = static_cast<long>(std::ceil(std::max(0.0f, params_.edge_data[2]) *
-                                                           1.15f / px_per_dip)) +
-                               2;
+        const float spread =
+            std::max(0.0f, params_.edge_data[2]) * (1.0f + std::max(0.0f, params_.edge_data[3]));
+        const long expansion = static_cast<long>(std::ceil(spread / px_per_dip)) + 2;
         input_rects[0].left = output_rect->left - expansion;
         input_rects[0].top = output_rect->top - expansion;
         input_rects[0].right = output_rect->right + expansion;
@@ -174,6 +182,7 @@ public:
             return E_INVALIDARG;
         }
         std::memcpy(&params_, data, sizeof(params_));
+        constants_dirty_ = true;
         return S_OK;
     }
     HRESULT GetConstants(BYTE* data, UINT32 data_size, UINT32* actual_size) const {
@@ -191,6 +200,7 @@ private:
     ~LiquidGlassEffect() = default;
 
     LiquidGlassParams params_{};
+    bool constants_dirty_ = true;
     Microsoft::WRL::ComPtr<ID2D1DrawInfo> draw_info_;
     D2D1_RECT_L input_rect_{0, 0, 0, 0};
     ULONG ref_count_ = 1;
@@ -198,14 +208,32 @@ private:
 
 } // namespace
 
+int liquid_glass_pad_px(float radius_dip, float refraction, float dpi) {
+    const float to_px = std::max(0.0f, dpi) / 96.0f;
+    const float max_disp =
+        std::max(0.0f, refraction) * std::max(0.0f, radius_dip) * to_px * kLiquidLensDisplacement;
+    const float ring = max_disp * (1.0f + kLiquidDispersion) / kLiquidMaxDisplacementFraction;
+    return static_cast<int>(std::ceil(ring));
+}
+
 bool register_liquid_glass_effect(ID2D1Factory1* factory, std::string& error) {
     if (factory == nullptr) {
         error = "no Direct2D factory";
         return false;
     }
-    static ID2D1Factory1* registered_factory = nullptr;
-    if (registered_factory == factory) {
-        return true;
+    UINT32 effect_count = 0;
+    if (SUCCEEDED(factory->GetRegisteredEffects(nullptr, 0, &effect_count, nullptr)) &&
+        effect_count > 0) {
+        std::vector<GUID> registered(effect_count);
+        UINT32 returned = 0;
+        if (SUCCEEDED(factory->GetRegisteredEffects(registered.data(), effect_count, &returned,
+                                                    nullptr))) {
+            for (UINT32 i = 0; i < returned; ++i) {
+                if (IsEqualGUID(registered[i], kLiquidGlassEffectId)) {
+                    return true;
+                }
+            }
+        }
     }
     static const wchar_t kXml[] = LR"(<?xml version='1.0'?>
 <Effect>
@@ -221,7 +249,7 @@ bool register_liquid_glass_effect(ID2D1Factory1* factory, std::string& error) {
     </Property>
 </Effect>)";
     const D2D1_PROPERTY_BINDING bindings[] = {
-        D2D1_BLOB_TYPE_BINDING(L"Constants", &LiquidGlassEffect::SetConstants,
+        D2D1_BLOB_TYPE_BINDING(kConstantsProperty, &LiquidGlassEffect::SetConstants,
                                &LiquidGlassEffect::GetConstants),
     };
     const HRESULT hr =
@@ -231,14 +259,17 @@ bool register_liquid_glass_effect(ID2D1Factory1* factory, std::string& error) {
         error = hr_text("RegisterEffectFromString", hr);
         return false;
     }
-    registered_factory = factory;
     return true;
 }
 
 bool create_liquid_glass_effect(ID2D1DeviceContext* context, ID2D1Effect** effect,
                                 std::string& error) {
-    if (context == nullptr || effect == nullptr) {
+    if (context == nullptr) {
         error = "no Direct2D device context";
+        return false;
+    }
+    if (effect == nullptr) {
+        error = "no effect output";
         return false;
     }
     *effect = nullptr;
@@ -250,6 +281,14 @@ bool create_liquid_glass_effect(ID2D1DeviceContext* context, ID2D1Effect** effec
     }
     *effect = created.Detach();
     return true;
+}
+
+HRESULT set_liquid_glass_params(ID2D1Effect* effect, const LiquidGlassParams& params) {
+    if (effect == nullptr) {
+        return E_INVALIDARG;
+    }
+    return effect->SetValueByName(kConstantsProperty, D2D1_PROPERTY_TYPE_BLOB,
+                                  reinterpret_cast<const BYTE*>(&params), sizeof(params));
 }
 
 } // namespace island::ui

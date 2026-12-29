@@ -1,7 +1,5 @@
 #include "island/ui/renderer.hpp"
 
-#include "island/ui/liquid_glass.hpp"
-
 #include <d2d1_1helper.h>
 #include <d2d1effects.h>
 #include <spdlog/spdlog.h>
@@ -9,7 +7,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <vector>
 
 namespace island::ui {
 namespace {
@@ -21,15 +18,6 @@ D2D1_COLOR_F to_d2d(const core::Color& color, float alpha_scale = 1.0f) {
 int round_int(float value) {
     return static_cast<int>(std::lround(value));
 }
-
-// Lens displacement as a fraction of the corner radius at the theme refraction strength.
-constexpr float kLensDisplacement = 0.85f;
-// Bend band width as a fraction of the corner radius.
-constexpr float kBendBand = 1.15f;
-// Displacement never reaches past this fraction of the padded backdrop ring.
-constexpr float kMaxDisplacementFraction = 0.6f;
-// Chromatic split of the red/blue refraction samples at the rim.
-constexpr float kDispersion = 0.10f;
 
 // Glass tint follows the color variant: the tint token is multiplied by the variant surface
 // color, so dark mode glass stays dark instead of turning milky white.
@@ -271,20 +259,23 @@ ID2D1Effect* Renderer::ensure_liquid_effect() {
         return nullptr;
     }
     std::string error;
-    if (!liquid_registration_attempted_) {
-        liquid_registration_attempted_ = true;
-        if (!register_liquid_glass_effect(device_->d2d_factory(), error)) {
-            fail_liquid_shader(error);
-            return nullptr;
-        }
+    if (!register_liquid_glass_effect(device_->d2d_factory(), error)) {
+        fail_liquid_shader(error);
+        return nullptr;
     }
     Microsoft::WRL::ComPtr<ID2D1Effect> effect;
     if (!create_liquid_glass_effect(device_->d2d_context(), &effect, error)) {
         fail_liquid_shader(error);
         return nullptr;
     }
-    liquid_effect_ = effect;
-    liquid_effect_.As(&liquid_image_);
+    Microsoft::WRL::ComPtr<ID2D1Image> image;
+    effect->GetOutput(&image);
+    if (image == nullptr) {
+        fail_liquid_shader("reading the effect output failed");
+        return nullptr;
+    }
+    liquid_effect_ = std::move(effect);
+    liquid_image_ = std::move(image);
     return liquid_effect_.Get();
 }
 
@@ -345,14 +336,13 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
                 params.shape_rect[3] = rect.bottom * to_px + pad_px;
                 params.shape_data[0] = radius_px;
                 params.shape_data[1] = exponent;
-                params.shape_data[2] = theme.glass.refraction;
-                params.shape_data[3] = std::max(radius_px * kBendBand, 4.0f * to_px);
+                params.shape_data[2] = std::max(radius_px * kLiquidBendBand, 4.0f * to_px);
                 params.edge_data[0] = theme.glass.edge_width * to_px;
                 params.edge_data[1] = to_px;
                 params.edge_data[2] =
-                    std::min(theme.glass.refraction * radius_px * kLensDisplacement,
-                             pad_px * kMaxDisplacementFraction);
-                params.edge_data[3] = kDispersion;
+                    std::min(theme.glass.refraction * radius_px * kLiquidLensDisplacement,
+                             pad_px * kLiquidMaxDisplacementFraction);
+                params.edge_data[3] = kLiquidDispersion;
                 params.edge_color[0] = theme.glass.edge_highlight.r;
                 params.edge_color[1] = theme.glass.edge_highlight.g;
                 params.edge_color[2] = theme.glass.edge_highlight.b;
@@ -364,17 +354,13 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
                 params.tint_color[3] = tint.a;
                 params.image_data[0] = static_cast<float>(image_size.width);
                 params.image_data[1] = static_cast<float>(image_size.height);
-                params.image_data[2] = pad_px;
-                params.image_data[3] = 0.0f;
 
                 liquid->SetInput(0, blur_image_.Get());
-                // Shape, DPI, theme and backdrop size only change now and then, so the constant
-                // blob is only recomputed and uploaded when one of those inputs changes.
+                // Send the constant blob only when it differs from the previous draw. Shape, DPI,
+                // theme and backdrop size only change now and then.
                 if (!liquid_params_valid_ ||
                     std::memcmp(&params, &liquid_params_, sizeof(params)) != 0) {
-                    const HRESULT hr = liquid->SetValueByName(
-                        L"Constants", D2D1_PROPERTY_TYPE_BLOB,
-                        reinterpret_cast<const BYTE*>(&params), sizeof(params));
+                    const HRESULT hr = set_liquid_glass_params(liquid, params);
                     if (SUCCEEDED(hr)) {
                         liquid_params_ = params;
                         liquid_params_valid_ = true;

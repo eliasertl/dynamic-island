@@ -31,8 +31,8 @@ Rules:
 - Spacing values come from the harmonic scale only.
 - Glass tokens apply only when glass mode is `blur` or `liquid`. In `off`, the surface fill is the flat `surface` color and no glass token is used.
 - `glassTint` is multiplied by the active color variant's `surface` color, so dark mode glass stays dark and light mode glass stays light.
-- The backdrop capture adds a padding ring of `1.5 x glassBlurRadius` (at least 3 sigma) on every side, with edge pixels repeated at the monitor border. The blur kernel therefore sees real pixels at the surface edges and the blur is equally strong everywhere.
-- In `liquid`, the blur is Gaussian with sigma `glassBlurRadius / 2`. `glassRefraction` scales the lens displacement at the rim; `glassEdgeHighlight` (colour and alpha) and `glassEdgeWidth` set the rim highlight line. `glassTint` (times the variant `surface`) and `glassStrength` (alpha) set the tint. The shader uses only these tokens, with no hard-coded theme colours; its saturation lift and shadow are fixed material constants.
+- The backdrop capture adds a padding ring of `1.5 x glassBlurRadius` (at least 3 sigma) on every side, with edge pixels repeated at the monitor border. The blur kernel therefore sees real pixels at the surface edges and the blur is equally strong everywhere. In `liquid` mode the ring is also at least as wide as the widest refracted sample, so refraction keeps working when `glassBlurRadius` is small or zero.
+- In `liquid`, the blur is Gaussian with sigma `glassBlurRadius / 2`. `glassRefraction` scales the lens displacement at the rim (capped to the padded ring); `glassEdgeHighlight` (colour and alpha) and `glassEdgeWidth` set the rim highlight line. `glassTint` (times the variant `surface`) and `glassStrength` (alpha) set the tint. The shader uses only these tokens, with no hard-coded theme colours; its saturation lift and shadow are fixed material constants.
 - The three glass modes are an app setting, not a theme value. A theme can tune the look of each glass mode through its glass tokens, but the user chooses the mode in Settings > Appearance.
 
 ## Glass mode

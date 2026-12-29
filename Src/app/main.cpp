@@ -477,7 +477,14 @@ void App::update_glass_timer(bool restart_fast) {
 }
 
 int App::glass_pad_px(const island::core::Theme& theme) const {
-    return static_cast<int>(std::ceil(theme.glass.blur_radius * 1.5f * dpi_ / 96.0f));
+    int pad = static_cast<int>(std::ceil(theme.glass.blur_radius * 1.5f * dpi_ / 96.0f));
+    if (settings_.glass_mode == island::core::GlassMode::Liquid) {
+        // The lens samples outside the shape, so it needs a ring even when the blur is small.
+        const float max_radius = std::max(theme.radius.island, theme.radius.card);
+        pad = std::max(pad,
+                       island::ui::liquid_glass_pad_px(max_radius, theme.glass.refraction, dpi_));
+    }
+    return pad;
 }
 
 void App::on_glass_tick() {
@@ -716,6 +723,7 @@ void App::on_key(UINT vk) {
             settings_.glass_mode = mode;
             save_settings();
             backdrop_primed_ = false;
+            backdrop_fresh_ = false;
             apply_capture_exclusion();
             spdlog::info("glass mode -> {}", island::core::to_string(mode));
             window_->request_redraw();
