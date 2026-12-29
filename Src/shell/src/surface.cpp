@@ -36,14 +36,13 @@ SurfaceLayout compute_surface(const SurfaceInput& input) {
         layout.main = ui::RectF{0.0f, 0.0f, width, kBarHeight};
         layout.main_radius = 0.0f; // solid full-width bar, no corners
         layout.show_notification = card;
-        if (card) {
-            layout.notification_radius = panel_card ? input.panel_radius : input.card_radius;
-            layout.notification = bar_notification_rect(width, input.bar_position);
-            layout.notification.bottom = layout.notification.top + card_height;
-            layout.height = layout.notification.bottom + kBarNotificationGap;
-        } else {
-            layout.height = kBarHeight;
-        }
+        // Without a card the notification rect is the card position collapsed to zero height,
+        // so opening and closing animate as the card growing out of and back into the line.
+        layout.notification_radius = panel_card ? input.panel_radius : input.card_radius;
+        layout.notification = bar_notification_rect(width, input.bar_position);
+        layout.notification.bottom =
+            card ? layout.notification.top + card_height : layout.notification.top;
+        layout.height = card ? layout.notification.bottom + kBarNotificationGap : kBarHeight;
         return layout;
     }
 
@@ -57,16 +56,13 @@ SurfaceLayout compute_surface(const SurfaceInput& input) {
     layout.main = ui::RectF{main_left, 0.0f, main_left + pill_width, kIslandCompactHeight};
     layout.main_radius = input.island_radius;
     layout.show_notification = card;
-    if (card) {
-        const float left = (width - kBarNotificationWidth) * 0.5f;
-        const float top = kIslandCompactHeight + kBarNotificationGap;
-        layout.notification = ui::RectF{left, top, left + kBarNotificationWidth, top + card_height};
-        layout.notification_radius = panel_card ? input.panel_radius : input.card_radius;
-        layout.height = top + card_height + kBarNotificationGap;
-    } else {
-        layout.notification = layout.main;
-        layout.height = kIslandCompactHeight;
-    }
+    // Without a card the notification rect is the card position collapsed to zero height.
+    const float left = (width - kBarNotificationWidth) * 0.5f;
+    const float top = kIslandCompactHeight + kBarNotificationGap;
+    layout.notification_radius = panel_card ? input.panel_radius : input.card_radius;
+    layout.notification =
+        ui::RectF{left, top, left + kBarNotificationWidth, card ? top + card_height : top};
+    layout.height = card ? top + card_height + kBarNotificationGap : kIslandCompactHeight;
     return layout;
 }
 
@@ -143,7 +139,9 @@ SurfaceLayout SurfaceAnimator::sample(double now_seconds) {
     layout.main_radius = lerp(from_.main_radius, target_.main_radius, t);
     layout.notification = lerp_rect(from_.notification, target_.notification, t);
     layout.notification_radius = lerp(from_.notification_radius, target_.notification_radius, t);
-    layout.show_notification = t > 0.5f ? target_.show_notification : from_.show_notification;
+    // Keep the card drawn for the whole open and close transition; the rect shrinks to zero
+    // height when closed.
+    layout.show_notification = from_.show_notification || target_.show_notification;
     current_ = layout;
     return current_;
 }

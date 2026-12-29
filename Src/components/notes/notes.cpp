@@ -63,17 +63,17 @@ Snapshot NotesComponent::snapshot() const {
     }
     Snapshot s;
     s.symbol = L"\uE70B"; // edit
+    // The one-line label stays "Notes"; the note text lives in the flyout only.
+    s.compact = L"Notes";
     if (text_.empty()) {
         s.value = L"Notes";
         s.detail = L"Click to type";
-        s.compact = L"Notes";
         return s;
     }
     const std::size_t newline = text_.find(L'\n');
     if (newline == std::wstring::npos) {
         s.value = text_;
         s.detail = L"Notes";
-        s.compact = text_.size() > 16 ? text_.substr(0, 16) : text_;
     } else {
         s.value = text_.substr(0, newline);
         std::wstring rest = text_.substr(newline + 1);
@@ -82,7 +82,6 @@ Snapshot NotesComponent::snapshot() const {
             rest = rest.substr(0, second) + L" \u2026";
         }
         s.detail = rest.empty() ? L"Notes" : rest;
-        s.compact = s.value.size() > 16 ? s.value.substr(0, 16) : s.value;
     }
     return s;
 }

@@ -24,6 +24,12 @@ TEST_CASE("island and pill are the same one-line pill sized to content", "[shell
         REQUIRE(row.main.width() == Catch::Approx(956.0f));
         REQUIRE(row.height == Catch::Approx(kIslandCompactHeight));
 
+        // Closed: the card rect sits at the card position with zero height, so opening and
+        // closing animate as the card growing out of and back into the line.
+        REQUIRE_FALSE(row.show_notification);
+        REQUIRE(row.notification.height() == Catch::Approx(0.0f));
+        REQUIRE(row.notification.top == Catch::Approx(kIslandCompactHeight + kBarNotificationGap));
+
         // A notification drops below the pill as a card; the window widens to fit the card.
         input.notification = true;
         input.card_radius = 10.0f;
@@ -155,4 +161,17 @@ TEST_CASE("surface animator interpolates and ends on the target", "[shell][surfa
     REQUIRE_FALSE(animator.active());
     REQUIRE(done.width == Catch::Approx(expanded.width));
     REQUIRE(done.height == Catch::Approx(expanded.height));
+
+    // While a card closes, the card stays drawn for the whole transition and the rect shrinks
+    // back into the line.
+    SurfaceAnimator closing;
+    closing.begin(expanded, compact, 20.0, 0.2);
+    const SurfaceLayout half = closing.sample(20.1);
+    REQUIRE(half.show_notification);
+    REQUIRE(half.notification.height() > 0.0f);
+    REQUIRE(half.notification.height() < expanded.notification.height());
+    const SurfaceLayout closed = closing.sample(20.3);
+    REQUIRE_FALSE(closed.show_notification);
+    REQUIRE(closed.notification.height() == Catch::Approx(0.0f));
+    REQUIRE(closed.height == Catch::Approx(compact.height));
 }

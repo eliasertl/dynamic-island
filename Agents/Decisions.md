@@ -254,3 +254,13 @@ Format: id, date (YYYY-MM-DD), status, decision, why.
   - Row packing constants (`kRowGap` 4, `kRowSidePad` 8, `kRowHeight` 22) live in `surface.hpp` and are used by `row_slots` and `row_content_width`; `SurfaceInput::edit_mode` and `bar_radius` dead fields removed; pill layout slot widths fit their content (volume 64, pill row extent 962 DIP; bar right group re-based).
   - Media stays a normal slot in the line (playing, paused, or `Media`); it no longer opens a live activity surface because one-line modes have none. Docs state this.
 - Why: a self-review of this chat's changes found edit mode clipped and without visible effect, global keys swallowed after a click, a card animation pop, a flyout that stayed open after its component was disabled, and caret/placeholder overlap.
+
+## D-032 Notes label, animated card open/close and Apps toggle
+
+- Date: 2026-12-29
+- Status: accepted (owner feedback on D-031)
+- Decision:
+  - The `notes` line slot always shows the label `Notes`. The note text is shown only in the flyout; typing no longer changes the label or the pill width.
+  - Card open and close animate again (D-031 had made them snap to avoid the 50% pop). The fix for the pop is in the animation itself: a closed card layout keeps the card rect at its card position with zero height, `SurfaceAnimator` keeps `show_notification` true while either end of the transition has a card, and the app keeps the closing card's content (`closing_card_` in `App`) on screen while the card shrinks into the line. Content is only cleared when the animation ends. Switching between two open cards (notes ↔ launcher) still animates via the card height change.
+  - The `Apps` slot toggles the launcher card: clicking it while open closes it (same as `Notes`), and `close_launcher` keeps the query until the close animation ends.
+- Why: the owner wants the one-line `Notes` label to stay fixed, wants the flyout open and close animated (switching between notes and launcher already animated), and wants the launcher card to close by clicking its slot.

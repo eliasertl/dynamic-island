@@ -293,6 +293,16 @@ private:
     std::vector<RowSlot> row_slots(const island::shell::SurfaceLayout& surface);
     float row_content_width();
 
+    // Card below the line: notification, launcher or notes flyout. closing_card_ keeps the
+    // last card's content drawn while its close animation shrinks the card into the line.
+    enum class CardKind {
+        None,
+        Notification,
+        Launcher,
+        Notes,
+    };
+    CardKind card_kind() const;
+
     HINSTANCE instance_ = nullptr;
     AppOptions options_;
     island::core::Paths paths_;
@@ -343,6 +353,7 @@ private:
 
     bool launcher_open_ = false;
     bool notes_open_ = false;
+    CardKind closing_card_ = CardKind::None;
     std::wstring launcher_query_;
     std::vector<island::components::Action> launcher_actions_;
     std::vector<std::size_t> launcher_matches_;
@@ -637,11 +648,12 @@ void App::sync_components() {
         }
     }
     if (notes_open_ && !settings_.component_enabled("notes")) {
+        closing_card_ = CardKind::Notes;
         notes_open_ = false;
     }
     if (launcher_open_ && !settings_.component_enabled("launcher")) {
+        closing_card_ = CardKind::Launcher;
         launcher_open_ = false;
-        launcher_query_.clear();
     }
     arm_component_timer();
 }
@@ -784,10 +796,7 @@ void App::refresh_surface(bool allow_animation) {
         animator_ready_ = true;
         update_window_geometry(target);
     } else if (!surface_equal(animator_.target(), target)) {
-        // A card that opens or closes snaps: the content behind show_notification changes at
-        // the same time, so an interpolated card would pop and show stale content.
-        const bool card_changed = animator_.target().show_notification != target.show_notification;
-        if (allow_animation && animations_on_ && !card_changed) {
+        if (allow_animation && animations_on_) {
             const double duration = std::max(60, effective_theme_.motion.medium_ms) / 1000.0;
             animator_.begin(animator_.current(), target, now_seconds(), duration);
             window_->set_animating(true);
@@ -797,6 +806,9 @@ void App::refresh_surface(bool allow_animation) {
                 window_->set_animating(false);
             }
             update_window_geometry(animator_.current());
+            if (!target.show_notification) {
+                closing_card_ = CardKind::None;
+            }
         }
     } else {
         update_window_geometry(animator_.current());
@@ -814,8 +826,16 @@ void App::on_frame() {
     }
     const island::shell::SurfaceLayout layout = animator_.sample(now_seconds());
     update_window_geometry(layout);
-    if (!animator_.active() && window_ != nullptr && window_->animating()) {
-        window_->set_animating(false);
+    if (!animator_.active()) {
+        if (window_ != nullptr && window_->animating()) {
+            window_->set_animating(false);
+        }
+        if (!animator_.target().show_notification) {
+            closing_card_ = CardKind::None;
+            if (window_ != nullptr) {
+                window_->request_redraw();
+            }
+        }
     }
 }
 
@@ -1251,6 +1271,7 @@ void App::hide_notification() {
     if (!notification_active_) {
         return;
     }
+    closing_card_ = CardKind::Notification;
     notification_active_ = false;
     refresh_surface(true);
 }
@@ -1318,9 +1339,24 @@ void App::close_launcher() {
     if (!launcher_open_) {
         return;
     }
+    closing_card_ = CardKind::Launcher;
     launcher_open_ = false;
-    launcher_query_.clear();
+    // Keep the query until the close animation ends so the card shrinks with its content;
+    // open_launcher clears it for the next open.
     refresh_surface(true);
+}
+
+App::CardKind App::card_kind() const {
+    if (launcher_open_) {
+        return CardKind::Launcher;
+    }
+    if (notes_open_) {
+        return CardKind::Notes;
+    }
+    if (notification_active_) {
+        return CardKind::Notification;
+    }
+    return closing_card_;
 }
 
 void App::open_notes() {
@@ -1338,6 +1374,7 @@ void App::close_notes() {
     if (!notes_open_) {
         return;
     }
+    closing_card_ = CardKind::Notes;
     notes_open_ = false;
     refresh_surface(true);
 }
@@ -1684,12 +1721,19 @@ void App::render(island::ui::Renderer& renderer, float dpi) {
         }
     }
     if (surface.show_notification) {
-        if (launcher_open_) {
+        switch (card_kind()) {
+        case CardKind::Launcher:
             render_launcher(renderer, surface.notification, style);
-        } else if (notes_open_) {
+            break;
+        case CardKind::Notes:
             render_notes(renderer, surface.notification, style);
-        } else {
+            break;
+        case CardKind::Notification:
             render_notification(renderer, surface.notification, style);
+            break;
+        case CardKind::None:
+        default:
+            break;
         }
     }
 
@@ -1851,7 +1895,11 @@ void App::on_mouse_down(float x, float y) {
             continue;
         }
         if (item.id == "launcher") {
-            open_launcher();
+            if (launcher_open_) {
+                close_launcher();
+            } else {
+                open_launcher();
+            }
             return;
         }
         if (item.id == "notes") {
