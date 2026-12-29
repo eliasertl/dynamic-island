@@ -18,6 +18,8 @@ struct LayoutSlot {
     float width = 48.0f;
     float height = 24.0f;
     bool anchor_right = false;
+    // Minimum width in the packed one-line row (0 = fit to content). Set by edit-mode resize.
+    float min_width = 0.0f;
 
     float right() const {
         return x + width;
@@ -71,6 +73,10 @@ void move_slot(LayoutSlot& slot, float delta_x, float delta_y, float max_width);
 
 /// Resize a slot to a new size, snapped to whole surface cells, at least one cell.
 void resize_slot(LayoutSlot& slot, float new_width, float new_height);
+
+/// Sort each anchor group by position and rewrite x to one tidy row (8 DIP side padding,
+/// 4 DIP gaps). The order of slots is kept within each group.
+void arrange_layout_row(Layout& layout);
 
 /// True when two layouts have the same slots (id, position, size, anchor).
 bool layouts_equal(const Layout& a, const Layout& b);

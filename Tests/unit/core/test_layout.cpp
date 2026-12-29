@@ -44,7 +44,48 @@ TEST_CASE("default layouts place every M2 component", "[core][layout]") {
     }
 }
 
+TEST_CASE("arrange_layout_row sorts dragged slots and tidy x positions", "[core][layout]") {
+    // Pill: one row, sorted by x; a custom minimum width is kept.
+    Layout pill = default_layout(AppMode::Pill);
+    LayoutSlot* clock = find_slot(pill, "clock");
+    clock->x = 2000.0f; // dragged past the last slot
+    clock->min_width = 96.0f;
+    arrange_layout_row(pill);
+    REQUIRE(pill.slots.back().id == "clock");
+    REQUIRE(pill.slots.front().id == "weather");
+    REQUIRE(pill.slots.front().x == Catch::Approx(8.0f));
+    REQUIRE(pill.slots[1].x == Catch::Approx(8.0f + pill.slots.front().width + 4.0f));
+    REQUIRE(pill.slots.back().min_width == Catch::Approx(96.0f));
+
+    // Bar: right-anchored group is ordered by distance from the right edge.
+    Layout bar = default_layout(AppMode::Bar);
+    LayoutSlot* worldclock = find_slot(bar, "worldclock");
+    worldclock->x = 700.0f; // dragged left of the whole status group
+    arrange_layout_row(bar);
+    REQUIRE(bar.slots.back().id == "worldclock");
+    REQUIRE(find_slot(bar, "worldclock")->anchor_right);
+    REQUIRE(find_slot(bar, "sysmon")->x == Catch::Approx(8.0f)); // new rightmost
+
+    // A custom minimum width survives a layout file round trip.
+    Layout layout = default_layout(AppMode::Island);
+    find_slot(layout, "media")->min_width = 140.0f;
+    const std::filesystem::path temp =
+        std::filesystem::temp_directory_path() / "island_test_layout_min.json";
+    std::string error;
+    Layout loaded;
+    REQUIRE(save_layout_file(temp, layout, error));
+    REQUIRE(load_layout_file(temp, AppMode::Island, loaded, error));
+    REQUIRE(find_slot(loaded, "media")->min_width == Catch::Approx(140.0f));
+    std::filesystem::remove(temp);
+}
+
 TEST_CASE("layout file round trip and validation", "[core][layout]") {
+    // minWidth is optional and defaults to 0.
+    const LayoutResult plain = parse_layout(
+        R"({"version":3,"mode":"island","components":[{"id":"clock","x":8,"y":4,"width":60,"height":22}]})",
+        AppMode::Island);
+    REQUIRE(plain.ok);
+    REQUIRE(find_slot(plain.layout, "clock")->min_width == Catch::Approx(0.0f));
     Layout layout = default_layout(AppMode::Bar);
     LayoutSlot* clock = find_slot(layout, "clock");
     clock->x = 40.0f;

@@ -12,6 +12,11 @@ inline constexpr float kIslandCompactHeight = 30.0f;
 inline constexpr float kIslandTopMargin = 0.0f;
 inline constexpr float kIslandContentPad = 8.0f; // space after the last slot in the pill
 
+// One-line row packing in DIPs, shared by every mode.
+inline constexpr float kRowGap = 4.0f;
+inline constexpr float kRowSidePad = 8.0f;
+inline constexpr float kRowHeight = 22.0f;
+
 // Bar geometry in DIPs (full width, 28 high, flush with the top edge).
 inline constexpr float kBarHeight = 28.0f;
 inline constexpr float kBarNotificationWidth = 360.0f;
@@ -23,7 +28,6 @@ inline constexpr float kBarNotesHeight = 148.0f;
 
 struct SurfaceInput {
     core::AppMode mode = core::AppMode::Island;
-    bool edit_mode = false;
     bool notification = false;
     core::BarNotificationPosition bar_position = core::BarNotificationPosition::Center;
     float monitor_width = 1920.0f; // DIPs, for bar mode
@@ -31,7 +35,6 @@ struct SurfaceInput {
     bool launcher = false;         // basic launcher panel open
     bool notes = false;            // notes flyout open
     float island_radius = 16.0f;
-    float bar_radius = 0.0f;
     float card_radius = 12.0f;
     float panel_radius = 16.0f;
 };

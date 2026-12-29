@@ -80,7 +80,7 @@ The Control Panel flyout holds quick toggles and rearrangeable widgets of their 
 Live activities are ongoing tasks: downloads, transfers, timers, recording, media and extension-provided tasks.
 
 - Three forms: compact, minimal and expanded.
-- In the island: up to three live activities at once. One is attached to the island body; the others show as small detached shapes beside it.
+- In the current M2 one-line surfaces: component states (media, timers) show inline in their slots; no attached or detached activity shapes are used.
 - Start only for tasks with a clear beginning and end, with a duration under 8 hours.
 - Update only on change. No per-second polling when nothing changes.
 - End at once when the task is done (no lingering "done" state).

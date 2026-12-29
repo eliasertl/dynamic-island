@@ -73,7 +73,6 @@ TEST_CASE("surface radii come from theme tokens", "[shell][surface]") {
     REQUIRE(island.main_radius == Catch::Approx(18.0f));
 
     input.mode = AppMode::Bar;
-    input.bar_radius = 8.0f;
     input.card_radius = 10.0f;
     input.notification = false;
     input.launcher = true;

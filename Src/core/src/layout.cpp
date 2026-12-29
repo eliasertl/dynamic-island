@@ -36,10 +36,10 @@ Layout default_layout(AppMode mode) {
             slot("launcher", 348.0f, 4.0f, 58.0f, 22.0f),
             slot("timers", 410.0f, 4.0f, 60.0f, 22.0f),
             slot("layout", 474.0f, 4.0f, 64.0f, 22.0f),
-            slot("volume", 542.0f, 4.0f, 50.0f, 22.0f),
-            slot("battery", 596.0f, 4.0f, 128.0f, 22.0f),
-            slot("sysmon", 728.0f, 4.0f, 132.0f, 22.0f),
-            slot("worldclock", 864.0f, 4.0f, 84.0f, 22.0f),
+            slot("volume", 542.0f, 4.0f, 64.0f, 22.0f),
+            slot("battery", 610.0f, 4.0f, 128.0f, 22.0f),
+            slot("sysmon", 742.0f, 4.0f, 132.0f, 22.0f),
+            slot("worldclock", 878.0f, 4.0f, 84.0f, 22.0f),
         };
     } else {
         // Top bar (28 DIP): the same one line with 4 DIP gaps. The left group starts at the
@@ -54,9 +54,9 @@ Layout default_layout(AppMode mode) {
             slot("worldclock", 8.0f, 3.0f, 84.0f, 22.0f, true),
             slot("sysmon", 96.0f, 3.0f, 132.0f, 22.0f, true),
             slot("battery", 232.0f, 3.0f, 128.0f, 22.0f, true),
-            slot("volume", 364.0f, 3.0f, 50.0f, 22.0f, true),
-            slot("layout", 418.0f, 3.0f, 64.0f, 22.0f, true),
-            slot("timers", 486.0f, 3.0f, 60.0f, 22.0f, true),
+            slot("volume", 364.0f, 3.0f, 64.0f, 22.0f, true),
+            slot("layout", 432.0f, 3.0f, 64.0f, 22.0f, true),
+            slot("timers", 500.0f, 3.0f, 60.0f, 22.0f, true),
         };
     }
     return layout;
@@ -154,11 +154,12 @@ LayoutResult parse_layout(std::string_view text, AppMode mode) {
             return true;
         };
         if (!read_float("x", placement.x) || !read_float("y", placement.y) ||
-            !read_float("width", placement.width) || !read_float("height", placement.height)) {
+            !read_float("width", placement.width) || !read_float("height", placement.height) ||
+            !read_float("minWidth", placement.min_width)) {
             return result;
         }
         if (placement.x < 0.0f || placement.y < 0.0f || placement.width <= 0.0f ||
-            placement.height <= 0.0f) {
+            placement.height <= 0.0f || placement.min_width < 0.0f) {
             result.error = "layout slot position and size are out of range";
             return result;
         }
@@ -227,6 +228,9 @@ bool save_layout_file(const std::filesystem::path& file, const Layout& layout, s
         if (placement.anchor_right) {
             item["anchor"] = "right";
         }
+        if (placement.min_width > 0.0f) {
+            item["minWidth"] = placement.min_width;
+        }
         components.push_back(std::move(item));
     }
     const json root = {
@@ -263,6 +267,36 @@ const LayoutSlot* find_slot(const Layout& layout, std::string_view id) {
         }
     }
     return nullptr;
+}
+
+void arrange_layout_row(Layout& layout) {
+    constexpr float kGap = kSurfaceCellGap;
+    constexpr float kSide = kSurfaceCellGap * 2.0f;
+    auto arrange = [&](bool anchor_right) {
+        std::vector<LayoutSlot> ordered;
+        for (const LayoutSlot& placement : layout.slots) {
+            if (placement.anchor_right == anchor_right) {
+                ordered.push_back(placement);
+            }
+        }
+        std::stable_sort(ordered.begin(), ordered.end(),
+                         [](const LayoutSlot& a, const LayoutSlot& b) { return a.x < b.x; });
+        float x = kSide;
+        for (LayoutSlot& placement : ordered) {
+            placement.x = x;
+            x += placement.width + kGap;
+        }
+        std::size_t index = 0;
+        for (LayoutSlot& placement : layout.slots) {
+            if (placement.anchor_right == anchor_right) {
+                placement = ordered[index++];
+            }
+        }
+    };
+    arrange(false);
+    if (layout.mode == AppMode::Bar) {
+        arrange(true);
+    }
 }
 
 bool layouts_equal(const Layout& a, const Layout& b) {
