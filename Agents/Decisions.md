@@ -218,3 +218,15 @@ Format: id, date (YYYY-MM-DD), status, decision, why.
   - Battery: no progress bar; one inline line with percent and remaining time or state (`61%  2h 09m left`) in bar and panel. Media still shows its progress bar when playing.
   - Theme upgrade: `Assets/themes/default.json` carries `"version": 2`; on start the seeded `themes/default.json` is replaced by the shipped default when it has no version or an older one, so updated defaults reach existing data folders. Layouts moved to version 2; a layout file that fails to load is rewritten with the new defaults.
 - Why: the owner wants a cleaner top surface without keyboard focus states, a solid bar, a top-attached island, tighter element spacing, slightly larger text and a plain inline battery readout.
+
+## D-029 All modes are one line; island and pill differ only by reserved space
+
+- Date: 2026-12-29
+- Status: accepted (owner feedback on D-027/D-028)
+- Decision:
+  - Every mode shows one line of components. Island and pill are the same content-sized pill (height 30 DIP, flush top, square top corners, round bottom corners) centered at the top. `bar` is the full-width solid strip across the top (height 28 DIP, no radius).
+  - The only difference between the three modes is width/look and reserved space: `bar` is full width and reserves a 28 DIP strip; `island` is the pill and reserves a 30 DIP strip; `pill` is the same pill and reserves nothing (floats over windows). Island and bar register a top app bar; pill does not.
+  - The island no longer expands, has no component panel and no detached activity shapes. Media and timers show their state inline in their slots. Removed `island_panel_open_`, the island panel click toggle, expanded/activity/panel island constants and `SurfaceLayout::expanded/detached`.
+  - All three modes use the same `apps` (launcher) slot in the line, and all M2 components are in the line by default. Pill/island row: clock 60, weather 46, media 160, notes 58, Apps 58, timers 60, layout 64, volume 50, battery 128, sysmon 132, worldclock 84 DIP with 4 DIP gaps at x 8; row width 956 DIP including 8 DIP padding. Bar: same widths, left group from the left edge (clock, weather, media, notes, Apps), status group right-anchored. Layout version 3.
+  - A notification or the launcher drops below the line as a 360 DIP card in every mode: below the bar at centre/left/right as chosen, centered under the pill otherwise; for the pill the window widens to fit the card and the pill and window stay centered, so the pill never expands into a second row.
+- Why: the owner wants the reference mod's behavior: one line in all modes, with the modes differing only in the width and look of the line and in whether they reserve space above windows.

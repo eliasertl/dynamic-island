@@ -9,7 +9,7 @@ dynamic-island replaces the Windows notification experience. Our app shows notif
 - Read all Windows app toasts with `UserNotificationListener`. This needs package identity through a sparse MSIX and a one-time user consent.
 - Per app, turn off native banners, clear the Windows copy at once, and hide the Windows notification center by policy.
 - Our app shows the toast:
-  - Island mode: the island expands or changes shape.
+  - Island and pill modes: a card drops below the pill.
   - Bar mode: the card drops down below the bar at centre, left or right (user choice).
 - Our own notification API (CLI, local HTTP, extension/plugin) and per-app adapters cover apps that do not use Windows toasts.
 - If the app is not running, nothing intercepts toasts. They stay in Windows history as a safety net.

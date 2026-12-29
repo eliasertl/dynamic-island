@@ -65,12 +65,12 @@ Milestones M0 to M8. This file is binding for scope, version and done criteria.
 - Version: 0.1.2
 - Goal: both modes with the design language applied, the edit system, and the base offline components.
 - Scope:
-  - Island, pill and bar modes (pill and bar reserve their strip at the top edge), mode switch; island expands and changes shape for activity; bar notifications drop below the bar at centre, left or right as chosen.
+  - Island, pill and bar modes show the same one line: bar full width, island a content-sized pill that reserves its strip at the top edge, pill the same pill that floats (no reserved space); notifications and the launcher drop below the line as a card (bar at centre, left or right as chosen).
   - Layout and edit system: move and resize components, save, hot reload.
   - Design language applied: squircles, concentric radii, status items, live activities for timers and media.
   - Components: clock/calendar, media, sysmon, volume + brightness, battery, notes, timers, world clock, weather, layout helper, launcher (basic).
 - Done criteria:
-  - [x] Island, pill and bar modes switch; pill and bar keep maximized windows below their strip (top app bar); the island expands and changes shape for activity; bar notifications drop below the bar at centre, left or right as chosen.
+  - [x] Island, pill and bar modes switch; island and bar keep maximized windows below their strip (top app bar), pill floats; all modes show one line of components; notifications and the launcher drop below the line as a card.
   - [x] Edit mode moves and resizes components; the layout is saved and hot-reloads.
   - [x] Every M2 component works with real data; timers and media show a live activity; status items are icon-first and compact.
   - [x] All surfaces use squircles and concentric radii; all three glass modes work; animations hold 60 FPS on integrated graphics.

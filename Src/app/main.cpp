@@ -197,9 +197,8 @@ bool surface_equal(const island::shell::SurfaceLayout& a, const island::shell::S
     };
     return std::fabs(a.width - b.width) <= 0.01f && std::fabs(a.height - b.height) <= 0.01f &&
            !rects_differ(a.main, b.main) && !rects_differ(a.notification, b.notification) &&
-           a.show_notification == b.show_notification && a.expanded == b.expanded &&
-           a.main_radius == b.main_radius && a.notification_radius == b.notification_radius &&
-           a.detached.size() == b.detached.size();
+           a.show_notification == b.show_notification && a.main_radius == b.main_radius &&
+           a.notification_radius == b.notification_radius;
 }
 
 class App {
@@ -251,7 +250,6 @@ private:
     void arm_component_timer();
     void on_component_tick();
     island::components::Component* component(const std::string& id);
-    std::vector<island::components::Snapshot> live_activities();
     std::vector<std::string> visible_component_ids();
 
     island::shell::SurfaceInput make_surface_input();
@@ -325,7 +323,6 @@ private:
     std::string focused_id_;
 
     bool edit_mode_ = false;
-    bool island_panel_open_ = false;
     bool notification_active_ = false;
     uint64_t notification_until_ms_ = 0;
     std::wstring notification_title_;
@@ -700,20 +697,6 @@ island::components::Component* App::component(const std::string& id) {
     return nullptr;
 }
 
-std::vector<island::components::Snapshot> App::live_activities() {
-    std::vector<island::components::Snapshot> result;
-    for (ComponentEntry& entry : components_) {
-        if (!entry.started || !entry.component || !entry.component->live_activity()) {
-            continue;
-        }
-        result.push_back(entry.component->activity());
-        if (result.size() >= 3) {
-            break;
-        }
-    }
-    return result;
-}
-
 std::vector<std::string> App::visible_component_ids() {
     std::vector<std::string> ids;
     const island::core::Layout& layout = layout_for(settings_.mode);
@@ -749,12 +732,18 @@ island::shell::SurfaceInput App::make_surface_input() {
     input.edit_mode = edit_mode_;
     input.notification = notification_active_;
     input.bar_position = settings_.bar_notification_position;
-    input.live_activities = static_cast<int>(live_activities().size());
     input.monitor_width = monitor_width_dip();
-    input.island_edit_height = island::shell::island_edit_height(layout_for(
-        is_island_like(settings_.mode) ? settings_.mode : island::core::AppMode::Island));
+    if (is_island_like(settings_.mode)) {
+        // The pill is one line, sized to its enabled slots plus the trailing padding.
+        float right = 0.0f;
+        for (const island::core::LayoutSlot& slot : layout_for(settings_.mode).slots) {
+            if (settings_.component_enabled(slot.id)) {
+                right = std::max(right, slot.right());
+            }
+        }
+        input.content_width = right + island::shell::kIslandContentPad;
+    }
     input.launcher = launcher_open_;
-    input.panel = island_panel_open_;
     input.island_radius = effective_theme_.radius.island;
     input.bar_radius = effective_theme_.radius.bar;
     input.card_radius = effective_theme_.radius.card;
@@ -1122,7 +1111,6 @@ void App::set_edit_mode(bool edit) {
     edit_mode_ = edit;
     drag_mode_ = DragMode::None;
     if (edit_mode_) {
-        island_panel_open_ = false;
         notification_active_ = false;
         if (launcher_open_) {
             close_launcher();
@@ -1145,7 +1133,6 @@ void App::toggle_mode() {
         break;
     }
     edit_mode_ = false;
-    island_panel_open_ = false;
     drag_mode_ = DragMode::None;
     focused_id_.clear();
     save_settings();
@@ -1172,13 +1159,14 @@ void App::update_app_bar() {
     if (hwnd_ == nullptr) {
         return;
     }
-    if (settings_.mode == island::core::AppMode::Island) {
+    if (settings_.mode == island::core::AppMode::Pill) {
+        // Pill floats over windows and reserves no space.
         remove_app_bar();
         return;
     }
-    // Bar and pill modes reserve their strip at the top edge like the taskbar does,
-    // so maximized windows stop beside the surface. The pill keeps its own height plus
-    // the margin above and below it; the bar keeps its full height.
+    // Island and bar reserve their strip at the top edge like the taskbar does, so
+    // maximized windows stop below the surface. The island keeps the pill height;
+    // the bar keeps its full height.
     const float strip_dip = settings_.mode == island::core::AppMode::Bar
                                 ? island::shell::kBarHeight
                                 : island::shell::kIslandCompactHeight;
@@ -1327,7 +1315,7 @@ void App::render_edit_slots(island::ui::Renderer& renderer,
     const island::core::ColorSet& colors = effective_theme_.colors(dark_variant_);
     for (const island::core::LayoutSlot& slot : layout.slots) {
         island::components::Component* c = component(slot.id);
-        if (c == nullptr) {
+        if (c == nullptr || !settings_.component_enabled(slot.id)) {
             continue;
         }
         const island::ui::RectF rect =
@@ -1441,8 +1429,8 @@ void App::render(island::ui::Renderer& renderer, float dpi) {
     const float exponent = effective_theme_.squircle_exponent;
     const bool island_mode = is_island_like(settings_.mode);
 
-    // Island and pill hang from the top edge: the shape starts one radius above the window
-    // top, so its top corners are clipped by the window and only the bottom corners stay round.
+    // The pill hangs from the top edge: the shape starts one radius above the window top,
+    // so its top corners are clipped by the window and only the bottom corners stay round.
     auto top_attached = [](const island::ui::RectF& rect, float radius) {
         return island::ui::RectF{rect.left, rect.top - radius, rect.right, rect.bottom};
     };
@@ -1450,75 +1438,37 @@ void App::render(island::ui::Renderer& renderer, float dpi) {
         island_mode ? top_attached(surface.main, surface.main_radius) : surface.main;
     renderer.draw_squircle_glass(main_shape, surface.main_radius, exponent, effective_theme_,
                                  dark_variant_, settings_.glass_mode);
-    if (!island_mode && surface.show_notification) {
+    if (surface.show_notification) {
         renderer.draw_squircle_glass(surface.notification, surface.notification_radius, exponent,
                                      effective_theme_, dark_variant_, settings_.glass_mode);
     }
 
-    const std::vector<island::components::Snapshot> activities = live_activities();
-    for (const island::ui::RectF& shape : surface.detached) {
-        const float radius = shape.width() * 0.5f;
-        renderer.draw_squircle_glass(island_mode ? top_attached(shape, radius) : shape, radius,
-                                     exponent, effective_theme_, dark_variant_,
-                                     settings_.glass_mode);
-    }
-    for (std::size_t i = 0; i < surface.detached.size(); ++i) {
-        const std::size_t activity_index = i + 1;
-        if (activity_index >= activities.size()) {
-            break;
-        }
-        const island::ui::RectF& shape = surface.detached[i];
-        renderer.draw_symbol(activities[activity_index].symbol, shape, 14.0f, colors.text);
-    }
-
     island::components::ViewStyle style{effective_theme_, dark_variant_, dpi};
 
-    if (island_mode) {
-        if (edit_mode_) {
-            render_edit_slots(renderer, surface, style);
-        } else if (launcher_open_) {
-            render_launcher(renderer, surface.notification, style);
-        } else if (notification_active_) {
-            render_notification(renderer, surface.notification, style);
-        } else if (!activities.empty()) {
-            const auto& primary = activities.front();
-            const island::ui::RectF content{
-                surface.notification.left, surface.notification.top + 2.0f,
-                surface.notification.right, surface.notification.bottom};
-            island::components::render_chip(renderer, content, style, primary, false);
-        } else if (island_panel_open_) {
-            render_edit_slots(renderer, surface, style);
-        } else {
-            // Compact island: the clock in the pill.
-            std::wstring time = L"dynamic-island";
-            if (island::components::Component* clock = component("clock")) {
-                time = clock->snapshot().value;
-            }
-            renderer.draw_text(time, surface.main, effective_theme_.typography.title_size,
-                               effective_theme_.typography.title_weight, colors.text,
-                               island::ui::TextAlign::Center);
-        }
+    // Every mode shows the same one line of components: the bar across the full width,
+    // the island and pill inside the pill shape.
+    if (edit_mode_) {
+        render_edit_slots(renderer, surface, style);
     } else {
-        if (edit_mode_) {
-            render_edit_slots(renderer, surface, style);
-        } else {
-            const island::core::Layout& layout = layout_for(island::core::AppMode::Bar);
-            for (const island::core::LayoutSlot& slot : layout.slots) {
-                island::components::Component* c = component(slot.id);
-                if (c == nullptr) {
-                    continue;
-                }
-                const island::ui::RectF rect =
-                    island::shell::slot_rect(slot, surface.width, false, surface.main);
-                c->render(renderer, rect, style);
+        const island::core::Layout& layout = layout_for(settings_.mode);
+        for (const island::core::LayoutSlot& slot : layout.slots) {
+            if (!settings_.component_enabled(slot.id)) {
+                continue;
             }
+            island::components::Component* c = component(slot.id);
+            if (c == nullptr) {
+                continue;
+            }
+            const island::ui::RectF rect =
+                island::shell::slot_rect(slot, surface.width, island_mode, surface.main);
+            c->render(renderer, rect, style);
         }
-        if (surface.show_notification) {
-            if (launcher_open_) {
-                render_launcher(renderer, surface.notification, style);
-            } else {
-                render_notification(renderer, surface.notification, style);
-            }
+    }
+    if (surface.show_notification) {
+        if (launcher_open_) {
+            render_launcher(renderer, surface.notification, style);
+        } else {
+            render_notification(renderer, surface.notification, style);
         }
     }
 
@@ -1582,9 +1532,6 @@ void App::on_key(UINT vk) {
     case VK_ESCAPE:
         if (edit_mode_) {
             set_edit_mode(false);
-        } else if (island_panel_open_) {
-            island_panel_open_ = false;
-            refresh_surface(true);
         } else if (notification_active_) {
             hide_notification();
         } else {
@@ -1636,9 +1583,7 @@ void App::on_mouse_down(float x, float y) {
     }
     const island::shell::SurfaceLayout& surface = animator_.current();
     const bool island_mode = is_island_like(settings_.mode);
-    const bool slots_visible = edit_mode_ || !island_mode ||
-                               (island_panel_open_ && !launcher_open_ && !notification_active_);
-    if (slots_visible) {
+    {
         island::core::Layout& layout = layout_for(settings_.mode);
         for (std::size_t i = 0; i < layout.slots.size(); ++i) {
             const island::core::LayoutSlot& slot = layout.slots[i];
@@ -1676,15 +1621,6 @@ void App::on_mouse_down(float x, float y) {
             } else {
                 window_->request_redraw();
             }
-            return;
-        }
-    }
-    if (island_mode && !edit_mode_ && !launcher_open_ && !notification_active_) {
-        // Clicking the island body opens or closes the component panel.
-        if (rect_contains(surface.main, x, y)) {
-            island_panel_open_ = !island_panel_open_;
-            focused_id_.clear();
-            refresh_surface(true);
             return;
         }
     }
@@ -1836,7 +1772,6 @@ void App::apply_settings_changes(const island::core::Settings& previous) {
     }
     if (settings_.mode != previous.mode) {
         edit_mode_ = false;
-        island_panel_open_ = false;
         focused_id_.clear();
         update_app_bar();
         refresh_surface(false);

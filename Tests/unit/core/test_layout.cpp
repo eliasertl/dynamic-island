@@ -13,7 +13,7 @@ TEST_CASE("default layouts place every M2 component", "[core][layout]") {
         const Layout layout = default_layout(mode);
         REQUIRE(layout.mode == mode);
         for (const char* id : {"clock", "media", "sysmon", "volume", "battery", "notes", "timers",
-                               "worldclock", "weather", "layout"}) {
+                               "worldclock", "weather", "layout", "launcher"}) {
             const LayoutSlot* slot = find_slot(layout, id);
             REQUIRE(slot != nullptr);
             REQUIRE(slot->width > 0.0f);
@@ -25,6 +25,21 @@ TEST_CASE("default layouts place every M2 component", "[core][layout]") {
             REQUIRE(find_slot(layout, "battery")->anchor_right);
             REQUIRE(find_slot(layout, "sysmon")->anchor_right);
             REQUIRE_FALSE(find_slot(layout, "clock")->anchor_right);
+        } else {
+            // Island and pill share the same single row: no right anchors, no two rows.
+            for (const LayoutSlot& placement : layout.slots) {
+                REQUIRE_FALSE(placement.anchor_right);
+                REQUIRE(placement.y == Catch::Approx(4.0f));
+                REQUIRE(placement.height == Catch::Approx(22.0f));
+            }
+            for (const LayoutSlot& other : default_layout(AppMode::Pill).slots) {
+                const LayoutSlot* match = find_slot(layout, other.id);
+                REQUIRE(match != nullptr);
+                REQUIRE(match->x == other.x);
+                REQUIRE(match->y == other.y);
+                REQUIRE(match->width == other.width);
+                REQUIRE(match->height == other.height);
+            }
         }
     }
 }
@@ -53,7 +68,7 @@ TEST_CASE("layout file round trip and validation", "[core][layout]") {
 
     // A partial layout gets missing defaults added.
     const LayoutResult partial = parse_layout(
-        R"({"version":2,"mode":"island","components":[{"id":"clock","x":8,"y":8,"width":100,"height":36}]})",
+        R"({"version":3,"mode":"island","components":[{"id":"clock","x":8,"y":4,"width":100,"height":22}]})",
         AppMode::Island);
     REQUIRE(partial.ok);
     REQUIRE(find_slot(partial.layout, "clock")->width == Catch::Approx(100.0f));
@@ -61,7 +76,7 @@ TEST_CASE("layout file round trip and validation", "[core][layout]") {
 
     // Duplicate ids are rejected.
     const LayoutResult duplicate = parse_layout(
-        R"({"version":2,"mode":"bar","components":[{"id":"clock","x":0,"y":0,"width":48,"height":24},{"id":"clock","x":56,"y":0,"width":48,"height":24}]})",
+        R"({"version":3,"mode":"bar","components":[{"id":"clock","x":0,"y":0,"width":48,"height":24},{"id":"clock","x":56,"y":0,"width":48,"height":24}]})",
         AppMode::Bar);
     REQUIRE_FALSE(duplicate.ok);
 
@@ -69,7 +84,7 @@ TEST_CASE("layout file round trip and validation", "[core][layout]") {
     REQUIRE_FALSE(parse_layout(R"({"version":99,"mode":"bar","components":[]})", AppMode::Bar).ok);
     REQUIRE_FALSE(
         parse_layout(
-            R"({"version":2,"mode":"bar","components":[{"id":"clock","x":-1,"y":0,"width":48,"height":24}]})",
+            R"({"version":3,"mode":"bar","components":[{"id":"clock","x":-1,"y":0,"width":48,"height":24}]})",
             AppMode::Bar)
             .ok);
 }

@@ -94,7 +94,7 @@ Live activities are ongoing tasks: downloads, transfers, timers, recording, medi
 - No sensitive data in previews; message bodies are shown as generic text until revealed.
 - Priority levels: `passive` (no alert, stays in history), `active` (default), `time-sensitive` (shown over DND unless the user blocks it), `critical` (always shown; reserved for alarms and similar).
 - Focus / Do Not Disturb holds alerts back. Held notifications collect in history and show when Focus ends.
-- Island mode: the island expands or changes shape to show the notification.
+- All modes: the notification drops below the line as a card, centered under the pill in island and pill modes, and at the chosen position below the bar in bar mode.
 - Bar mode: the notification drops down below the bar at centre, left or right, as chosen in Settings.
 - Details: `Docs/Notifications.md`.
 

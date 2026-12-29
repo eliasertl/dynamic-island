@@ -7,61 +7,61 @@ using namespace island::shell;
 using island::core::AppMode;
 using island::core::BarNotificationPosition;
 
-TEST_CASE("island surface expands for activity and keeps detached shapes", "[shell][surface]") {
-    SurfaceInput input;
-    input.mode = AppMode::Island;
-    SurfaceLayout compact = compute_surface(input);
-    REQUIRE_FALSE(compact.expanded);
-    REQUIRE(compact.width == Catch::Approx(kIslandCompactWidth));
-    REQUIRE(compact.height == Catch::Approx(kIslandCompactHeight));
-    REQUIRE(compact.main_radius == Catch::Approx(16.0f));
-    REQUIRE(compact.detached.empty());
+TEST_CASE("island and pill are the same one-line pill sized to content", "[shell][surface]") {
+    for (const AppMode mode : {AppMode::Island, AppMode::Pill}) {
+        SurfaceInput input;
+        input.mode = mode;
+        SurfaceLayout bare = compute_surface(input);
+        REQUIRE(bare.width == Catch::Approx(kIslandCompactWidth));
+        REQUIRE(bare.height == Catch::Approx(kIslandCompactHeight));
+        REQUIRE(bare.main_radius == Catch::Approx(16.0f));
+        REQUIRE_FALSE(bare.show_notification);
+        REQUIRE(bare.main.left == Catch::Approx(0.0f));
 
-    input.live_activities = 1;
-    SurfaceLayout one = compute_surface(input);
-    REQUIRE(one.expanded);
-    REQUIRE(one.width == Catch::Approx(kIslandExpandedWidth));
-    REQUIRE(one.height == Catch::Approx(kIslandActivityHeight));
-    REQUIRE(one.detached.empty());
+        input.content_width = 956.0f;
+        SurfaceLayout row = compute_surface(input);
+        REQUIRE(row.width == Catch::Approx(956.0f));
+        REQUIRE(row.main.width() == Catch::Approx(956.0f));
+        REQUIRE(row.height == Catch::Approx(kIslandCompactHeight));
 
-    input.live_activities = 3;
-    SurfaceLayout three = compute_surface(input);
-    REQUIRE(three.detached.size() == 2);
-    REQUIRE(three.width > kIslandExpandedWidth);
-    // Detached shapes sit beside the island body, not on top of it.
-    REQUIRE(three.detached[0].left >= three.main.right);
-    REQUIRE(three.detached[1].left > three.detached[0].right);
+        // A notification drops below the pill as a card; the window widens to fit the card.
+        input.notification = true;
+        input.card_radius = 10.0f;
+        SurfaceLayout notification = compute_surface(input);
+        REQUIRE(notification.show_notification);
+        REQUIRE(notification.width >= kBarNotificationWidth);
+        REQUIRE(notification.main.width() == Catch::Approx(956.0f));
+        REQUIRE(notification.notification.width() == Catch::Approx(kBarNotificationWidth));
+        REQUIRE(notification.notification.top ==
+                Catch::Approx(kIslandCompactHeight + kBarNotificationGap));
+        REQUIRE(notification.notification_radius == Catch::Approx(10.0f));
+        REQUIRE(notification.height ==
+                Catch::Approx(notification.notification.bottom + kBarNotificationGap));
 
-    input.live_activities = 0;
-    input.notification = true;
-    SurfaceLayout notification = compute_surface(input);
-    REQUIRE(notification.show_notification);
-    REQUIRE(notification.height == Catch::Approx(kIslandNotificationHeight));
-
-    input.notification = false;
-    input.edit_mode = true;
-    input.island_edit_height = 220.0f;
-    SurfaceLayout edit = compute_surface(input);
-    REQUIRE(edit.expanded);
-    REQUIRE(edit.height >= 220.0f);
-
-    input.edit_mode = false;
-    input.panel = true;
-    input.island_edit_height = 220.0f;
-    SurfaceLayout panel = compute_surface(input);
-    REQUIRE(panel.expanded);
-    REQUIRE(panel.height >= 220.0f);
+        // A narrow pill widens the window around the card, and the pill stays centered.
+        input.content_width = 300.0f;
+        input.launcher = true;
+        input.notification = false;
+        input.panel_radius = 20.0f;
+        SurfaceLayout launcher = compute_surface(input);
+        REQUIRE(launcher.width == Catch::Approx(kBarNotificationWidth + 2.0f * kBarSideMargin));
+        REQUIRE(launcher.main.left ==
+                Catch::Approx((kBarNotificationWidth + 2.0f * kBarSideMargin - 300.0f) * 0.5f));
+        REQUIRE(launcher.notification.top ==
+                Catch::Approx(kIslandCompactHeight + kBarNotificationGap));
+        REQUIRE(launcher.notification.bottom ==
+                Catch::Approx(kIslandCompactHeight + kBarNotificationGap + kBarLauncherHeight));
+        REQUIRE(launcher.notification_radius == Catch::Approx(20.0f));
+    }
 }
 
 TEST_CASE("surface radii come from theme tokens", "[shell][surface]") {
     SurfaceInput input;
     input.mode = AppMode::Island;
     input.island_radius = 18.0f;
-    input.notification = true;
+    input.content_width = 500.0f;
     SurfaceLayout island = compute_surface(input);
     REQUIRE(island.main_radius == Catch::Approx(18.0f));
-    // Concentric inner radius: outer radius minus the content inset.
-    REQUIRE(island.notification_radius == Catch::Approx(10.0f));
 
     input.mode = AppMode::Bar;
     input.bar_radius = 8.0f;
@@ -105,20 +105,6 @@ TEST_CASE("bar notification drops below the bar at the chosen position", "[shell
     REQUIRE(layout.height == Catch::Approx(layout.notification.bottom + kBarNotificationGap));
 }
 
-TEST_CASE("pill mode uses the island geometry", "[shell][surface]") {
-    SurfaceInput input;
-    input.mode = AppMode::Pill;
-    SurfaceLayout compact = compute_surface(input);
-    REQUIRE_FALSE(compact.expanded);
-    REQUIRE(compact.width == Catch::Approx(kIslandCompactWidth));
-    REQUIRE(compact.height == Catch::Approx(kIslandCompactHeight));
-    input.live_activities = 1;
-    SurfaceLayout activity = compute_surface(input);
-    REQUIRE(activity.expanded);
-    REQUIRE(activity.width == Catch::Approx(kIslandExpandedWidth));
-    REQUIRE(activity.height == Catch::Approx(kIslandActivityHeight));
-}
-
 TEST_CASE("slots follow left and right anchors", "[shell][surface]") {
     const island::ui::RectF main{0.0f, 0.0f, 1920.0f, 32.0f};
     island::core::LayoutSlot left_slot{"clock", 8.0f, 4.0f, 72.0f, 24.0f, false};
@@ -131,19 +117,20 @@ TEST_CASE("slots follow left and right anchors", "[shell][surface]") {
     REQUIRE(right.right == Catch::Approx(1908.0f));
     REQUIRE(right.left == Catch::Approx(1812.0f));
 
-    const island::ui::RectF island_main{0.0f, 0.0f, 440.0f, 220.0f};
-    island::core::LayoutSlot island_slot{"clock", 8.0f, 8.0f, 120.0f, 36.0f, false};
-    const island::ui::RectF rect = slot_rect(island_slot, 440.0f, true, island_main);
-    REQUIRE(rect.left == Catch::Approx(8.0f));
-    REQUIRE(rect.top == Catch::Approx(8.0f));
-    REQUIRE(rect.width() == Catch::Approx(120.0f));
+    const island::ui::RectF pill_main{46.0f, 0.0f, 446.0f, 30.0f};
+    island::core::LayoutSlot pill_slot{"clock", 8.0f, 4.0f, 60.0f, 22.0f, false};
+    const island::ui::RectF rect = slot_rect(pill_slot, 500.0f, true, pill_main);
+    REQUIRE(rect.left == Catch::Approx(54.0f));
+    REQUIRE(rect.top == Catch::Approx(4.0f));
+    REQUIRE(rect.width() == Catch::Approx(60.0f));
 }
 
 TEST_CASE("surface animator interpolates and ends on the target", "[shell][surface]") {
     SurfaceInput compact_input;
+    compact_input.content_width = 956.0f;
     SurfaceLayout compact = compute_surface(compact_input);
-    SurfaceInput expanded_input;
-    expanded_input.live_activities = 1;
+    SurfaceInput expanded_input = compact_input;
+    expanded_input.notification = true;
     SurfaceLayout expanded = compute_surface(expanded_input);
 
     SurfaceAnimator animator;
@@ -153,8 +140,6 @@ TEST_CASE("surface animator interpolates and ends on the target", "[shell][surfa
     animator.begin(compact, expanded, 10.0, 0.2);
     REQUIRE(animator.active());
     const SurfaceLayout mid = animator.sample(10.1);
-    REQUIRE(mid.width > compact.width);
-    REQUIRE(mid.width < expanded.width);
     REQUIRE(mid.height > compact.height);
     REQUIRE(mid.height < expanded.height);
 

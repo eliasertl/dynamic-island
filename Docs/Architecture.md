@@ -72,7 +72,7 @@ See `Docs/Performance.md` for the binding budget.
 
 | Surface | Owner | Milestone |
 | --- | --- | --- |
-| Island (notch/pill, expands for notifications and activity) | `Src/shell/` | M2 (done) |
+| Top line (bar / island pill / floating pill) | `Src/shell/` | M2 (done) |
 | Top bar | `Src/shell/` | M2 (done) |
 | Notification overlay (below the bar in bar mode) | `Src/shell/` | M2 (basic, done), M6 (full) |
 | Launcher overlay | `Src/launcher/` | M3 |
@@ -86,7 +86,7 @@ See `Docs/Performance.md` for the binding budget.
 - `island::components::Component` lives in `Src/components/include/island/components/component.hpp`. A component returns a `Snapshot` (symbol, value, detail, compact, progress), exposes `next_tick_ms()` for its own timed updates (0 means event-driven only), and renders itself through `island_ui::Renderer` with theme tokens.
 - The app owns the component list and services (data path, cache path, thread-safe redraw callback). Disabled components are stopped and unregistered; enabling starts them again.
 - The app runs one component timer at the earliest due time across enabled components plus the notification expiry. Each component redraws only when its shown text changes.
-- Live activities come from components with `live_activity() == true` (timers, media). Up to three are shown: one attached to the island body and up to two detached shapes beside it.
+- All modes show one line of component slots. Island and pill are the same pill sized to the layout row; bar is the full-width strip. Live activity states (media, timers) show inline in their slots; notifications and the launcher drop below the line as a card.
 - The island and bar surfaces use the primary monitor in M2. Per-monitor placement for island and bar is planned with multi-monitor work before the dock milestone.
 
 ## Lifecycle

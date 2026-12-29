@@ -17,8 +17,8 @@ enum class GlassMode {
 
 /// Top surface mode.
 enum class AppMode {
-    Island, // Dynamic Island pill, floats over windows
-    Pill,   // compact pill that reserves its strip at the top edge
+    Island, // one-line pill that reserves its strip at the top edge
+    Pill,   // the same one-line pill, floats over windows without reserved space
     Bar,    // full-width top bar that reserves its strip
 };
 

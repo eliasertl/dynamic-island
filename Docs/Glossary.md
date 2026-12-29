@@ -9,8 +9,8 @@ Terms used across the repository. Use these words exactly.
 | component | A built-in feature that ships with the app (for example clock, media, sysmon). Components can be disabled. Built-ins are never called extensions. |
 | extension | An installable add-on the user adds later: new components, notification adapters, launcher actions, Control Panel widgets, desktop widgets or deeper app support. |
 | widget | A self-contained visual unit with its own data source that shows live information. Comes as a built-in component or a Control Panel widget, and as desktop widgets later. |
-| island mode | The Dynamic Island look: a compact pill at the top centre that expands and changes shape for notifications and activity and floats over windows. |
-| pill mode | The same pill as island mode, but it reserves its strip at the top edge so maximized windows stop below it. |
+| island mode | One-line pill at the top centre sized to its content that reserves its strip at the top edge, so maximized windows stop below it. |
+| pill mode | The same one-line pill as island mode, but it floats over windows and reserves no space. |
 | bar mode | A full-width top bar look. Notifications drop down below the bar at centre, left or right. |
 | dock | Our taskbar replacement. Drawn inside `explorer.exe` by `island-hook.dll`. |
 | hook DLL | `island-hook.dll`, loaded into `explorer.exe` of the same user. Hides the taskbar, draws the dock and keeps tray icons. |

@@ -36,7 +36,7 @@ Run from an x64 Native Tools Command Prompt for Visual Studio with the v143 tool
 
 The app is `build/<preset>/<Config>/dynamic-island.exe`. The build copies `Assets/` next to the exe.
 
-Local run overrides: `ISLAND_DATA_DIR` and `ISLAND_LOG_DIR` replace the data and log folders. Local flags: `--glass off|blur|liquid`, `--mode island|bar`, `--notification` (show a sample notification), `--edit` (start in edit mode), `--animate` (start the timer live activity), `--overlay`, `--no-autostart`, `--exit-after-ms <n>`.
+Local run overrides: `ISLAND_DATA_DIR` and `ISLAND_LOG_DIR` replace the data and log folders. Local flags: `--glass off|blur|liquid`, `--mode island|pill|bar`, `--notification` (show a sample notification), `--edit` (start in edit mode), `--animate` (start the timer live activity), `--overlay`, `--no-autostart`, `--exit-after-ms <n>`.
 
 ## Shader compilation
 

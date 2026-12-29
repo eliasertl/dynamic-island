@@ -4,14 +4,6 @@
 
 namespace island::shell {
 
-float island_edit_height(const core::Layout& layout) {
-    float bottom = 0.0f;
-    for (const core::LayoutSlot& placement : layout.slots) {
-        bottom = std::max(bottom, placement.bottom());
-    }
-    return std::max(kIslandEditMinHeight, bottom + 8.0f);
-}
-
 ui::RectF bar_notification_rect(float monitor_width, core::BarNotificationPosition position) {
     const float left = [&] {
         switch (position) {
@@ -30,72 +22,53 @@ ui::RectF bar_notification_rect(float monitor_width, core::BarNotificationPositi
 
 SurfaceLayout compute_surface(const SurfaceInput& input) {
     SurfaceLayout layout;
+    const bool card = input.notification || input.launcher;
+    const bool launcher_only = input.launcher && !input.notification;
+    const float card_height = launcher_only ? kBarLauncherHeight : kBarNotificationHeight;
     if (input.mode == core::AppMode::Bar) {
         const float width =
             std::max(kBarNotificationWidth + 2.0f * kBarSideMargin, input.monitor_width);
         layout.width = width;
+        layout.main = ui::RectF{0.0f, 0.0f, width, kBarHeight};
         layout.main_radius = 0.0f; // solid full-width bar, no corners
-        layout.show_notification = input.notification || input.launcher;
-        if (layout.show_notification) {
-            layout.notification_radius =
-                (input.launcher && !input.notification) ? input.panel_radius : input.card_radius;
+        layout.show_notification = card;
+        if (card) {
+            layout.notification_radius = launcher_only ? input.panel_radius : input.card_radius;
             layout.notification = bar_notification_rect(width, input.bar_position);
-            if (input.launcher && !input.notification) {
-                layout.notification.bottom =
-                    layout.notification.top + (kBarLauncherHeight - kBarNotificationHeight);
-            }
+            layout.notification.bottom = layout.notification.top + card_height;
             layout.height = layout.notification.bottom + kBarNotificationGap;
         } else {
             layout.height = kBarHeight;
         }
-        layout.main = ui::RectF{0.0f, 0.0f, width, kBarHeight};
         return layout;
     }
 
-    const int activities = std::clamp(input.live_activities, 0, 3);
-    const bool expanded =
-        input.edit_mode || input.notification || activities > 0 || input.launcher || input.panel;
-    layout.expanded = expanded;
-    layout.show_notification = input.notification || input.launcher;
-    const float main_width = expanded ? kIslandExpandedWidth : kIslandCompactWidth;
-    float main_height = kIslandCompactHeight;
-    if (input.edit_mode) {
-        main_height = std::max(kIslandCompactHeight, input.island_edit_height);
-    } else if (input.launcher) {
-        main_height = kIslandLauncherHeight;
-    } else if (input.notification) {
-        main_height = kIslandNotificationHeight;
-    } else if (activities > 0) {
-        main_height = kIslandActivityHeight;
-    } else if (input.panel) {
-        main_height = std::max(kIslandCompactHeight, input.island_edit_height);
-    }
-    layout.main = ui::RectF{0.0f, 0.0f, main_width, main_height};
+    // Island and pill show the same one line: a pill sized to its content, flush with the top.
+    // A card (notification or launcher) drops below the pill; the window widens to fit it.
+    const float pill_width = std::max(kIslandCompactWidth, input.content_width);
+    const float width =
+        card ? std::max(pill_width, kBarNotificationWidth + 2.0f * kBarSideMargin) : pill_width;
+    layout.width = width;
+    const float main_left = (width - pill_width) * 0.5f;
+    layout.main = ui::RectF{main_left, 0.0f, main_left + pill_width, kIslandCompactHeight};
     layout.main_radius = input.island_radius;
-    layout.notification = layout.main.inset(kIslandContentInset);
-    // Concentric inner radius: outer radius minus the content padding.
-    layout.notification_radius = std::max(0.0f, input.island_radius - kIslandContentInset);
-    layout.height = main_height;
-    layout.width = main_width;
-
-    // One activity is attached to the island body; the others sit beside it as detached shapes.
-    const int detached_count = std::max(0, activities - 1);
-    float cursor = main_width + kActivityShapeGap;
-    for (int i = 0; i < detached_count; ++i) {
-        const float y = std::max(0.0f, (kIslandCompactHeight - kActivityShapeSize) * 0.5f);
-        layout.detached.push_back(
-            ui::RectF{cursor, y, cursor + kActivityShapeSize, y + kActivityShapeSize});
-        cursor += kActivityShapeSize + kActivityShapeGap;
-    }
-    if (detached_count > 0) {
-        layout.width = cursor - kActivityShapeGap;
+    layout.show_notification = card;
+    if (card) {
+        const float left = (width - kBarNotificationWidth) * 0.5f;
+        const float top = kIslandCompactHeight + kBarNotificationGap;
+        layout.notification = ui::RectF{left, top, left + kBarNotificationWidth, top + card_height};
+        layout.notification_radius = launcher_only ? input.panel_radius : input.card_radius;
+        layout.height = top + card_height + kBarNotificationGap;
+    } else {
+        layout.notification = layout.main;
+        layout.height = kIslandCompactHeight;
     }
     return layout;
 }
 
-ui::RectF slot_rect(const core::LayoutSlot& slot, float surface_width, bool in_island,
+ui::RectF slot_rect(const core::LayoutSlot& slot, float surface_width, bool in_pill,
                     const ui::RectF& main) {
-    if (in_island) {
+    if (in_pill) {
         return ui::RectF{main.left + slot.x, main.top + slot.y, main.left + slot.right(),
                          main.top + slot.bottom()};
     }
@@ -166,9 +139,7 @@ SurfaceLayout SurfaceAnimator::sample(double now_seconds) {
     layout.main_radius = lerp(from_.main_radius, target_.main_radius, t);
     layout.notification = lerp_rect(from_.notification, target_.notification, t);
     layout.notification_radius = lerp(from_.notification_radius, target_.notification_radius, t);
-    layout.expanded = t > 0.5f ? target_.expanded : from_.expanded;
     layout.show_notification = t > 0.5f ? target_.show_notification : from_.show_notification;
-    layout.detached = t > 0.5f ? target_.detached : from_.detached;
     current_ = layout;
     return current_;
 }
