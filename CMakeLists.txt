@@ -135,6 +135,20 @@ target_include_directories(island_shell PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Src/
 target_link_libraries(island_shell PUBLIC island_ui)
 island_configure_target(island_shell)
 
+# island_launcher: launcher trigger hook, search providers, ranking, actions (M3).
+add_library(island_launcher STATIC
+    Src/launcher/src/action_registry.cpp
+    Src/launcher/src/apps.cpp
+    Src/launcher/src/files.cpp
+    Src/launcher/src/history.cpp
+    Src/launcher/src/key_hook.cpp
+    Src/launcher/src/search.cpp
+    Src/launcher/src/settings.cpp
+    Src/launcher/src/trigger.cpp)
+target_include_directories(island_launcher PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Src/launcher/include")
+target_link_libraries(island_launcher PUBLIC island_ui PRIVATE ole32 shell32 advapi32 user32)
+island_configure_target(island_launcher)
+
 # island_components: built-in M2 components.
 add_library(island_components STATIC
     Src/components/battery/battery.cpp
@@ -162,7 +176,7 @@ add_executable(dynamic-island WIN32
     Src/app/perf_overlay.cpp
     Src/app/perf_overlay.hpp
     Src/app/app.manifest)
-target_link_libraries(dynamic-island PRIVATE island_ui island_shell island_components)
+target_link_libraries(dynamic-island PRIVATE island_ui island_shell island_components island_launcher)
 island_configure_target(dynamic-island)
 add_custom_command(TARGET dynamic-island POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_directory
@@ -185,13 +199,15 @@ if(BUILD_TESTING)
         Tests/unit/core/test_layout.cpp
         Tests/unit/core/test_theme.cpp
         Tests/unit/core/test_version.cpp
+        Tests/unit/launcher/test_search.cpp
+        Tests/unit/launcher/test_trigger.cpp
         Tests/unit/platform/test_screen_capture.cpp
         Tests/unit/shell/test_surface.cpp
         Tests/unit/ui/test_frame_scheduler.cpp
         Tests/unit/ui/test_layout.cpp
         Tests/unit/ui/test_shapes.cpp)
     target_link_libraries(island_tests PRIVATE island_core island_ui island_shell island_components
-        Catch2::Catch2WithMain)
+        island_launcher Catch2::Catch2WithMain)
     target_compile_definitions(island_tests PRIVATE ISLAND_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     island_configure_target(island_tests)
     add_test(NAME island_tests COMMAND $<TARGET_FILE:island_tests>)

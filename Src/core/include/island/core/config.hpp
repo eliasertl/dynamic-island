@@ -38,6 +38,8 @@ struct Settings {
     bool autostart = true;
     bool performance_overlay = false;
     BarNotificationPosition bar_notification_position = BarNotificationPosition::Center;
+    /// Key or combo that opens the launcher (for example "Win" or "Ctrl+Space").
+    std::string launcher_trigger = "Win";
     /// Explicit component on/off entries. A missing component is enabled.
     std::map<std::string, bool> components;
 

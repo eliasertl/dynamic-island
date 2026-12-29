@@ -5,6 +5,12 @@
 #include "island/core/text.hpp"
 #include "island/core/theme.hpp"
 #include "island/core/version.hpp"
+#include "island/launcher/action_registry.hpp"
+#include "island/launcher/history.hpp"
+#include "island/launcher/key_hook.hpp"
+#include "island/launcher/providers.hpp"
+#include "island/launcher/search.hpp"
+#include "island/launcher/trigger.hpp"
 #include "island/platform/autostart.hpp"
 #include "island/platform/file_watcher.hpp"
 #include "island/platform/gfx.hpp"
@@ -33,6 +39,7 @@
 
 #include "perf_overlay.hpp"
 
+#include <objbase.h>
 #include <shellapi.h>
 #include <spdlog/spdlog.h>
 #include <timeapi.h>
@@ -45,9 +52,12 @@
 #include <filesystem>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -56,6 +66,9 @@ constexpr wchar_t kWindowClass[] = L"DynamicIslandTestWindow";
 constexpr wchar_t kMutexName[] = L"Local\\DynamicIsland.SingleInstance";
 constexpr UINT kMessageReload = WM_APP + 2;
 constexpr UINT kMessageRedraw = WM_APP + 3;
+constexpr UINT kMessageLauncherOpen = WM_APP + 7;
+constexpr UINT kMessageLauncherFiles = WM_APP + 8;
+constexpr UINT kMessageLauncherApps = WM_APP + 9;
 constexpr UINT_PTR kOverlayTimerId = 2;
 constexpr UINT_PTR kExitTimerId = 3;
 constexpr UINT_PTR kGlassTimerId = 4;
@@ -96,6 +109,8 @@ struct AppOptions {
     bool force_overlay = false;
     bool show_notification = false;
     bool start_edit = false;
+    bool start_launcher = false;
+    std::wstring launcher_query;
     std::optional<island::core::GlassMode> glass;
     std::optional<island::core::AppMode> mode;
     int exit_after_ms = 0;
@@ -114,6 +129,15 @@ bool parse_options(int argc, wchar_t** argv, AppOptions& options, std::wstring& 
             options.show_notification = true;
         } else if (arg == L"--edit") {
             options.start_edit = true;
+        } else if (arg == L"--launcher") {
+            options.start_launcher = true;
+        } else if (arg == L"--launcher-query") {
+            if (i + 1 >= argc) {
+                error = L"--launcher-query needs text";
+                return false;
+            }
+            options.start_launcher = true;
+            options.launcher_query = argv[++i];
         } else if (arg == L"--glass") {
             if (i + 1 >= argc) {
                 error = L"--glass needs off, blur or liquid";
@@ -266,9 +290,20 @@ private:
     void hide_notification();
     void open_launcher();
     void close_launcher();
-    void rebuild_launcher_actions();
+    void init_launcher();
+    void apply_launcher_trigger();
+    void refresh_launcher_entries();
+    void start_launcher_file_scan();
+    void on_launcher_files_ready(uint64_t generation);
+    void start_launcher_app_scan();
+    void on_launcher_apps_ready();
     void update_launcher_matches();
-    void run_launcher_selected();
+    void run_launcher_row(int row, bool secondary);
+    void run_launcher_quick(const island::launcher::QuickAction& action,
+                            const std::wstring& entry_id);
+    void clear_launcher_history();
+    void handle_launcher_click(float x, float y);
+    void save_launcher_history();
     void save_layout(island::core::AppMode mode);
     void apply_settings_changes(const island::core::Settings& previous);
 
@@ -357,9 +392,49 @@ private:
     bool notes_open_ = false;
     CardKind closing_card_ = CardKind::None;
     std::wstring launcher_query_;
-    std::vector<island::components::Action> launcher_actions_;
-    std::vector<std::size_t> launcher_matches_;
+    std::wstring launcher_scope_ = L"All";
+    std::wstring launcher_error_;
+    struct LauncherRow {
+        bool recent = false;
+        std::wstring recent_text;
+        std::size_t entry = 0;
+    };
+    std::vector<LauncherRow> launcher_rows_;
+    std::vector<island::launcher::LauncherEntry> launcher_entries_;
+    island::launcher::AppProvider launcher_apps_;
+    island::launcher::SettingsProvider launcher_settings_;
+    island::launcher::ActionRegistry launcher_registry_;
+    island::launcher::LauncherHistory launcher_history_;
+    std::vector<island::launcher::LauncherEntry> launcher_files_;
+    struct LauncherScanState {
+        std::mutex mutex;
+        std::vector<island::launcher::LauncherEntry> entries;
+    };
+    std::shared_ptr<LauncherScanState> launcher_scan_state_;
+    std::thread launcher_scan_thread_;
+    uint64_t launcher_scan_generation_ = 0;
+    struct LauncherAppsState {
+        std::mutex mutex;
+        std::vector<island::launcher::LauncherEntry> entries;
+    };
+    std::shared_ptr<LauncherAppsState> launcher_apps_state_;
+    std::thread launcher_apps_thread_;
+    uint64_t launcher_apps_refreshed_ms_ = 0;
+    island::launcher::KeyTriggerHook launcher_hook_;
     int launcher_selected_ = 0;
+    struct LauncherRowHit {
+        island::ui::RectF rect;
+        int row = 0;
+    };
+    struct LauncherQuickHit {
+        island::ui::RectF rect;
+        int row = 0;
+        std::size_t action = 0;
+    };
+    std::vector<LauncherRowHit> launcher_row_hits_;
+    std::vector<LauncherQuickHit> launcher_quick_hits_;
+    island::ui::RectF launcher_clear_rect_{};
+    bool launcher_clear_valid_ = false;
 
     enum class DragMode {
         None,
@@ -381,6 +456,13 @@ private:
 App::~App() {
     if (alive_) {
         alive_->store(false);
+    }
+    launcher_hook_.stop();
+    if (launcher_scan_thread_.joinable()) {
+        launcher_scan_thread_.join();
+    }
+    if (launcher_apps_thread_.joinable()) {
+        launcher_apps_thread_.join();
     }
     for (ComponentEntry& entry : components_) {
         if (entry.started && entry.component) {
@@ -550,12 +632,24 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
     });
 
     window_->focus();
+    init_launcher();
 
     if (options_.show_notification) {
         show_notification(L"dynamic-island", L"Sample notification from dynamic-island", 60000);
     }
     if (options_.start_edit) {
         set_edit_mode(true);
+    }
+    if (options_.start_launcher) {
+        open_launcher();
+        if (!options_.launcher_query.empty()) {
+            launcher_query_ = options_.launcher_query;
+            launcher_selected_ = 0;
+            update_launcher_matches();
+            if (window_ != nullptr) {
+                window_->request_redraw();
+            }
+        }
     }
     if (options_.start_animating) {
         if (auto* timers = component("timers")) {
@@ -586,6 +680,13 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
     }
     if (alive_) {
         alive_->store(false);
+    }
+    launcher_hook_.stop();
+    if (launcher_scan_thread_.joinable()) {
+        launcher_scan_thread_.join();
+    }
+    if (launcher_apps_thread_.joinable()) {
+        launcher_apps_thread_.join();
     }
     for (ComponentEntry& entry : components_) {
         if (entry.started && entry.component) {
@@ -1290,53 +1391,306 @@ void App::hide_notification() {
     refresh_surface(true);
 }
 
-void App::rebuild_launcher_actions() {
-    launcher_actions_.clear();
-    auto append = [this](island::components::Component* c) {
-        if (c == nullptr) {
-            return;
-        }
-        for (island::components::Action& action : c->actions()) {
-            if (launcher_actions_.size() >= 250) {
-                break;
-            }
-            launcher_actions_.push_back(std::move(action));
-        }
-    };
-    // App shortcuts first (launcher component), then actions of every enabled component.
-    append(component("launcher"));
-    for (const std::string& id : visible_component_ids()) {
-        if (id != "launcher") {
-            append(component(id));
+void App::init_launcher() {
+    apply_launcher_trigger();
+    const std::filesystem::path history_file = paths_.data_dir / "launcher.json";
+    std::error_code ec;
+    if (std::filesystem::exists(history_file, ec)) {
+        std::string error;
+        if (!launcher_history_.load(history_file, error)) {
+            spdlog::warn("launcher history load failed, starting empty: {}", error);
+            launcher_history_ = island::launcher::LauncherHistory{};
         }
     }
-    launcher_selected_ = 0;
+    start_launcher_app_scan();
+    refresh_launcher_entries();
+}
+
+void App::apply_launcher_trigger() {
+    island::launcher::TriggerCombo combo = island::launcher::default_trigger();
+    if (const auto parsed = island::launcher::parse_trigger(to_wide(settings_.launcher_trigger))) {
+        combo = *parsed;
+    } else {
+        spdlog::warn("launcher trigger '{}' is invalid; using Win", settings_.launcher_trigger);
+    }
+    if (launcher_hook_.running()) {
+        launcher_hook_.set_combo(combo);
+        return;
+    }
+    std::string error;
+    const HWND hwnd = hwnd_;
+    const auto alive = alive_;
+    if (!launcher_hook_.start(
+            combo,
+            [alive, hwnd] {
+                if (alive && alive->load() && hwnd != nullptr) {
+                    PostMessageW(hwnd, kMessageLauncherOpen, 0, 0);
+                }
+            },
+            error)) {
+        spdlog::error("launcher trigger hook failed: {}", error);
+    } else {
+        spdlog::info("launcher trigger {} active",
+                     island::core::wide_to_utf8(island::launcher::format_trigger(combo)));
+    }
+}
+
+void App::save_launcher_history() {
+    std::string error;
+    if (!launcher_history_.save(paths_.data_dir / "launcher.json", error)) {
+        spdlog::warn("launcher history save failed: {}", error);
+    }
+}
+
+void App::refresh_launcher_entries() {
+    launcher_registry_.clear();
+    for (ComponentEntry& component_entry : components_) {
+        if (!component_entry.started || !component_entry.component ||
+            component_entry.id == "launcher") {
+            continue;
+        }
+        for (const island::components::Action& action : component_entry.component->actions()) {
+            const std::wstring title = action.title;
+            const std::wstring subtitle =
+                action.subtitle.empty() ? to_wide(component_entry.id) : action.subtitle;
+            const std::wstring symbol = action.symbol;
+            std::function<void()> run = action.run;
+            island::launcher::RunFunction wrapped = [run](std::wstring& error) {
+                if (!run) {
+                    error = L"This action is not available";
+                    return false;
+                }
+                run();
+                return true;
+            };
+            launcher_registry_.register_action(component_entry.id, action.id, title, subtitle,
+                                               symbol, std::move(wrapped));
+        }
+    }
+    launcher_entries_.clear();
+    std::set<std::wstring> seen;
+    auto append = [&](const std::vector<island::launcher::LauncherEntry>& source) {
+        for (const island::launcher::LauncherEntry& entry : source) {
+            if (launcher_entries_.size() >= 1200) {
+                break;
+            }
+            if (entry.id.empty() || !seen.insert(entry.id).second) {
+                continue;
+            }
+            launcher_entries_.push_back(entry);
+        }
+    };
+    append(launcher_apps_.entries());
+    append(launcher_settings_.entries());
+    append(launcher_registry_.entries());
+    append(launcher_files_);
     update_launcher_matches();
 }
 
+void App::start_launcher_app_scan() {
+    if (launcher_apps_thread_.joinable()) {
+        launcher_apps_thread_.join();
+    }
+    auto state = std::make_shared<LauncherAppsState>();
+    launcher_apps_state_ = state;
+    launcher_apps_refreshed_ms_ = GetTickCount64();
+    const HWND hwnd = hwnd_;
+    const auto alive = alive_;
+    launcher_apps_thread_ = std::thread([state, hwnd, alive] {
+        island::launcher::AppProvider provider;
+        provider.refresh();
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->entries = provider.entries();
+        }
+        if (alive && alive->load() && hwnd != nullptr) {
+            PostMessageW(hwnd, kMessageLauncherApps, 0, 0);
+        }
+    });
+}
+
+void App::on_launcher_apps_ready() {
+    if (!launcher_apps_state_) {
+        return;
+    }
+    std::vector<island::launcher::LauncherEntry> entries;
+    {
+        std::lock_guard<std::mutex> lock(launcher_apps_state_->mutex);
+        entries = launcher_apps_state_->entries;
+    }
+    launcher_apps_.set_entries(std::move(entries));
+    refresh_launcher_entries();
+    if (launcher_open_ && window_ != nullptr) {
+        window_->request_redraw();
+    }
+}
+
+void App::start_launcher_file_scan() {
+    if (launcher_scan_thread_.joinable()) {
+        launcher_scan_thread_.join();
+    }
+    auto state = std::make_shared<LauncherScanState>();
+    launcher_scan_state_ = state;
+    const uint64_t generation = ++launcher_scan_generation_;
+    const HWND hwnd = hwnd_;
+    const auto alive = alive_;
+    launcher_scan_thread_ = std::thread([state, hwnd, alive, generation] {
+        std::vector<island::launcher::LauncherEntry> entries =
+            island::launcher::scan_recent_files();
+        std::vector<island::launcher::LauncherEntry> folder = island::launcher::scan_user_folders();
+        entries.insert(entries.end(), std::make_move_iterator(folder.begin()),
+                       std::make_move_iterator(folder.end()));
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->entries = std::move(entries);
+        }
+        if (alive && alive->load() && hwnd != nullptr) {
+            PostMessageW(hwnd, kMessageLauncherFiles, static_cast<WPARAM>(generation), 0);
+        }
+    });
+}
+
+void App::on_launcher_files_ready(uint64_t generation) {
+    if (generation != launcher_scan_generation_ || !launcher_scan_state_ || !launcher_open_) {
+        return;
+    }
+    std::vector<island::launcher::LauncherEntry> entries;
+    {
+        std::lock_guard<std::mutex> lock(launcher_scan_state_->mutex);
+        entries = launcher_scan_state_->entries;
+    }
+    launcher_files_ = std::move(entries);
+    refresh_launcher_entries();
+    if (window_ != nullptr) {
+        window_->request_redraw();
+    }
+}
+
 void App::update_launcher_matches() {
-    launcher_matches_.clear();
-    std::wstring query = launcher_query_;
-    std::transform(query.begin(), query.end(), query.begin(),
-                   [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
-    for (std::size_t i = 0; i < launcher_actions_.size(); ++i) {
-        if (query.empty()) {
-            launcher_matches_.push_back(i);
-        } else {
-            std::wstring title = launcher_actions_[i].title;
-            std::wstring subtitle = launcher_actions_[i].subtitle;
-            std::transform(title.begin(), title.end(), title.begin(),
-                           [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
-            std::transform(subtitle.begin(), subtitle.end(), subtitle.begin(),
-                           [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
-            if (title.find(query) != std::wstring::npos ||
-                subtitle.find(query) != std::wstring::npos) {
-                launcher_matches_.push_back(i);
-            }
+    launcher_rows_.clear();
+    if (launcher_query_.empty()) {
+        launcher_scope_ = L"All";
+        for (const std::wstring& recent : launcher_history_.recent_searches) {
+            LauncherRow row;
+            row.recent = true;
+            row.recent_text = recent;
+            launcher_rows_.push_back(std::move(row));
+        }
+    } else {
+        const std::vector<std::size_t> matches = island::launcher::rank_entries(
+            launcher_entries_, launcher_query_, launcher_history_.usage);
+        launcher_scope_ = island::launcher::scope_label(launcher_entries_, matches);
+        for (std::size_t i = 0; i < matches.size() && i < 200; ++i) {
+            LauncherRow row;
+            row.recent = false;
+            row.entry = matches[i];
+            launcher_rows_.push_back(row);
         }
     }
-    if (launcher_selected_ >= static_cast<int>(launcher_matches_.size())) {
-        launcher_selected_ = std::max(0, static_cast<int>(launcher_matches_.size()) - 1);
+    if (launcher_selected_ >= static_cast<int>(launcher_rows_.size())) {
+        launcher_selected_ = std::max(0, static_cast<int>(launcher_rows_.size()) - 1);
+    }
+}
+
+void App::run_launcher_row(int row, bool secondary) {
+    if (row < 0 || row >= static_cast<int>(launcher_rows_.size())) {
+        return;
+    }
+    const LauncherRow selected = launcher_rows_[static_cast<std::size_t>(row)];
+    if (selected.recent) {
+        launcher_query_ = selected.recent_text;
+        launcher_error_.clear();
+        launcher_selected_ = 0;
+        update_launcher_matches();
+        if (window_ != nullptr) {
+            window_->request_redraw();
+        }
+        return;
+    }
+    if (selected.entry >= launcher_entries_.size()) {
+        return;
+    }
+    const island::launcher::LauncherEntry& entry = launcher_entries_[selected.entry];
+    const std::wstring title = entry.title;
+    const std::wstring entry_id = entry.id;
+    const island::launcher::RunFunction run =
+        (secondary && entry.secondary) ? entry.secondary : entry.run;
+    std::wstring run_error;
+    const bool ok = run ? run(run_error) : false;
+    if (ok) {
+        if (!launcher_query_.empty()) {
+            launcher_history_.record_search(launcher_query_);
+        }
+        launcher_history_.record_used(entry_id);
+        save_launcher_history();
+        close_launcher();
+    } else {
+        launcher_error_ = run_error.empty() ? L"Could not run '" + title + L"'" : run_error;
+        if (window_ != nullptr) {
+            window_->request_redraw();
+        }
+    }
+}
+
+void App::run_launcher_quick(const island::launcher::QuickAction& action,
+                             const std::wstring& entry_id) {
+    const std::wstring title = action.title;
+    std::wstring run_error;
+    const bool ok = action.run ? action.run(run_error) : false;
+    if (ok) {
+        if (!launcher_query_.empty()) {
+            launcher_history_.record_search(launcher_query_);
+        }
+        launcher_history_.record_used(entry_id);
+        save_launcher_history();
+        close_launcher();
+    } else {
+        launcher_error_ = run_error.empty() ? L"Could not run '" + title + L"'" : run_error;
+        if (window_ != nullptr) {
+            window_->request_redraw();
+        }
+    }
+}
+
+void App::clear_launcher_history() {
+    launcher_history_.clear();
+    save_launcher_history();
+    launcher_error_.clear();
+    launcher_selected_ = 0;
+    update_launcher_matches();
+    if (window_ != nullptr) {
+        window_->request_redraw();
+    }
+}
+
+void App::handle_launcher_click(float x, float y) {
+    if (launcher_clear_valid_ && rect_contains(launcher_clear_rect_, x, y)) {
+        clear_launcher_history();
+        return;
+    }
+    for (const LauncherQuickHit& hit : launcher_quick_hits_) {
+        if (!rect_contains(hit.rect, x, y)) {
+            continue;
+        }
+        if (hit.row < 0 || hit.row >= static_cast<int>(launcher_rows_.size())) {
+            return;
+        }
+        const LauncherRow& row = launcher_rows_[static_cast<std::size_t>(hit.row)];
+        if (row.recent || row.entry >= launcher_entries_.size()) {
+            return;
+        }
+        const island::launcher::LauncherEntry& entry = launcher_entries_[row.entry];
+        if (hit.action < entry.quick_actions.size()) {
+            run_launcher_quick(entry.quick_actions[hit.action], entry.id);
+        }
+        return;
+    }
+    for (const LauncherRowHit& hit : launcher_row_hits_) {
+        if (!rect_contains(hit.rect, x, y)) {
+            continue;
+        }
+        run_launcher_row(hit.row, false);
+        return;
     }
 }
 
@@ -1344,9 +1698,19 @@ void App::open_launcher() {
     launcher_open_ = true;
     notes_open_ = false;
     launcher_query_.clear();
+    launcher_error_.clear();
+    launcher_selected_ = 0;
     notification_active_ = false;
-    rebuild_launcher_actions();
+    if (launcher_apps_refreshed_ms_ == 0 ||
+        GetTickCount64() - launcher_apps_refreshed_ms_ > 60000) {
+        start_launcher_app_scan();
+    }
+    refresh_launcher_entries();
+    start_launcher_file_scan();
     refresh_surface(true);
+    if (window_ != nullptr) {
+        window_->focus();
+    }
 }
 
 void App::close_launcher() {
@@ -1391,19 +1755,6 @@ void App::close_notes() {
     closing_card_ = CardKind::Notes;
     notes_open_ = false;
     refresh_surface(true);
-}
-
-void App::run_launcher_selected() {
-    if (launcher_matches_.empty() || launcher_selected_ < 0 ||
-        launcher_selected_ >= static_cast<int>(launcher_matches_.size())) {
-        return;
-    }
-    const std::size_t index = launcher_matches_[static_cast<std::size_t>(launcher_selected_)];
-    auto run = launcher_actions_[index].run;
-    close_launcher();
-    if (run) {
-        run();
-    }
 }
 
 void App::render_edit_slots(island::ui::Renderer& renderer,
@@ -1589,25 +1940,36 @@ float App::card_anchor_x(CardKind kind) {
 void App::render_launcher(island::ui::Renderer& renderer, const island::ui::RectF& content,
                           const island::components::ViewStyle& style) {
     (void)style;
+    launcher_row_hits_.clear();
+    launcher_quick_hits_.clear();
+    launcher_clear_valid_ = false;
     const island::core::ColorSet& colors = effective_theme_.colors(dark_variant_);
     const float pad = effective_theme_.spacing.md;
+    const float body = effective_theme_.typography.body_size;
+    const float caption = effective_theme_.typography.caption_size;
+    const int weight = effective_theme_.typography.weight;
     const float row_height = 28.0f;
     const island::ui::RectF query_rect{content.left + pad, content.top + 6.0f, content.right - pad,
                                        content.top + 32.0f};
+    const bool empty_query = launcher_query_.empty();
+    const std::wstring scope = empty_query ? L"All" : launcher_scope_;
+    const float scope_width = renderer.measure_text(scope, caption, weight);
+    renderer.draw_text(
+        scope,
+        island::ui::RectF{query_rect.left, query_rect.top, query_rect.right, query_rect.bottom},
+        caption, weight, colors.text_muted, island::ui::TextAlign::Right);
     // The search field always shows focus: a caret after the text and an accent underline.
     // When empty, the placeholder is shifted right so the caret does not touch its first letter.
-    const bool empty_query = launcher_query_.empty();
     const float text_left = query_rect.left + 4.0f;
-    const float caret_x =
-        empty_query ? text_left
-                    : text_left + renderer.measure_text(launcher_query_,
-                                                        effective_theme_.typography.body_size,
-                                                        effective_theme_.typography.weight);
-    renderer.draw_text(empty_query ? L"Search apps and actions" : launcher_query_,
+    const float query_text_right =
+        std::max(text_left + 24.0f, query_rect.right - scope_width - 10.0f);
+    const float raw_caret_x =
+        empty_query ? text_left : text_left + renderer.measure_text(launcher_query_, body, weight);
+    const float caret_x = std::min(raw_caret_x, query_text_right - 2.0f);
+    renderer.draw_text(empty_query ? L"Search apps, files, settings and actions" : launcher_query_,
                        island::ui::RectF{text_left + (empty_query ? 6.0f : 0.0f), query_rect.top,
-                                         query_rect.right, query_rect.bottom},
-                       effective_theme_.typography.body_size, effective_theme_.typography.weight,
-                       launcher_query_.empty() ? colors.text_muted : colors.text);
+                                         query_text_right, query_rect.bottom},
+                       body, weight, empty_query ? colors.text_muted : colors.text);
     renderer.fill_squircle(island::ui::RectF{caret_x + 1.0f, query_rect.top + 5.0f, caret_x + 2.5f,
                                              query_rect.bottom - 3.0f},
                            0.75f, effective_theme_.squircle_exponent, colors.accent);
@@ -1615,40 +1977,147 @@ void App::render_launcher(island::ui::Renderer& renderer, const island::ui::Rect
                                              content.right - pad, content.top + 36.0f},
                            1.0f, effective_theme_.squircle_exponent, colors.accent);
 
-    const int max_rows = std::max(1, static_cast<int>((content.height() - 44.0f) / row_height));
-    if (launcher_matches_.empty()) {
-        renderer.draw_text(L"No results",
-                           island::ui::RectF{content.left + pad, content.top + 42.0f,
-                                             content.right - pad, content.top + 70.0f},
-                           effective_theme_.typography.caption_size,
-                           effective_theme_.typography.weight, colors.text_muted);
-        return;
-    }
-    const int first =
-        std::clamp(launcher_selected_ - max_rows + 1, 0,
-                   std::max(0, static_cast<int>(launcher_matches_.size()) - max_rows));
-    int row = 0;
-    for (int i = first; i < static_cast<int>(launcher_matches_.size()) && row < max_rows;
-         ++i, ++row) {
-        const island::components::Action& action = launcher_actions_[launcher_matches_[i]];
-        const float top = content.top + 40.0f + static_cast<float>(row) * row_height;
-        const island::ui::RectF row_rect{content.left + 6.0f, top, content.right - 6.0f,
-                                         top + row_height - 2.0f};
-        if (i == launcher_selected_) {
-            renderer.fill_squircle(row_rect, effective_theme_.radius.control,
-                                   effective_theme_.squircle_exponent,
-                                   with_alpha(colors.accent, 0.28f));
-        }
-        const island::ui::RectF title_rect{row_rect.left + 8.0f, row_rect.top,
-                                           row_rect.right - 8.0f, row_rect.bottom};
-        renderer.draw_text(action.title, title_rect, effective_theme_.typography.body_size,
-                           effective_theme_.typography.weight, colors.text);
-        if (!action.subtitle.empty()) {
-            renderer.draw_text(action.subtitle, title_rect,
-                               effective_theme_.typography.caption_size,
-                               effective_theme_.typography.weight, colors.text_muted,
+    const float bottom_reserve = launcher_error_.empty() ? 0.0f : 18.0f;
+    float rows_top = content.top + 42.0f;
+    if (empty_query) {
+        renderer.draw_text(L"Recent searches",
+                           island::ui::RectF{content.left + pad, content.top + 41.0f,
+                                             content.right - pad, content.top + 59.0f},
+                           caption, weight, colors.text_muted);
+        rows_top = content.top + 60.0f;
+        if (launcher_history_.has_history()) {
+            const std::wstring clear_label = L"Clear";
+            const float clear_width = renderer.measure_text(clear_label, caption, weight);
+            const island::ui::RectF clear_rect{content.right - pad - clear_width - 12.0f,
+                                               content.top + 39.0f, content.right - pad,
+                                               content.top + 59.0f};
+            launcher_clear_rect_ = clear_rect;
+            launcher_clear_valid_ = true;
+            renderer.draw_text(clear_label, clear_rect, caption, weight, colors.accent,
                                island::ui::TextAlign::Right);
         }
+    }
+    const int max_rows = std::max(
+        0, static_cast<int>((content.bottom - 6.0f - bottom_reserve - rows_top) / row_height));
+
+    if (empty_query) {
+        if (launcher_rows_.empty()) {
+            renderer.draw_text(L"No recent searches",
+                               island::ui::RectF{content.left + pad, rows_top, content.right - pad,
+                                                 rows_top + 24.0f},
+                               caption, weight, colors.text_muted);
+        } else {
+            for (int i = 0; i < max_rows && i < static_cast<int>(launcher_rows_.size()); ++i) {
+                const LauncherRow& row = launcher_rows_[static_cast<std::size_t>(i)];
+                const float top = rows_top + static_cast<float>(i) * row_height;
+                const island::ui::RectF row_rect{content.left + 6.0f, top, content.right - 6.0f,
+                                                 top + row_height - 2.0f};
+                if (i == launcher_selected_) {
+                    renderer.fill_squircle(row_rect, effective_theme_.radius.control,
+                                           effective_theme_.squircle_exponent,
+                                           with_alpha(colors.accent, 0.28f));
+                }
+                renderer.draw_symbol(L"\uE81C",
+                                     island::ui::RectF{row_rect.left + 8.0f, row_rect.top + 5.0f,
+                                                       row_rect.left + 24.0f, row_rect.top + 21.0f},
+                                     14.0f, colors.text_muted);
+                renderer.draw_text(row.recent_text,
+                                   island::ui::RectF{row_rect.left + 30.0f, row_rect.top,
+                                                     row_rect.right - 8.0f, row_rect.bottom},
+                                   body, weight, colors.text);
+                launcher_row_hits_.push_back({row_rect, i});
+            }
+        }
+    } else if (launcher_rows_.empty()) {
+        if (launcher_error_.empty()) {
+            renderer.draw_text(L"No results",
+                               island::ui::RectF{content.left + pad, rows_top, content.right - pad,
+                                                 rows_top + 24.0f},
+                               caption, weight, colors.text_muted);
+        }
+    } else {
+        const int first =
+            std::clamp(launcher_selected_ - max_rows + 1, 0,
+                       std::max(0, static_cast<int>(launcher_rows_.size()) - max_rows));
+        int drawn = 0;
+        for (int i = first; i < static_cast<int>(launcher_rows_.size()) && drawn < max_rows;
+             ++i, ++drawn) {
+            const LauncherRow& row = launcher_rows_[static_cast<std::size_t>(i)];
+            if (row.entry >= launcher_entries_.size()) {
+                continue;
+            }
+            const island::launcher::LauncherEntry& entry = launcher_entries_[row.entry];
+            const float top = rows_top + static_cast<float>(drawn) * row_height;
+            const island::ui::RectF row_rect{content.left + 6.0f, top, content.right - 6.0f,
+                                             top + row_height - 2.0f};
+            const bool selected = i == launcher_selected_;
+            if (selected) {
+                renderer.fill_squircle(row_rect, effective_theme_.radius.control,
+                                       effective_theme_.squircle_exponent,
+                                       with_alpha(colors.accent, 0.28f));
+            }
+            launcher_row_hits_.push_back({row_rect, i});
+            renderer.draw_symbol(entry.symbol,
+                                 island::ui::RectF{row_rect.left + 8.0f, row_rect.top + 5.0f,
+                                                   row_rect.left + 24.0f, row_rect.top + 21.0f},
+                                 14.0f, colors.text_muted);
+            float title_right = row_rect.right - 8.0f;
+            const bool show_quick = selected && !entry.quick_actions.empty();
+            if (show_quick) {
+                float chip_right = row_rect.right - 6.0f;
+                const std::size_t count =
+                    std::min(entry.quick_actions.size(), island::launcher::kMaxQuickActions);
+                for (std::size_t a = 0; a < count; ++a) {
+                    const island::launcher::QuickAction& quick = entry.quick_actions[a];
+                    const float width = renderer.measure_text(quick.title, caption, weight) + 12.0f;
+                    const float left = chip_right - width;
+                    if (left < row_rect.left + 76.0f) {
+                        break;
+                    }
+                    const island::ui::RectF chip{left, row_rect.top + 2.0f, chip_right,
+                                                 row_rect.bottom - 2.0f};
+                    renderer.fill_squircle(chip, effective_theme_.radius.control,
+                                           effective_theme_.squircle_exponent,
+                                           with_alpha(colors.accent, 0.22f));
+                    renderer.draw_text(quick.title,
+                                       island::ui::RectF{chip.left + 6.0f, chip.top,
+                                                         chip.right - 6.0f, chip.bottom},
+                                       caption, weight, colors.text, island::ui::TextAlign::Center);
+                    launcher_quick_hits_.push_back({chip, i, a});
+                    chip_right = left - 4.0f;
+                }
+                title_right = std::min(title_right, chip_right - 6.0f);
+            } else {
+                const std::wstring label = island::launcher::result_type_label(entry.type);
+                renderer.draw_text(label,
+                                   island::ui::RectF{row_rect.left, row_rect.top,
+                                                     row_rect.right - 8.0f, row_rect.bottom},
+                                   caption, weight, colors.text_muted,
+                                   island::ui::TextAlign::Right);
+                title_right =
+                    row_rect.right - 8.0f - renderer.measure_text(label, caption, weight) - 8.0f;
+            }
+            const float title_left = row_rect.left + 30.0f;
+            const float title_limit = std::max(title_left + 20.0f, title_right);
+            renderer.draw_text(
+                entry.title,
+                island::ui::RectF{title_left, row_rect.top, title_limit, row_rect.bottom}, body,
+                weight, colors.text);
+            const float subtitle_left =
+                title_left + renderer.measure_text(entry.title, body, weight) + 8.0f;
+            if (!entry.subtitle.empty() && subtitle_left + 20.0f < title_limit) {
+                renderer.draw_text(
+                    entry.subtitle,
+                    island::ui::RectF{subtitle_left, row_rect.top, title_limit, row_rect.bottom},
+                    caption, weight, colors.text_muted);
+            }
+        }
+    }
+    if (!launcher_error_.empty()) {
+        renderer.draw_text(launcher_error_,
+                           island::ui::RectF{content.left + pad, content.bottom - 20.0f,
+                                             content.right - pad, content.bottom - 4.0f},
+                           caption, weight, colors.danger);
     }
 }
 
@@ -1807,19 +2276,23 @@ void App::on_key(UINT vk) {
             close_launcher();
             return;
         case VK_RETURN:
-            run_launcher_selected();
+            run_launcher_row(launcher_selected_, (GetKeyState(VK_CONTROL) & 0x8000) != 0);
             return;
         case VK_UP:
-            if (!launcher_matches_.empty()) {
+            if (!launcher_rows_.empty()) {
                 launcher_selected_ = std::max(0, launcher_selected_ - 1);
-                window_->request_redraw();
+                if (window_ != nullptr) {
+                    window_->request_redraw();
+                }
             }
             return;
         case VK_DOWN:
-            if (!launcher_matches_.empty()) {
-                launcher_selected_ = std::min(static_cast<int>(launcher_matches_.size()) - 1,
-                                              launcher_selected_ + 1);
-                window_->request_redraw();
+            if (!launcher_rows_.empty()) {
+                launcher_selected_ =
+                    std::min(static_cast<int>(launcher_rows_.size()) - 1, launcher_selected_ + 1);
+                if (window_ != nullptr) {
+                    window_->request_redraw();
+                }
             }
             return;
         default:
@@ -1875,13 +2348,21 @@ void App::on_char(wchar_t ch) {
         if (ch == L'\b') {
             if (!launcher_query_.empty()) {
                 launcher_query_.pop_back();
+                launcher_error_.clear();
+                launcher_selected_ = 0;
                 update_launcher_matches();
-                window_->request_redraw();
+                if (window_ != nullptr) {
+                    window_->request_redraw();
+                }
             }
         } else if (ch >= 32) {
             launcher_query_.push_back(ch);
+            launcher_error_.clear();
+            launcher_selected_ = 0;
             update_launcher_matches();
-            window_->request_redraw();
+            if (window_ != nullptr) {
+                window_->request_redraw();
+            }
         }
         return;
     }
@@ -1933,6 +2414,10 @@ void App::on_mouse_down(float x, float y) {
             window_->request_redraw();
             return;
         }
+        return;
+    }
+    if (launcher_open_ && surface.show_notification && rect_contains(surface.notification, x, y)) {
+        handle_launcher_click(x, y);
         return;
     }
     for (const RowSlot& item : row_slots(surface)) {
@@ -2064,6 +2549,24 @@ void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
         reload_from_disk();
         return;
     }
+    if (message == kMessageLauncherOpen) {
+        if (launcher_open_) {
+            close_launcher();
+        } else {
+            open_launcher();
+        }
+        return;
+    }
+    if (message == kMessageLauncherFiles) {
+        (void)lparam;
+        on_launcher_files_ready(static_cast<uint64_t>(wparam));
+        return;
+    }
+    if (message == kMessageLauncherApps) {
+        (void)lparam;
+        on_launcher_apps_ready();
+        return;
+    }
     if (message == WM_SETTINGCHANGE) {
         refresh_presentation();
         if (!animations_on_ && window_ != nullptr && window_->animating()) {
@@ -2113,6 +2616,11 @@ void App::apply_settings_changes(const island::core::Settings& previous) {
     }
     if (settings_.components != previous.components) {
         sync_components();
+        refresh_launcher_entries();
+    }
+    if (settings_.launcher_trigger != previous.launcher_trigger) {
+        apply_launcher_trigger();
+        spdlog::info("launcher trigger -> {}", settings_.launcher_trigger);
     }
     if (settings_.mode != previous.mode) {
         edit_mode_ = false;

@@ -1,6 +1,6 @@
 # Architecture
 
-Status: refined in M2 - refined further in the milestones that implement each target
+Status: refined in M3 - refined further in the milestones that implement each target
 
 This file describes how the app is put together. Milestones M1 to M8 implement it. Target names, the dependency rule and the process model are binding.
 
@@ -24,7 +24,7 @@ The hook is injected into `explorer.exe` of the same user with no admin rights. 
 
 ## Targets and dependency rule
 
-M1 builds `island_core`, `island_platform`, `island_ui`, `dynamic-island.exe`, `dynamic-island-cli.exe` and `island_tests`. M2 adds `island_shell` (island, pill and bar surface geometry, slot placement, layout animation) and `island_components` (built-in M2 components). The other targets are added with their milestone.
+M1 builds `island_core`, `island_platform`, `island_ui`, `dynamic-island.exe`, `dynamic-island-cli.exe` and `island_tests`. M2 adds `island_shell` (island, pill and bar surface geometry, slot placement, layout animation) and `island_components` (built-in M2 components). M3 adds `island_launcher` (Win-key tap detection hook, rebindable trigger, action registry, search providers, ranking, launcher history). The other targets are added with their milestone.
 
 | Target | Kind | Owns |
 | --- | --- | --- |
@@ -75,7 +75,7 @@ See `Docs/Performance.md` for the binding budget.
 | Top line (bar / island pill / floating pill) | `Src/shell/` | M2 (done) |
 | Top bar | `Src/shell/` | M2 (done) |
 | Notification overlay (below the bar in bar mode) | `Src/shell/` | M2 (basic, done), M6 (full) |
-| Launcher overlay | `Src/launcher/` | M3 |
+| Launcher card below the line (anchored under `Apps`) | `Src/launcher/` + `Src/app/` | M3 (done) |
 | Control Panel flyout | `Src/shell/` | M4 |
 | Settings window | `Src/shell/` | M4 |
 | Dock (inside Explorer) | `Hook/` | M5 |
@@ -89,6 +89,13 @@ See `Docs/Performance.md` for the binding budget.
 - All modes show one line of component slots. Island and pill are the same pill sized to the layout row; bar is the full-width strip. Live activity states (media, timers) show inline in their slots; notifications and the launcher drop below the line as a card.
 - The island and bar surfaces use the primary monitor in M2. Per-monitor placement for island and bar is planned with multi-monitor work before the dock milestone.
 
+## Launcher (M3)
+
+- `island_launcher` owns the low-level keyboard hook (`KeyTriggerHook`, `TapDetector`), the rebindable trigger text (default `Win`, a 400 ms tap window), the action registry, the search providers (Win32 and packaged apps, recent and scanned files, Windows settings pages), ranking and `launcher.json` history.
+- The app opens the launcher card from the `Apps` slot or from the hook (via a posted window message), attaches to the foreground thread to take focus and runs the search. The app scan runs on a worker thread at startup (and when the launcher opens after 60 s); the file scan runs on a worker thread on open. Both post results back to the UI, so a slow provider never delays the others. `Src/app/` owns the card rendering and input.
+- Provider limits: an app has one main entry plus up to 10 shortcut entries and up to 4 quick actions; caps are enforced while entries are built and by `cap_entry`. File entries use the resolved target path as id so Recent and scanned files dedupe.
+- `launcherTrigger` is stored in `settings.json` and hot-reloads; the app validates it with `parse_trigger` and falls back to `Win` with a warning on bad input.
+
 ## Lifecycle
 
 Startup order of `dynamic-island.exe`:
@@ -100,12 +107,12 @@ Startup order of `dynamic-island.exe`:
 5. Start the IPC server (named pipe, shared memory) and the local HTTP server.
 6. Start the tray icon and the surfaces (island or bar, overlays).
 7. Start the watchdog, then the injector if the dock is enabled and the app is not in safe mode.
-8. Start the launcher input hook, the notification listener (if consented and registered) and the enabled components and extensions.
+8. Start the launcher input hook (with the rebound trigger), the notification listener (if consented and registered) and the enabled components and extensions.
 
 Shutdown order (reverse):
 
 1. Stop extensions and components; stop the notification listener.
-2. Stop the launcher input hook.
+2. Stop the launcher input hook and join the launcher file scan thread.
 3. Send `unhook` to the hook and wait for the reply; stop the watchdog.
 4. Verify the taskbar is visible; restore it or restart Explorer only if it is not.
 5. Remove the tray icon, stop the HTTP server, flush and close the IPC server, save settings, exit.

@@ -1,6 +1,6 @@
 # Design
 
-Status: refined in M2 - refined further in the milestone that implements each surface
+Status: refined in M3 - refined further in the milestone that implements each surface
 
 This is the binding design guide for every surface of dynamic-island. Where the Apple HIG notes in `Agents/Research/apple-hig.md` differ from this file (for example, the three glass modes), this file wins. Numbers in this file are binding unless a later decision in `Agents/Decisions.md` changes them.
 
@@ -147,7 +147,8 @@ Live activities are ongoing tasks: downloads, transfers, timers, recording, medi
 ## Search (launcher)
 
 - One search place. There is no second search box.
-- Show the scope of the current search (for example "Apps and files", "Actions").
-- Recent searches are shown when the query is empty, with a clear-history option.
-- Results rank apps, files, settings and actions in one list with visible type labels.
+- Show the scope of the current search at the right of the search field (for example "Apps / Files", "Actions", "All").
+- Recent searches are shown when the query is empty, with a clickable `Clear` option.
+- Results rank apps, files, settings and actions in one list with visible type labels; the selected row shows its quick actions (up to 4) as chips instead of its type label.
+- Running an action that fails shows the error at the bottom of the launcher card.
 - Details: `Docs/Launcher.md`.

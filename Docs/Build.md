@@ -1,6 +1,6 @@
 # Build
 
-Status: implemented in M2
+Status: implemented in M3
 
 Builds run locally only. There is no CI and no hosted build.
 
@@ -36,7 +36,7 @@ Run from an x64 Native Tools Command Prompt for Visual Studio with the v143 tool
 
 The app is `build/<preset>/<Config>/dynamic-island.exe`. The build copies `Assets/` next to the exe.
 
-Local run overrides: `ISLAND_DATA_DIR` and `ISLAND_LOG_DIR` replace the data and log folders. Local flags: `--glass off|blur|liquid`, `--mode island|pill|bar`, `--notification` (show a sample notification), `--edit` (start in edit mode), `--animate` (start the timer live activity), `--overlay`, `--no-autostart`, `--exit-after-ms <n>`.
+Local run overrides: `ISLAND_DATA_DIR` and `ISLAND_LOG_DIR` replace the data and log folders. Local flags: `--glass off|blur|liquid`, `--mode island|pill|bar`, `--notification` (show a sample notification), `--edit` (start in edit mode), `--animate` (start the timer live activity), `--launcher` (open the launcher card), `--launcher-query <text>` (open the launcher with a query), `--overlay`, `--no-autostart`, `--exit-after-ms <n>`.
 
 ## Shader compilation
 
@@ -55,7 +55,7 @@ See `Docs/Architecture.md` for the target table. From M1 on, the build produces:
 - Sample extension (Lua and native sample from `Sdk/`).
 - Tests (Catch2 v3).
 
-M1 builds `island_core`, `island_platform`, `island_ui`, `dynamic-island.exe`, `dynamic-island-cli.exe` and `island_tests`. M2 adds `island_shell` and `island_components`. The other targets land with their milestones. M2 uses OS APIs only for media sessions (WinRT `Windows.Media.Control`, SDK C++/WinRT headers, `windowsapp.lib`), HTTP (WinHTTP), Core Audio, monitor brightness (DXVA2), network table (`iphlpapi`) and PDH; no new vcpkg package.
+M1 builds `island_core`, `island_platform`, `island_ui`, `dynamic-island.exe`, `dynamic-island-cli.exe` and `island_tests`. M2 adds `island_shell` and `island_components`. M3 adds `island_launcher`. The other targets land with their milestones. M2 uses OS APIs only for media sessions (WinRT `Windows.Media.Control`, SDK C++/WinRT headers, `windowsapp.lib`), HTTP (WinHTTP), Core Audio, monitor brightness (DXVA2), network table (`iphlpapi`) and PDH; no new vcpkg package. M3 uses shell APIs (`shell32`, `shlobj`, `shlguid`, `ole32` for shortcuts, the Apps folder and app activation), the registry (`advapi32`) and `user32` for the keyboard hook; no new vcpkg package.
 
 ## Version
 

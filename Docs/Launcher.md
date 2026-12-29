@@ -1,57 +1,63 @@
 # Launcher
 
-Status: draft for M0 - refined in the milestone that implements it
+Status: implemented in M3
 
-The launcher is the full-screen overlay that opens when the user taps the Windows key. It searches apps, files, settings and actions, and it shows quick actions and shortcuts.
+The launcher searches apps, files, settings and component actions, and it shows quick actions and shortcuts. In the current one-line surfaces it opens as a card below the line, anchored under the `Apps` slot (D-033, D-034, D-035). Tapping the Windows key opens it from anywhere.
 
 ## Trigger
 
 - A tap of the Windows key (press and release without another key) opens the launcher.
-- Win+key combinations still go to Windows unchanged (for example Win+E, Win+D, Win+Left).
-- The trigger key or combo is rebindable in Settings > Shortcuts.
-- Detection uses a low-level keyboard hook with a short tap window and checks that no other key was pressed while Win was down. The hook only observes; it never swallows a combination. See `Agents/Research/launcher-and-input.md`.
-- The launcher overlay opens on the monitor with focus. Esc closes it. Typing selects the search place at once.
+- Win+key combinations still go to Windows unchanged (for example Win+E, Win+D, Win+Left). The hook only observes them; it never swallows a combination.
+- Only the key-up of a pure Win tap is suppressed, so the Start menu does not open on top of the launcher.
+- The trigger key or combo is rebindable in `settings.json` with `launcherTrigger`: `Win` (default) or a combo such as `Ctrl+Space`, `Alt+Space`, `Alt+Shift+K`. Modifiers are `Ctrl`, `Alt`, `Shift`, `Win`; the key is a letter, digit, `F1`-`F24`, `Space`, `Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, arrows, `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `CapsLock`, `PrintScreen`, `Pause`, `ScrollLock` or `` ` ``. A bare non-modifier key is rejected unless it is a function key (`F1`-`F24`), so a letter cannot open the launcher while typing. An invalid value logs a warning and falls back to `Win`. Combo triggers are only observed, never swallowed.
+- Detection uses a low-level keyboard hook (`WH_KEYBOARD_LL`) with a 400 ms tap window. It marks a combination as soon as any other key or modifier is pressed while the trigger is down and passes every event through. Injected key events are ignored. See `Agents/Research/launcher-and-input.md`.
+- The launcher card opens under the `Apps` slot in every mode and takes focus so typing goes to the search field (the window attaches to the foreground thread before it switches the foreground, so this also works from the hook). `Esc` closes it. Typing selects the search place at once.
 
 ## Search
 
 - One search place. No second search box.
-- The scope is shown (for example "Apps", "Files", "Settings", "Actions", "All").
-- Empty query: recent searches, with a clear-history option.
-- Results are grouped or ranked in one list with a visible type label per result.
+- The scope is shown at the right of the search field (`All`, `Apps`, `Files`, `Settings`, `Actions`, or a joined label such as `Apps / Settings`).
+- Empty query: recent searches (up to 8), with a clickable `Clear` option (shown whenever history has entries) that clears recent searches and usage history.
+- Results are one ranked list with a visible type label per result. The selected row shows its quick actions as chips.
 
 Providers (M3):
 
 | Provider | Source |
 | --- | --- |
-| Apps | Win32 shortcuts (Start menu, App Paths) and packaged apps (package/AppUserModelID enumeration) |
-| Files | Recent files and a file-name search over indexed locations (scope and index source fixed in M3) |
-| Settings | The app's own settings panes and Windows settings pages |
-| Actions | The action registry: components and extensions |
+| Apps | Win32 shortcuts (user and common Start menu `.lnk`, grouped by target: one main entry plus up to 10 shortcut entries), `App Paths` in the registry, and packaged apps from `shell:AppsFolder` launched with `IApplicationActivationManager`. |
+| Files | Recent files from the Windows Recent folder (newest first, up to 60) and a file-name search over Desktop, Documents and Downloads (depth 2, up to 300 files). Both the app scan (at startup and again when the launcher opens after 60 s) and the file scan run on worker threads and post results to the UI; a slow provider never delays the others. |
+| Settings | Windows settings pages (`ms-settings:` URIs). The app's own Settings panes join with the Settings window in M4. |
+| Actions | The action registry: actions exposed by enabled components and, later, extensions. |
 
-Ranking (draft, fixed in M3):
+Ranking:
 
-- Exact and prefix name matches first, then word-prefix matches, then fuzzy matches.
-- Usage history boosts an app or action but never beats an exact match.
-- Results appear as providers answer; a slow provider never delays the others.
+- Exact, then prefix name matches, then word-prefix matches, then substring and fuzzy (subsequence) matches.
+- Subtitle matches count only in the lowest (fuzzy) tier, so generic subtitles (`App`, `File`, `Recent`, `Settings`) never outrank title matches.
+- Usage history boosts an app or action but never beats a better match quality; it breaks ties inside one quality step.
 
 ## Actions and shortcuts
 
-- The action registry is owned by `Src/launcher/` (target `island_launcher`). Components and extensions register actions with an id, title, optional subtitle, icon and run function.
-- Every component and extension can expose actions to the launcher. An action has an id, a short verb title, an optional subtitle, an icon and a run function.
-- An app shows up to 10 shortcuts.
-- An app shows up to 4 quick actions on its entry (for example "New window", "New private window").
+- The action registry lives in `island_launcher` (`Src/launcher/`). Components register their actions with an id, title, optional subtitle, icon glyph and run function. The app rebuilds the registry from enabled components when the launcher opens and when components change.
+- Every enabled component with actions exposes them (layout helper zones, volume and brightness).
+- An app shows up to 10 shortcuts (additional Start Menu shortcuts for the same target).
+- An app shows up to 4 quick actions on its entry (for example `Open`, `Open file location`, `Run as administrator`). The dispatcher caps both lists at 10 and 4.
 - Order: most useful first, then most used (by history).
 - The icon belongs to the action. The app name or an emoji is never the icon.
 - Launcher shortcuts follow the design rules in `Docs/Design.md`.
 
 ## Actions on the open launcher
 
-- Enter runs the selected result. Ctrl+Enter runs it as a second action where one exists (for example "Open as administrator").
-- Actions from the selected result are shown in a small side strip or under the result, not in a context menu with shortcuts.
-- Running an action that fails shows the error in the launcher.
+- `Enter` runs the selected result. `Ctrl+Enter` runs its secondary action where one exists (for example `Run as administrator`).
+- Quick actions are shown as chips on the selected result row; click one to run it.
+- Running an action that fails shows the error in the launcher card instead of closing it.
 
-## Open questions
+## Files and data
 
-- File search index source and scope (Windows Search index vs. own index). Owner: M3.
-- Rebind syntax and conflicts with Windows keys. Owner: M3.
-- Whether the overlay dims the desktop or keeps it sharp. Owner: M3 (first visual review).
+- `%APPDATA%\dynamic-island\launcher.json` holds recent searches (up to 8) and usage counts per entry id. `Clear` in the empty-query view clears both and saves the file. History is recorded only after an action runs successfully.
+- Duplicate result ids (for example a file in Recent and in Desktop) appear once; file entries use the resolved target path as id.
+
+## Resolved open questions
+
+- File search index source and scope: own recent-file list plus a bounded file-name scan of Desktop, Documents and Downloads (no Windows Search index).
+- Rebind syntax and conflicts with Windows keys: `Settings > Shortcuts` in M4 edits `launcherTrigger`; the syntax is above. Conflicts with Windows shortcuts are advisory only, because Windows shortcuts cannot be enumerated reliably.
+- Overlay dimming: the launcher stays a card below the line over the sharp desktop in M3; there is no full-screen dim.

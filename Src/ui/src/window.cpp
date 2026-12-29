@@ -95,8 +95,22 @@ void Window::focus() {
         return;
     }
     ShowWindow(hwnd_, SW_SHOW);
+    // A background process may not take the foreground on its own (for example when the
+    // launcher opens from the keyboard hook). Attach to the foreground thread for the switch.
+    const HWND foreground = GetForegroundWindow();
+    const DWORD foreground_thread =
+        foreground != nullptr ? GetWindowThreadProcessId(foreground, nullptr) : 0;
+    const DWORD own_thread = GetCurrentThreadId();
+    bool attached = false;
+    if (foreground_thread != 0 && foreground_thread != own_thread) {
+        attached = AttachThreadInput(own_thread, foreground_thread, TRUE) != FALSE;
+    }
+    BringWindowToTop(hwnd_);
     SetForegroundWindow(hwnd_);
     SetFocus(hwnd_);
+    if (attached) {
+        AttachThreadInput(own_thread, foreground_thread, FALSE);
+    }
 }
 
 void Window::request_redraw() {

@@ -36,6 +36,16 @@ Research notes for M3. Reference mod: see AGENTS.local.md.
 - Hook lives in `Src/launcher/`; it only observes keys.
 - Overlay runs on `island_ui` (D2D/DComp) and follows the glass mode.
 
+## Resolved in M3 (D-035)
+
+- Suppressing the Win key-up of a pure tap keeps the Start menu closed; combinations are never swallowed (state machine covered by tests; manual check on the reference machine is part of the M3 manual checklist).
+- Hook callbacks only run the tap state machine under a short lock and post a window message; no blocking work runs in the hook.
+- The app runs at normal integrity; an elevated foreground window covers the tap key on the secure desktop as usual (test when an elevated window has focus).
+- File search uses the Windows Recent folder plus a bounded folder scan of Desktop, Documents and Downloads (depth 2, up to 300 files); no Windows Search index or admin rights are needed.
+- Packaged apps are enumerated from `shell:AppsFolder` (AUMID via `SIGDN_PARENTRELATIVE`) and launched with `IApplicationActivationManager`.
+- Icons are Segoe Fluent Icons glyphs per result type or component action; no per-app icon extraction on the UI thread in M3.
+- Ranking uses match quality steps with usage only as a tie-break; history boost cannot beat a better match quality.
+
 ## Sources
 
 - Microsoft Learn: `SetWindowsHookEx` with `WH_KEYBOARD_LL`, `KBDLLHOOKSTRUCT`, low-level hook rules and timeout notes.

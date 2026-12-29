@@ -18,6 +18,8 @@ struct Action {
     std::wstring title;
     std::wstring subtitle;
     std::function<void()> run;
+    std::wstring id;     // optional stable id; defaults to the title
+    std::wstring symbol; // optional icon glyph for the launcher
 };
 
 /// Services the app gives to every component.

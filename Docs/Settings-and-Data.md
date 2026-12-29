@@ -1,6 +1,6 @@
 # Settings and Data
 
-Status: refined in M2
+Status: refined in M3
 
 ## Two surfaces: Control Panel flyout and Settings window
 
@@ -47,10 +47,10 @@ Rules:
 | `widgets\` | Widget configuration and saved widget state. |
 | `history.json` | Notification history. |
 | `notes\` | Notes and scratchpad data (`notes\notes.json`). |
-| `launcher.json` | Launcher usage history and recent searches (clearable in the launcher UI). |
+| `launcher.json` | Launcher history: `version` (1), `recentSearches` (up to 8, newest first) and `usage` (entry id to count). Cleared with the launcher's Clear button. |
 | `accounts.json` | Account metadata only (no secrets: provider, account label, scopes, token reference). |
 
-`settings.json` holds: `version` (1), `mode` (`island`/`pill`/`bar`), `glassMode` (`off`/`blur`/`liquid`), `theme` (theme name), `autostart` (default true), `performanceOverlay` (default false), `barNotificationPosition` (`center`/`left`/`right`, default `center`) and `components` (object of component id to on/off; a missing component is on). Missing fields fall back to defaults. An unknown version or bad JSON is rejected; the app logs the error and keeps the last good settings (defaults on start). Changes to the file, to `themes\<name>.json` and to `layouts\<mode>.json` hot-reload without restart; a broken theme or layout keeps the last good one. M2 has no Settings window yet, so the values are changed with keys (`M` cycles mode island -> pill -> bar, `E` edit mode), local flags (`--mode`, `--glass`), or by editing the files. `island` and `bar` reserve a strip at the top edge through the Windows app bar API (30 DIP for island, 28 DIP for bar); `pill` reserves nothing and floats over windows. Layout files are version 3 (one-line row); older or broken layouts are replaced by the defaults.
+`settings.json` holds: `version` (1), `mode` (`island`/`pill`/`bar`), `glassMode` (`off`/`blur`/`liquid`), `theme` (theme name), `autostart` (default true), `performanceOverlay` (default false), `barNotificationPosition` (`center`/`left`/`right`, default `center`), `launcherTrigger` (key or combo, default `Win`, syntax in `Docs/Launcher.md`) and `components` (object of component id to on/off; a missing component is on). Missing fields fall back to defaults. An unknown version or bad JSON is rejected; the app logs the error and keeps the last good settings (defaults on start). Changes to the file, to `themes\<name>.json` and to `layouts\<mode>.json` hot-reload without restart; a broken theme or layout keeps the last good one. A `launcherTrigger` that is not empty text is rejected; an unparseable trigger text logs a warning and the launcher uses `Win`. M3 still has no Settings window, so the values are changed with keys (`M` cycles mode island -> pill -> bar, `E` edit mode), local flags (`--mode`, `--glass`, `--launcher`, `--launcher-query`), or by editing the files; the trigger is rebound by editing `launcherTrigger` (Settings > Shortcuts comes in M4). `island` and `bar` reserve a strip at the top edge through the Windows app bar API (30 DIP for island, 28 DIP for bar); `pill` reserves nothing and floats over windows. Layout files are version 3 (one-line row); older or broken layouts are replaced by the defaults.
 
 `%LOCALAPPDATA%\dynamic-island\`
 

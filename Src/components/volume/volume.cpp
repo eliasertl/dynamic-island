@@ -250,33 +250,34 @@ bool VolumeComponent::handle_key(wchar_t ch) {
 
 std::vector<Action> VolumeComponent::actions() const {
     std::vector<Action> list;
-    auto add = [&](const wchar_t* title, std::function<void()> run) {
+    auto add = [&](const wchar_t* title, const wchar_t* symbol, std::function<void()> run) {
         Action action;
         action.title = title;
         action.subtitle = L"Volume";
         action.run = std::move(run);
+        action.symbol = symbol;
         list.push_back(std::move(action));
     };
-    add(L"Volume up", [] {
+    add(L"Volume up", L"\uE767", [] {
         platform::VolumeState state;
         if (platform::get_volume(state)) {
             platform::set_volume(state.level + 0.1f);
         }
     });
-    add(L"Volume down", [] {
+    add(L"Volume down", L"\uE767", [] {
         platform::VolumeState state;
         if (platform::get_volume(state)) {
             platform::set_volume(state.level - 0.1f);
         }
     });
-    add(L"Mute or unmute", [] { platform::toggle_mute(); });
-    add(L"Brightness up", [] {
+    add(L"Mute or unmute", L"\uE767", [] { platform::toggle_mute(); });
+    add(L"Brightness up", L"\uE706", [] {
         int percent = 0;
         if (platform::get_brightness(percent)) {
             platform::set_brightness(percent + 10);
         }
     });
-    add(L"Brightness down", [] {
+    add(L"Brightness down", L"\uE706", [] {
         int percent = 0;
         if (platform::get_brightness(percent)) {
             platform::set_brightness(percent - 10);

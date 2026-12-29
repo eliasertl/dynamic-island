@@ -193,6 +193,14 @@ SettingsResult parse_settings(std::string_view text) {
         settings.bar_notification_position = *parsed;
     }
 
+    if (!read_string(root, "launcherTrigger", settings.launcher_trigger, result.error)) {
+        return result;
+    }
+    if (settings.launcher_trigger.empty()) {
+        result.error = "'launcherTrigger' must not be empty";
+        return result;
+    }
+
     const auto components_it = root.find("components");
     if (components_it != root.end()) {
         if (!components_it->is_object()) {
@@ -249,6 +257,7 @@ bool save_settings(const std::filesystem::path& file, const Settings& settings,
         {"autostart", settings.autostart},
         {"performanceOverlay", settings.performance_overlay},
         {"barNotificationPosition", std::string(to_string(settings.bar_notification_position))},
+        {"launcherTrigger", settings.launcher_trigger},
         {"components", components},
     };
     std::ofstream stream(file, std::ios::binary | std::ios::trunc);

@@ -112,6 +112,7 @@ std::vector<Action> LayoutComponent::actions() const {
         action.title = title;
         action.subtitle = subtitle;
         action.run = [column, row, columns, rows] { snap(column, row, columns, rows); };
+        action.symbol = L"\uE80A";
         list.push_back(std::move(action));
     };
     add(L"Snap left", L"Layout", 0, 0, 2, 1);

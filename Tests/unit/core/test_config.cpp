@@ -108,6 +108,31 @@ TEST_CASE("bar notification position and component toggles parse and save", "[co
     std::filesystem::remove(temp, ec);
 
     REQUIRE(to_string(BarNotificationPosition::Center) == "center");
+}
+
+TEST_CASE("launcher trigger setting parses, validates and saves", "[core][config]") {
+    const Settings defaults;
+    REQUIRE(defaults.launcher_trigger == "Win");
+    const SettingsResult result =
+        parse_settings(R"({"version": 1, "launcherTrigger": "Ctrl+Space"})");
+    REQUIRE(result.ok);
+    REQUIRE(result.settings.launcher_trigger == "Ctrl+Space");
+    REQUIRE_FALSE(parse_settings(R"({"launcherTrigger": ""})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"launcherTrigger": 7})").ok);
+
+    const std::filesystem::path temp =
+        std::filesystem::temp_directory_path() / "island_test_settings_trigger.json";
+    Settings settings;
+    settings.launcher_trigger = "Alt+Space";
+    std::string error;
+    REQUIRE(save_settings(temp, settings, error));
+    Settings reloaded;
+    REQUIRE(load_settings(temp, reloaded, error));
+    REQUIRE(reloaded.launcher_trigger == "Alt+Space");
+    std::error_code ec;
+    std::filesystem::remove(temp, ec);
+
+    REQUIRE(to_string(BarNotificationPosition::Center) == "center");
     REQUIRE(to_string(BarNotificationPosition::Left) == "left");
     REQUIRE(to_string(BarNotificationPosition::Right) == "right");
     REQUIRE(bar_position_from_string("left") == BarNotificationPosition::Left);

@@ -4,24 +4,25 @@ Current state and working memory for dynamic-island. Update this file in every s
 
 ## Current state
 
-**M2 complete (review done, release waits for owner confirmation).** Version `0.1.2`. Built on `main`; shader liquid glass (D-025) is part of `main`.
+**M3 implemented (version 0.1.3; review done, release waits for owner confirmation).** Version `0.1.3`. Built on `main`; shader liquid glass (D-025) is part of `main`.
 
-`dynamic-island.exe` now shows one line of components in three modes: `island` (pill that reserves a 30 DIP strip), `pill` (same pill, floats, no reserved space) and `bar` (full-width strip that reserves 28 DIP). Notifications, the launcher card and the notes flyout drop below the line. All three glass modes work on all surfaces. Eleven M2 components read real data. Edit mode moves and resizes component slots on a surface grid, saves `layouts\<mode>.json` and hot-reloads it. The dock, full launcher, Settings window, Control Panel flyout and notifications listener are still planned.
+`dynamic-island.exe` shows one line of components in three modes: `island` (pill that reserves a 30 DIP strip), `pill` (same pill, floats, no reserved space) and `bar` (full-width strip that reserves 28 DIP). Notifications, the launcher card and the notes flyout drop below the line. All three glass modes work on all surfaces. Eleven M2 components read real data. Edit mode moves and resizes component slots on a surface grid, saves `layouts\<mode>.json` and hot-reloads it. M3 adds the launcher trigger (tap Win by default, rebindable in `settings.json`), full search (Win32 apps, packaged apps, recent and scanned files, Windows settings pages, component actions), ranking with history, quick actions and shortcuts, and clearable recent searches. The dock, Settings window, Control Panel flyout and notifications listener are still planned.
 
 ## What exists
 
 - Build: `CMakeLists.txt`, `CMakePresets.json` (`x64-debug`, `x64-release`, Ninja Multi-Config), `vcpkg.json` (baseline `e456309491fd875487bf02b8a0dca76c1b1b00cc`; nlohmann-json, spdlog, Catch2), `CMake/triplets/x64-windows-island.cmake` (v143 toolset), `CMake/version_generated.hpp.in`, `Tools/bump-version.py`, `Tools/format.sh`. `fxc.exe` from the Windows SDK compiles `Src/ui/shaders/liquid_glass.hlsl` at build time (target `island_liquid_glass_shader`).
-- `island_core` (`Src/core/`): version from `VERSION`, paths (`ISLAND_DATA_DIR`/`ISLAND_LOG_DIR` overrides, plus layouts/notes/cache folders), spdlog rolling log, settings parse/load/save with defaults and validation (`mode`, `glassMode`, `barNotificationPosition`, `components`), layout model (`default_layout`, `parse_layout`, load/save, `move_slot`, `resize_slot` with 24+4 DIP grid snapping), theme token model with defaults matching `Assets/themes/default.json`, strict theme parsing and validation.
+- `island_core` (`Src/core/`): version from `VERSION`, paths (`ISLAND_DATA_DIR`/`ISLAND_LOG_DIR` overrides, plus layouts/notes/cache folders), spdlog rolling log, settings parse/load/save with defaults and validation (`mode`, `glassMode`, `barNotificationPosition`, `launcherTrigger`, `components`), layout model (`default_layout`, `parse_layout`, load/save, `move_slot`, `resize_slot` with 24+4 DIP grid snapping), theme token model with defaults matching `Assets/themes/default.json`, strict theme parsing and validation.
 - `island_platform` (`Src/platform/`): system theme/animations/high contrast, autostart, single instance, event-driven recursive directory watcher, D3D11/D2D/DComp/DirectWrite device and composition surface, live desktop capture with capture exclusion, resource sampler, WinHTTP GET (`http`), Core Audio default endpoint volume/mute (`volume`), monitor brightness via DXVA2 (`brightness`).
 - `island_ui` (`Src/ui/`): squircle SDF/gradient, concentric radius, harmonic scale, cell grid snapping, superellipse path geometry, D2D renderer (squircle fill, cached blur effect, build-time compiled HLSL liquid glass effect, variant-aware tint, live-updated backdrop bitmap, cached text layouts with per-call font family and `draw_symbol` through Segoe Fluent Icons), `FrameScheduler`, transparent composition window with animation timer and mouse/character callbacks.
+- `island_launcher` (`Src/launcher/`): trigger parse/format (`TriggerCombo`, `Ctrl+Space` style text), `TapDetector` (400 ms tap window, combinations pass through, only pure Win key-up suppressed), `KeyTriggerHook` (`WH_KEYBOARD_LL` on its own thread, injected keys ignored), `ActionRegistry` and entry caps (4 quick actions, 10 shortcuts), `match_quality`/`rank_entries`/`scope_label`, `LauncherHistory` (`launcher.json` version 1), providers: Start Menu `.lnk` grouped by target + `App Paths` + `shell:AppsFolder` packaged apps (`AppProvider`), Recent files + Desktop/Documents/Downloads scan (`FileProvider` helpers), Windows `ms-settings:` pages (`SettingsProvider`).
 - `island_shell` (`Src/shell/`): `compute_surface` for one-line pill/island/bar sizes, card below the line (notification, launcher, notes heights; notifications at bar centre/left/right or pill center; flyouts anchored under their widget and clamped to the monitor with an 8 DIP gap), `slot_rect` (left/right anchor, edit mode), `SurfaceAnimator` (ease-out interpolation, card grows/shrinks).
-- `island_components` (`Src/components/<name>/`): shared `Component` interface, `Snapshot`, `Action`, `render_chip` helper; components: clock, media (SMTC + C++/WinRT, event-driven worker), sysmon (CPU/RAM/GPU/net/disk, 1 s tick, redraw only on change), volume + brightness (Core Audio callback thread, brightness via DXVA2), battery, notes (JSON in `notes\notes.json`), timers (timer/stopwatch/pomodoro, live activity), worldclock (C++20 tzdb), weather (Open-Meteo + ip-api location, cache, backoff), layout helper (snap active window zones), launcher basic (Start Menu shortcuts + small search panel).
-- App (`Src/app/`): startup order, single instance, settings/theme/layout load and seeding, component registry with enable/disable sync, one component timer for earliest due time, hover-free render of island/bar surfaces with glass, edit mode drag/resize with save and hot reload, sample notification (`F`), basic launcher (`K`), focus/keys, overlay, live glass capture, `PerfOverlay`. Local flags: `--glass`, `--mode`, `--notification`, `--edit`, `--animate` (starts timer activity), `--overlay`, `--no-autostart`, `--exit-after-ms`.
-- CLI (`Cli/`): `dynamic-island-cli.exe` prints `dynamic-island 0.1.2`.
+- `island_components` (`Src/components/<name>/`): shared `Component` interface, `Snapshot`, `Action`, `render_chip` helper; components: clock, media (SMTC + C++/WinRT, event-driven worker), sysmon (CPU/RAM/GPU/net/disk, 1 s tick, redraw only on change), volume + brightness (Core Audio callback thread, brightness via DXVA2), battery, notes (JSON in `notes\notes.json`), timers (timer/stopwatch/pomodoro, live activity), worldclock (C++20 tzdb), weather (Open-Meteo + ip-api location, cache, backoff), layout helper (snap active window zones; exposes zone actions), launcher (the `Apps` slot only; full launcher is in `island_launcher`).
+- App (`Src/app/`): startup order, single instance, settings/theme/layout load and seeding, component registry with enable/disable sync, one component timer for earliest due time, hover-free render of island/bar surfaces with glass, edit mode drag/resize with save and hot reload, sample notification (`F`), full launcher card (scope, recent searches with Clear, quick action chips, error line, `Ctrl+Enter` secondary, click handling, background file scan worker), trigger hook wiring and hot-reloadable `launcherTrigger`, focus/keys, overlay, live glass capture, `PerfOverlay`. Local flags: `--glass`, `--mode`, `--notification`, `--edit`, `--animate` (starts timer activity), `--launcher`, `--launcher-query <text>`, `--overlay`, `--no-autostart`, `--exit-after-ms`.
+- CLI (`Cli/`): `dynamic-island-cli.exe` prints `dynamic-island 0.1.3`.
 - Assets: `Assets/themes/default.json`.
-- Tests: Catch2 suite `island_tests` (31 test cases): config (+ bar position/components, pill mode), layout (+ defaults for island/pill/bar, one-line arrange order and `minWidth` round trip, round trip, validation, bounds-aware snapping), theme, version, squircle/shapes, grid, `FrameScheduler`, screen capture expand, shell surfaces/animator (+ theme radii, one-line pill, card heights), timers component, basic launcher Start Menu scan and layout helper actions.
-- Docs: `Docs/*.md` refined for M2 where affected (Design, Architecture, Components, Settings-and-Data, Build, Testing, Repo-Layout, Performance); `Agents/Decisions.md` has D-001 to D-026.
-- Git: local `main` commits; M1 release tag `v0.1.1`. M2 release not tagged yet (needs owner confirmation, D-023).
+- Tests: Catch2 suite `island_tests` (43 test cases): config (+ bar position/components, pill mode, `launcherTrigger`), layout (+ defaults for island/pill/bar, one-line arrange order and `minWidth` round trip, round trip, validation, bounds-aware snapping), theme, version, squircle/shapes, grid, `FrameScheduler`, screen capture expand, shell surfaces/animator (+ theme radii, one-line pill, card heights), timers component, layout helper actions, launcher trigger parse/tap/combo/rebind, launcher search/ranking/scope/registry/history/provider caps and scans.
+- Docs: `Docs/*.md` refined for M3 where affected (Launcher, Design, Architecture, Components, Settings-and-Data, Build, Testing, Repo-Layout); `Agents/Decisions.md` has D-001 to D-035.
+- Git: local `main` commits; M1 release tag `v0.1.1`. M2 and M3 releases not tagged yet (need owner confirmation, D-023).
 
 ## Milestones
 
@@ -29,9 +30,9 @@ Current state and working memory for dynamic-island. Update this file in every s
 | --- | --- | --- | --- |
 | M0 | Repo basis and agent docs | 0.1.0 | done |
 | M1 | Core shell and renderer | 0.1.1 | done |
-| M2 | Island and bar modes + base components (incl. pill mode, D-027) | 0.1.2 | done (owner feedback applied; release needs confirmation) |
-| M3 | Launcher and Windows key | 0.1.3 | next |
-| M4 | Flyout, Settings window, widget runtime | 0.1.4 | planned |
+| M2 | Island and bar modes + base components (incl. pill mode, D-027) | 0.1.2 | done (release needs confirmation) |
+| M3 | Launcher and Windows key | 0.1.3 | done (review done, release needs confirmation) |
+| M4 | Flyout, Settings window, widget runtime | 0.1.4 | next |
 | M5 | Dock | 0.2.0 | planned |
 | M6 | Notifications | 0.3.0 | planned |
 | M7 | Online components and accounts | 0.4.0 | planned |
@@ -64,15 +65,22 @@ Current state and working memory for dynamic-island. Update this file in every s
 | 5 | Sparse MSIX registration and removal before M8 has an installer | M6 | open (plan: D-018) |
 | 6 | Per-app banner suppression API and notification center policy key | M6 | open |
 | 7 | vcpkg baseline, preset names, C++/WinRT header source | M1 | resolved in M1 (D-020) |
-| 8 | File search index source and scope for the launcher | M3 | open |
+| 8 | File search index source and scope for the launcher | M3 | resolved in M3 (D-035: Recent folder + Desktop/Documents/Downloads scan, depth 2, max 300) |
 | 9 | Default theme token values | M1 | resolved in M1 (`Assets/themes/default.json`) |
 | 10 | Hardware sensor source without adding a heavy dependency | M7 | open |
 | 11 | Glass strength slider in Settings > Appearance (runtime control over `glassStrength`) | M4 | planned (D-022) |
 | 12 | Per-monitor island/bar placement (M2 uses the primary monitor only) | M4/M5 | open |
 | 13 | Settings file reload logs "settings reloaded" on any data-dir change (noisy but harmless) | M4 | open |
-| 14 | Split `Src/app/main.cpp` (component registry, surface painting, edit drag) into smaller owners | M3 | open |
+| 14 | Split `Src/app/main.cpp` (component registry, surface painting, edit drag, launcher card UI/state) into smaller owners | M3 -> M4 | open (launcher added to the file in M3, D-035; still one owner) |
 | 15 | Move the Core Audio callback listener into `island_platform` so the volume component uses a platform API | M4 | open |
 | 16 | Top app bar reservation uses the primary/nearest monitor only; multi-monitor strips come with per-monitor placement (M4/M5) | M4/M5 | open |
+
+## Known M3 limitations
+
+- The launcher is still a 360x220 DIP card anchored under the `Apps` slot (D-033/D-034), not a full-screen overlay; there is no per-app icon extraction (type glyphs are used).
+- Settings entries cover Windows `ms-settings:` pages; the app's own Settings panes join with the Settings window in M4. `launcherTrigger` is edited in `settings.json` (Settings > Shortcuts is M4).
+- The packaged app launcher draws quick action chips only while a row fits them (up to 4); narrow rows may show fewer.
+- Trigger tap suppression of the Windows Start menu was checked with unit tests only; a manual check on the real desktop (tap Win, Win+E, Win+D, elevated window focus) is part of the manual checklist.
 
 ## Known M2 limitations
 
@@ -85,6 +93,10 @@ Current state and working memory for dynamic-island. Update this file in every s
 - Motion is a single layout lerp (size and shape); no per-element crossfade.
 
 ## Recent changes
+
+- 2026-12-29: M3 review fixes (see review log). Restored `Agents/Decisions.md` and re-appended D-035; app scan moved to a worker thread (startup and launcher open after 60 s); Recent/scanned file ids unified; bare character triggers rejected; subtitle matches only in the lowest tier; Clear shown whenever history has entries; history recorded only after success; foreground attach in `Window::focus`; shared provider helpers in `Src/launcher/src/provider_util.hpp`; dead shortcut field removed. Debug and release builds pass; `ctest` passes in both presets (43 test cases, 2201 assertions); smoke run clean with no startup stall.
+
+- 2026-12-29: M3 implemented (D-035). New target `island_launcher` (`Src/launcher/`): trigger parse/format and `TapDetector`, low-level `KeyTriggerHook`, `ActionRegistry` with entry caps, search ranking and scope, `LauncherHistory` (`launcher.json`), providers for Win32/packaged apps, files, settings and component actions. App wiring: trigger hook start/stop/hot-reload, launcher card search UI (scope label, recent searches with Clear, quick action chips, error line, `Ctrl+Enter`), background file scan worker, new flags `--launcher`, `--launcher-query`. `LauncherComponent` simplified to the `Apps` slot; `Action` gains optional `id`/`symbol`; settings gain `launcherTrigger`. Tests: new trigger and search suites, config trigger test, layout actions test (43 test cases). Debug and release builds pass; `ctest` passed in release (release build ran; debug tests built and passed too); smoke run with `--launcher-query chrome` logged `launcher trigger Win active`, exit 0; screenshots checked the launcher card with scope `Apps`, selected-row quick action chips `Open file location` / `Open`, and type labels. Version bumped to `0.1.3`.
 
 - 2026-12-29: New cards open from their own position (D-034). Added `collapsed_card_start(target)` in shell; `refresh_surface` uses it as the animation start when a card opens from the fully closed state (`!animator_.active() && !target.show_notification`), so the card grows straight down under its widget instead of sliding from the pill center or the last card. Replacing an open card still transitions from the current layout. New surface test (32 test cases). Debug and release builds and `ctest` pass.
 
@@ -111,6 +123,8 @@ Current state and working memory for dynamic-island. Update this file in every s
 - 2026-12-29: Earlier M1 and liquid glass work (D-022 to D-025) as recorded below.
 
 ## Review log
+
+- 2026-12-29, M3 review (fresh reviewer agent, no implementation context; uncommitted M3 working tree). First pass findings and fixes: `Agents/Decisions.md` had been overwritten with only D-035 (restored D-001 to D-034 from HEAD and re-appended D-035); app scan ran on the UI thread and stalled the first frame ~1.1 s (moved to a worker thread at startup, refreshed on launcher open after 60 s, results posted to the UI); Recent shortcut and scanned file got different ids so duplicates were not deduped (file id is now the resolved target path, lowercase); a bare non-modifier key was accepted as trigger (now rejected unless `F1`-`F24`); subtitle matches flooded ranking (now only count in the lowest tier); Clear hidden when only usage existed (`has_history()` covers both); history recorded before action success (now recorded after); `Window::focus` now attaches to the foreground thread before `SetForegroundWindow`; dead `LauncherEntry::shortcuts` field removed and provider helpers unified in `provider_util.hpp`. Second pass confirmed all fixes and no open blockers; secondary notes kept as deferred: launcher UI still lives in `Src/app/main.cpp` (open question 14), scan state structs duplicated, search lowercases fields per keystroke, shortcut entries are separate results rather than a sub-list (documented model), own settings panes and Settings > Shortcuts come in M4. Only unproven criterion: real tap-Win/focus/Start menu suppression on the desktop (hook ignores injected keys; manual check). Re-checked: debug and release build with `/W4 /WX`; `ctest` in both presets (43 test cases, 2201 assertions); release smoke `--launcher-query chrome` exits 0 and logs `launcher trigger Win active` with no startup stall (surface shown 4 ms after hook start); launcher card screenshot (scope `Apps`, rows, selected row quick action chips, type labels). Manual checks still open: tap Win on the real desktop (focus, Start menu stays closed, typing goes to the search field, Win+key combos, elevated foreground window), clicks/Clear/`Ctrl+Enter`, packaged app launch and error line.
 
 - 2026-12-29, sixth owner feedback round (D-033). Changed: flyouts (launcher, notes) anchor under their widget and clamp to the monitor with an 8 DIP edge gap; island/pill window grows around pill and card with the pill staying centered; notifications unchanged; performance overlay is a compact content-sized card instead of a full-width panel. Re-checked: debug and release build with `/W4 /WX`, `ctest` in both presets (31 test cases), captures of the pill overlay, the pill notes flyout under Notes, and the bar notes flyout clamped at the left screen edge.
 

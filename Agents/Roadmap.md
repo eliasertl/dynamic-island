@@ -86,9 +86,9 @@ Milestones M0 to M8. This file is binding for scope, version and done criteria.
   - Search providers: Win32 and packaged apps, files, settings, component actions.
   - Actions registry; shortcuts per app and quick actions.
 - Done criteria:
-  - [ ] Tap Win opens the launcher; Win+key combos still go to Windows; the trigger key/combo can be rebound.
-  - [ ] Search finds Win32 and packaged apps, files, settings and component actions; recent searches can be cleared.
-  - [ ] Components with actions expose them; an app shows up to 10 shortcuts and up to 4 quick actions.
+  - [x] Tap Win opens the launcher; Win+key combos still go to Windows; the trigger key/combo can be rebound.
+  - [x] Search finds Win32 and packaged apps, files, settings and component actions; recent searches can be cleared.
+  - [x] Components with actions expose them; an app shows up to 10 shortcuts and up to 4 quick actions.
 - Release: yes.
 
 ## M4 Flyout, Settings window, widget runtime
