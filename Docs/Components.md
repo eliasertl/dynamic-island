@@ -55,7 +55,7 @@ These are out of scope. Do not build them, and do not add them to the component 
 ## M2 implementation notes
 
 - Clock and world clock update at minute boundaries. World clock uses the C++20 time zone database (Tokyo, London, New York); missing time zone data shows a clear error.
-- Media reads Windows media sessions (SMTC, C++/WinRT) with event subscriptions only (no polling). Play/pause, next and previous use the session transport controls. An open media session is a live activity.
+- Media reads Windows media sessions (SMTC, C++/WinRT) with event subscriptions only (no polling). Play/pause, next and previous use the session transport controls. A media session is a live activity only while it is playing; a paused session appears in the media slot only.
 - System monitor samples once per second while enabled (CPU and RAM from OS APIs, GPU and disk from PDH counters, network from `GetIfTable2`) and redraws only when a value changes.
 - Volume and brightness read the default playback endpoint and the primary monitor. Volume changes arrive through `IAudioEndpointVolumeCallback`; brightness is read on start and after changes.
 - Battery uses `GetSystemPowerStatus` and updates every 30 s.

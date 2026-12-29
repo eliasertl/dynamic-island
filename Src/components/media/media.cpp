@@ -258,7 +258,8 @@ bool MediaComponent::live_activity() const {
         return false;
     }
     std::lock_guard<std::mutex> lock(shared_->mutex);
-    return shared_->has_session;
+    // A live activity only while music actually plays; a paused session stays in its slot.
+    return shared_->has_session && shared_->playing;
 }
 
 bool MediaComponent::activate() {
