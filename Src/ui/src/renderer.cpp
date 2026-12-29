@@ -1,10 +1,14 @@
 #include "island/ui/renderer.hpp"
 
+#include "island/ui/liquid_glass.hpp"
+
 #include <d2d1_1helper.h>
 #include <d2d1effects.h>
+#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 namespace island::ui {
@@ -17,6 +21,15 @@ D2D1_COLOR_F to_d2d(const core::Color& color, float alpha_scale = 1.0f) {
 int round_int(float value) {
     return static_cast<int>(std::lround(value));
 }
+
+// Lens displacement as a fraction of the corner radius at the theme refraction strength.
+constexpr float kLensDisplacement = 0.85f;
+// Bend band width as a fraction of the corner radius.
+constexpr float kBendBand = 1.15f;
+// Displacement never reaches past this fraction of the padded backdrop ring.
+constexpr float kMaxDisplacementFraction = 0.6f;
+// Chromatic split of the red/blue refraction samples at the rim.
+constexpr float kDispersion = 0.10f;
 
 // Glass tint follows the color variant: the tint token is multiplied by the variant surface
 // color, so dark mode glass stays dark instead of turning milky white.
@@ -89,14 +102,12 @@ bool Renderer::set_backdrop(const platform::ScreenCapture& capture, float dpi, i
     }
     backdrop_dpi_ = dpi;
     backdrop_pad_px_ = padding_px;
-    displacement_maps_.clear();
     return true;
 }
 
 void Renderer::clear_backdrop() {
     backdrop_.Reset();
     backdrop_pad_px_ = 0;
-    displacement_maps_.clear();
 }
 
 ID2D1PathGeometry* Renderer::get_squircle_geometry(const RectF& rect, float radius,
@@ -239,64 +250,42 @@ void Renderer::invalidate_text_cache() {
     layout_cache_.clear();
 }
 
-ID2D1Bitmap1* Renderer::ensure_displacement_map(const RectF& rect, float radius, float exponent,
-                                                float dpi, int padding_px) {
-    ID2D1DeviceContext* context = device_->d2d_context();
-    if (context == nullptr || backdrop_ == nullptr) {
+void Renderer::fail_liquid_shader(const std::string& reason) {
+    if (liquid_shader_failed_) {
+        return;
+    }
+    liquid_shader_failed_ = true;
+    spdlog::warn("liquid glass shader unavailable ({}); liquid falls back to blur", reason);
+}
+
+ID2D1Effect* Renderer::ensure_liquid_effect() {
+    if (liquid_shader_failed_) {
         return nullptr;
     }
-    const D2D1_SIZE_U pixel_size = backdrop_->GetPixelSize();
-    if (pixel_size.width == 0 || pixel_size.height == 0) {
+    if (liquid_effect_ != nullptr) {
+        return liquid_effect_.Get();
+    }
+    if (device_ == nullptr || device_->d2d_context() == nullptr ||
+        device_->d2d_factory() == nullptr) {
+        fail_liquid_shader("graphics device unavailable");
         return nullptr;
     }
-    const auto key = std::make_tuple(round_int(rect.left * 10.0f), round_int(rect.top * 10.0f),
-                                     round_int(rect.right * 10.0f), round_int(rect.bottom * 10.0f),
-                                     round_int(radius * 10.0f), exponent, dpi, pixel_size.width,
-                                     pixel_size.height, padding_px);
-    const auto cached = displacement_maps_.find(key);
-    if (cached != displacement_maps_.end()) {
-        return cached->second.Get();
-    }
-    const float dip_scale = 96.0f / std::max(1.0f, dpi);
-    const float pad_dip = static_cast<float>(padding_px) * dip_scale;
-    const float band = std::max(4.0f, radius * 0.5f);
-    std::vector<std::uint8_t> data(static_cast<std::size_t>(pixel_size.width) *
-                                       static_cast<std::size_t>(pixel_size.height) * 4,
-                                   128);
-    for (UINT32 py = 0; py < pixel_size.height; ++py) {
-        const float y = (static_cast<float>(py) + 0.5f) * dip_scale - pad_dip;
-        for (UINT32 px = 0; px < pixel_size.width; ++px) {
-            const float x = (static_cast<float>(px) + 0.5f) * dip_scale - pad_dip;
-            const float sdf = squircle_sdf(rect, radius, exponent, x, y);
-            const float falloff = std::clamp(1.0f - std::fabs(sdf) / band, 0.0f, 1.0f);
-            const PointF gradient = squircle_gradient(rect, radius, exponent, x, y);
-            const float dx = std::clamp(-gradient.x * falloff, -1.0f, 1.0f);
-            const float dy = std::clamp(-gradient.y * falloff, -1.0f, 1.0f);
-            const std::size_t offset =
-                (static_cast<std::size_t>(py) * static_cast<std::size_t>(pixel_size.width) +
-                 static_cast<std::size_t>(px)) *
-                4;
-            data[offset + 0] = 128;
-            data[offset + 1] =
-                static_cast<std::uint8_t>(std::clamp(128 + dy * 127.0f, 0.0f, 255.0f));
-            data[offset + 2] =
-                static_cast<std::uint8_t>(std::clamp(128 + dx * 127.0f, 0.0f, 255.0f));
-            data[offset + 3] = 255;
+    std::string error;
+    if (!liquid_registration_attempted_) {
+        liquid_registration_attempted_ = true;
+        if (!register_liquid_glass_effect(device_->d2d_factory(), error)) {
+            fail_liquid_shader(error);
+            return nullptr;
         }
     }
-    const D2D1_BITMAP_PROPERTIES1 properties = D2D1::BitmapProperties1(
-        D2D1_BITMAP_OPTIONS_NONE,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
-    Microsoft::WRL::ComPtr<ID2D1Bitmap1> map;
-    const HRESULT hr =
-        context->CreateBitmap(pixel_size, data.data(), static_cast<UINT32>(pixel_size.width) * 4,
-                              &properties, &map);
-    if (FAILED(hr) || map == nullptr) {
+    Microsoft::WRL::ComPtr<ID2D1Effect> effect;
+    if (!create_liquid_glass_effect(device_->d2d_context(), &effect, error)) {
+        fail_liquid_shader(error);
         return nullptr;
     }
-    ID2D1Bitmap1* raw = map.Get();
-    displacement_maps_.emplace(key, std::move(map));
-    return raw;
+    liquid_effect_ = effect;
+    liquid_effect_.As(&liquid_image_);
+    return liquid_effect_.Get();
 }
 
 void Renderer::draw_squircle_glass(const RectF& rect, float radius, float exponent,
@@ -332,6 +321,7 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
             blur_effect_.As(&blur_image_);
         }
     }
+    bool drew_liquid = false;
     if (blur_effect_ != nullptr && blur_image_ != nullptr) {
         blur_effect_->SetInput(0, backdrop_.Get());
         blur_effect_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
@@ -339,61 +329,76 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
         blur_effect_->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
                                D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED);
 
-        ID2D1Bitmap1* displacement = nullptr;
-        if (mode == core::GlassMode::Liquid && theme.glass.refraction > 0.0f) {
-            displacement =
-                ensure_displacement_map(rect, radius, exponent, dpi_, backdrop_pad_px_);
-        }
-        if (displacement != nullptr) {
-            if (displace_effect_ == nullptr) {
-                if (SUCCEEDED(
-                        context->CreateEffect(CLSID_D2D1DisplacementMap, &displace_effect_)) &&
-                    displace_effect_ != nullptr) {
-                    displace_effect_.As(&displace_image_);
+        if (mode == core::GlassMode::Liquid) {
+            ID2D1Effect* liquid = ensure_liquid_effect();
+            const D2D1_SIZE_U image_size =
+                backdrop_ != nullptr ? backdrop_->GetPixelSize() : D2D1::SizeU(0, 0);
+            if (liquid != nullptr && liquid_image_ != nullptr && image_size.width > 0 &&
+                image_size.height > 0 && backdrop_dpi_ > 0.0f) {
+                const float to_px = backdrop_dpi_ / 96.0f;
+                const float pad_px = static_cast<float>(backdrop_pad_px_);
+                const float radius_px = radius * to_px;
+                LiquidGlassParams params{};
+                params.shape_rect[0] = rect.left * to_px + pad_px;
+                params.shape_rect[1] = rect.top * to_px + pad_px;
+                params.shape_rect[2] = rect.right * to_px + pad_px;
+                params.shape_rect[3] = rect.bottom * to_px + pad_px;
+                params.shape_data[0] = radius_px;
+                params.shape_data[1] = exponent;
+                params.shape_data[2] = theme.glass.refraction;
+                params.shape_data[3] = std::max(radius_px * kBendBand, 4.0f * to_px);
+                params.edge_data[0] = theme.glass.edge_width * to_px;
+                params.edge_data[1] = to_px;
+                params.edge_data[2] =
+                    std::min(theme.glass.refraction * radius_px * kLensDisplacement,
+                             pad_px * kMaxDisplacementFraction);
+                params.edge_data[3] = kDispersion;
+                params.edge_color[0] = theme.glass.edge_highlight.r;
+                params.edge_color[1] = theme.glass.edge_highlight.g;
+                params.edge_color[2] = theme.glass.edge_highlight.b;
+                params.edge_color[3] = theme.glass.edge_highlight.a;
+                const core::Color tint = glass_tint_color(theme.glass, colors);
+                params.tint_color[0] = tint.r;
+                params.tint_color[1] = tint.g;
+                params.tint_color[2] = tint.b;
+                params.tint_color[3] = tint.a;
+                params.image_data[0] = static_cast<float>(image_size.width);
+                params.image_data[1] = static_cast<float>(image_size.height);
+                params.image_data[2] = pad_px;
+                params.image_data[3] = 0.0f;
+
+                liquid->SetInput(0, blur_image_.Get());
+                // Shape, DPI, theme and backdrop size only change now and then, so the constant
+                // blob is only recomputed and uploaded when one of those inputs changes.
+                if (!liquid_params_valid_ ||
+                    std::memcmp(&params, &liquid_params_, sizeof(params)) != 0) {
+                    const HRESULT hr = liquid->SetValueByName(
+                        L"Constants", D2D1_PROPERTY_TYPE_BLOB,
+                        reinterpret_cast<const BYTE*>(&params), sizeof(params));
+                    if (SUCCEEDED(hr)) {
+                        liquid_params_ = params;
+                        liquid_params_valid_ = true;
+                    } else {
+                        fail_liquid_shader("setting shader constants failed");
+                    }
+                }
+                if (liquid_params_valid_ && !liquid_shader_failed_) {
+                    context->DrawImage(liquid_image_.Get(), image_offset);
+                    drew_liquid = true;
                 }
             }
-            if (displace_effect_ != nullptr && displace_image_ != nullptr) {
-                displace_effect_->SetInput(0, blur_image_.Get());
-                displace_effect_->SetInput(1, displacement);
-                displace_effect_->SetValue(D2D1_DISPLACEMENTMAP_PROP_SCALE,
-                                           std::max(0.0f, theme.glass.refraction * radius * 0.6f));
-                context->DrawImage(displace_image_.Get(), image_offset);
-            } else {
-                context->DrawImage(blur_image_.Get(), image_offset);
-            }
-        } else {
+        }
+        if (!drew_liquid) {
+            // Blur mode, or the blur fallback when the liquid shader is unavailable: the same
+            // blurred backdrop plus theme tint.
             context->DrawImage(blur_image_.Get(), image_offset);
+            brush_->SetColor(to_d2d(glass_tint_color(theme.glass, colors)));
+            context->FillGeometry(geometry, brush_.Get());
         }
     } else {
         context->DrawImage(backdrop_.Get(), image_offset);
-    }
-
-    // Tint.
-    brush_->SetColor(to_d2d(glass_tint_color(theme.glass, colors)));
-    context->FillGeometry(geometry, brush_.Get());
-
-    // Edge highlight, clipped inside the squircle.
-    if (mode == core::GlassMode::Liquid && theme.glass.edge_width > 0.0f) {
-        const core::Color edge = theme.glass.edge_highlight;
-        D2D1_GRADIENT_STOP stops[2]{};
-        stops[0].position = 0.0f;
-        stops[0].color = D2D1::ColorF(edge.r, edge.g, edge.b, edge.a * 0.50f);
-        stops[1].position = 1.0f;
-        stops[1].color = D2D1::ColorF(edge.r, edge.g, edge.b, edge.a * 0.06f);
-        Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> collection;
-        if (SUCCEEDED(context->CreateGradientStopCollection(stops, 2, &collection)) &&
-            collection != nullptr) {
-            Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> gradient;
-            const D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES gradient_properties =
-                D2D1::LinearGradientBrushProperties(D2D1::Point2F(rect.left, rect.top),
-                                                    D2D1::Point2F(rect.left, rect.bottom));
-            if (SUCCEEDED(context->CreateLinearGradientBrush(gradient_properties, collection.Get(),
-                                                             &gradient)) &&
-                gradient != nullptr) {
-                context->DrawGeometry(geometry, gradient.Get(),
-                                      std::max(0.5f, theme.glass.edge_width));
-            }
-        }
+        brush_->SetColor(to_d2d(glass_tint_color(theme.glass, colors)));
+        context->FillGeometry(geometry, brush_.Get());
     }
 
     context->PopLayer();

@@ -5,6 +5,7 @@
 #include "island/platform/gfx.hpp"
 #include "island/platform/screen_capture.hpp"
 #include "island/ui/geometry.hpp"
+#include "island/ui/liquid_glass.hpp"
 #include "island/ui/shapes.hpp"
 
 #include <d2d1_1.h>
@@ -57,19 +58,20 @@ private:
     IDWriteTextFormat* get_text_format(float size, int weight);
     IDWriteTextLayout* get_text_layout(const std::wstring& text, const RectF& layout_rect,
                                        float size, int weight, TextAlign align);
-    ID2D1Bitmap1* ensure_displacement_map(const RectF& rect, float radius, float exponent,
-                                          float dpi, int padding_px);
+    ID2D1Effect* ensure_liquid_effect();
+    void fail_liquid_shader(const std::string& reason);
 
     platform::GfxDevice* device_ = nullptr;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> backdrop_;
     Microsoft::WRL::ComPtr<ID2D1Effect> blur_effect_;
     Microsoft::WRL::ComPtr<ID2D1Image> blur_image_;
-    Microsoft::WRL::ComPtr<ID2D1Effect> displace_effect_;
-    Microsoft::WRL::ComPtr<ID2D1Image> displace_image_;
-    std::map<std::tuple<int, int, int, int, int, float, float, UINT32, UINT32, int>,
-             Microsoft::WRL::ComPtr<ID2D1Bitmap1>>
-        displacement_maps_;
+    Microsoft::WRL::ComPtr<ID2D1Effect> liquid_effect_;
+    Microsoft::WRL::ComPtr<ID2D1Image> liquid_image_;
+    bool liquid_registration_attempted_ = false;
+    bool liquid_shader_failed_ = false;
+    bool liquid_params_valid_ = false;
+    LiquidGlassParams liquid_params_{};
     std::wstring font_family_ = L"Segoe UI Variable Text";
     float dpi_ = 96.0f;
     float backdrop_dpi_ = 0.0f;

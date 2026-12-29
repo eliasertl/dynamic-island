@@ -31,6 +31,45 @@ find_package(nlohmann_json CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(Catch2 3 CONFIG REQUIRED)
 
+# fxc from the Windows SDK compiles the liquid glass HLSL shader at build time.
+set(_island_fxc_hints)
+if(DEFINED ENV{WindowsSdkVerBinPath})
+    list(APPEND _island_fxc_hints "$ENV{WindowsSdkVerBinPath}x64")
+endif()
+find_program(ISLAND_FXC_EXECUTABLE NAMES fxc HINTS ${_island_fxc_hints})
+if(NOT ISLAND_FXC_EXECUTABLE AND CMAKE_MT)
+    get_filename_component(_island_sdk_bin_dir "${CMAKE_MT}" DIRECTORY)
+    find_program(ISLAND_FXC_EXECUTABLE NAMES fxc PATHS "${_island_sdk_bin_dir}" NO_DEFAULT_PATH)
+endif()
+if(NOT ISLAND_FXC_EXECUTABLE)
+    message(FATAL_ERROR "fxc.exe not found; configure from an x64 Visual Studio Developer Command Prompt")
+endif()
+# Derive the SDK um include folder (for d2d1effecthelpers.hlsli) from the fxc path:
+# <SDK>/bin/<version>/x64/fxc.exe -> <SDK>/Include/<version>/um
+get_filename_component(_island_fxc_dir "${ISLAND_FXC_EXECUTABLE}" DIRECTORY)
+get_filename_component(_island_sdk_version_dir "${_island_fxc_dir}" DIRECTORY)
+get_filename_component(_island_sdk_version "${_island_sdk_version_dir}" NAME)
+get_filename_component(_island_sdk_bin_root "${_island_sdk_version_dir}" DIRECTORY)
+get_filename_component(_island_sdk_root "${_island_sdk_bin_root}" DIRECTORY)
+set(ISLAND_D2D_SHADER_INCLUDE "${_island_sdk_root}/Include/${_island_sdk_version}/um")
+if(NOT EXISTS "${ISLAND_D2D_SHADER_INCLUDE}/d2d1effecthelpers.hlsli")
+    message(FATAL_ERROR "d2d1effecthelpers.hlsli not found in '${ISLAND_D2D_SHADER_INCLUDE}'")
+endif()
+set(ISLAND_SHADER_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated/shaders")
+set(ISLAND_LIQUID_GLASS_HLSL "${CMAKE_CURRENT_SOURCE_DIR}/Src/ui/shaders/liquid_glass.hlsl")
+add_custom_command(
+    OUTPUT "${ISLAND_SHADER_GENERATED_DIR}/liquid_glass_shader.hpp"
+           "${ISLAND_SHADER_GENERATED_DIR}/liquid_glass_shader.cso"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${ISLAND_SHADER_GENERATED_DIR}"
+    COMMAND "${ISLAND_FXC_EXECUTABLE}" /nologo /O3 /T ps_4_0 /E main /D D2D_ENTRY=main
+            /I "${ISLAND_D2D_SHADER_INCLUDE}"
+            /Fo "${ISLAND_SHADER_GENERATED_DIR}/liquid_glass_shader.cso"
+            /Fh "${ISLAND_SHADER_GENERATED_DIR}/liquid_glass_shader.hpp"
+            /Vn island_liquid_glass_ps "${ISLAND_LIQUID_GLASS_HLSL}"
+    DEPENDS "${ISLAND_LIQUID_GLASS_HLSL}"
+    COMMENT "Compiling liquid glass shader"
+    VERBATIM)
+
 function(island_configure_target target)
     target_compile_definitions(${target} PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_compile_options(${target} PRIVATE /W4 /WX /permissive- /utf-8 /Zc:__cplusplus)
@@ -70,12 +109,17 @@ island_configure_target(island_platform)
 # island_ui: retained toolkit on Direct2D/DirectWrite/DirectComposition.
 add_library(island_ui STATIC
     Src/ui/src/geometry.cpp
+    Src/ui/src/liquid_glass.cpp
     Src/ui/src/renderer.cpp
     Src/ui/src/shapes.cpp
     Src/ui/src/window.cpp)
 target_include_directories(island_ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Src/ui/include")
+target_include_directories(island_ui PRIVATE "${ISLAND_SHADER_GENERATED_DIR}")
 target_link_libraries(island_ui PUBLIC island_core island_platform)
 island_configure_target(island_ui)
+add_custom_target(island_liquid_glass_shader
+    DEPENDS "${ISLAND_SHADER_GENERATED_DIR}/liquid_glass_shader.hpp")
+add_dependencies(island_ui island_liquid_glass_shader)
 
 # dynamic-island.exe: app entry.
 add_executable(dynamic-island WIN32

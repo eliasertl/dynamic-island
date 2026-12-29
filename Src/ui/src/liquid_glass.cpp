@@ -1,0 +1,255 @@
+#include "island/ui/liquid_glass.hpp"
+
+#include <d2d1effectauthor.h>
+#include <d2d1effecthelpers.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <new>
+#include <sstream>
+
+#include "liquid_glass_shader.hpp"
+
+namespace island::ui {
+namespace {
+
+// {7D4F1C2A-9A53-4E8B-9F21-4C6A8E3751D2}
+constexpr GUID kLiquidGlassEffectId = {
+    0x7d4f1c2a, 0x9a53, 0x4e8b, {0x9f, 0x21, 0x4c, 0x6a, 0x8e, 0x37, 0x51, 0xd2}};
+// {3B8E6F14-2C7D-4A90-B516-8D27F4639A0E}
+constexpr GUID kLiquidGlassShaderId = {
+    0x3b8e6f14, 0x2c7d, 0x4a90, {0xb5, 0x16, 0x8d, 0x27, 0xf4, 0x63, 0x9a, 0x0e}};
+
+constexpr wchar_t kConstantsProperty[] = L"Constants";
+
+std::string hr_text(const char* what, HRESULT hr) {
+    std::ostringstream stream;
+    stream << what << " failed (HRESULT 0x" << std::hex << static_cast<unsigned long>(hr) << ")";
+    return stream.str();
+}
+
+// Single-pass pixel shader transform for the liquid glass material. D2D feeds it the blurred
+// padded backdrop; it outputs the refracted, tinted and rim-lit glass image.
+class LiquidGlassEffect final : public ID2D1EffectImpl, public ID2D1DrawTransform {
+public:
+    static HRESULT CALLBACK CreateInstance(IUnknown** effect) {
+        if (effect == nullptr) {
+            return E_POINTER;
+        }
+        *effect = nullptr;
+        auto* instance = new (std::nothrow) LiquidGlassEffect();
+        if (instance == nullptr) {
+            return E_OUTOFMEMORY;
+        }
+        *effect = static_cast<ID2D1EffectImpl*>(instance);
+        return S_OK;
+    }
+
+    // IUnknown
+    IFACEMETHODIMP_(ULONG) AddRef() override {
+        return ++ref_count_;
+    }
+    IFACEMETHODIMP_(ULONG) Release() override {
+        const ULONG count = --ref_count_;
+        if (count == 0) {
+            delete this;
+        }
+        return count;
+    }
+    IFACEMETHODIMP QueryInterface(REFIID iid, void** out) override {
+        if (out == nullptr) {
+            return E_POINTER;
+        }
+        *out = nullptr;
+        if (iid == __uuidof(ID2D1EffectImpl)) {
+            *out = static_cast<ID2D1EffectImpl*>(this);
+        } else if (iid == __uuidof(ID2D1DrawTransform)) {
+            *out = static_cast<ID2D1DrawTransform*>(this);
+        } else if (iid == __uuidof(ID2D1Transform)) {
+            *out = static_cast<ID2D1Transform*>(this);
+        } else if (iid == __uuidof(ID2D1TransformNode)) {
+            *out = static_cast<ID2D1TransformNode*>(this);
+        } else if (iid == __uuidof(IUnknown)) {
+            *out = static_cast<ID2D1EffectImpl*>(this);
+        } else {
+            return E_NOINTERFACE;
+        }
+        AddRef();
+        return S_OK;
+    }
+
+    // ID2D1EffectImpl
+    IFACEMETHODIMP Initialize(ID2D1EffectContext* context, ID2D1TransformGraph* graph) override {
+        if (context == nullptr || graph == nullptr) {
+            return E_INVALIDARG;
+        }
+        HRESULT hr = context->LoadPixelShader(kLiquidGlassShaderId, island_liquid_glass_ps,
+                                              static_cast<UINT32>(sizeof(island_liquid_glass_ps)));
+        if (SUCCEEDED(hr)) {
+            hr = graph->SetSingleTransformNode(this);
+        }
+        return hr;
+    }
+    IFACEMETHODIMP PrepareForRender(D2D1_CHANGE_TYPE) override {
+        if (draw_info_ == nullptr) {
+            return E_FAIL;
+        }
+        return draw_info_->SetPixelShaderConstantBuffer(reinterpret_cast<const BYTE*>(&params_),
+                                                        sizeof(params_));
+    }
+    IFACEMETHODIMP SetGraph(ID2D1TransformGraph*) override {
+        return E_NOTIMPL;
+    }
+
+    // ID2D1DrawTransform
+    IFACEMETHODIMP SetDrawInfo(ID2D1DrawInfo* draw_info) override {
+        if (draw_info == nullptr) {
+            return E_INVALIDARG;
+        }
+        draw_info_ = draw_info;
+        HRESULT hr = draw_info_->SetPixelShader(kLiquidGlassShaderId);
+        if (SUCCEEDED(hr)) {
+            const D2D1_INPUT_DESCRIPTION description{D2D1_FILTER_MIN_MAG_MIP_LINEAR, 0};
+            hr = draw_info_->SetInputDescription(0, description);
+        }
+        return hr;
+    }
+
+    // ID2D1Transform
+    IFACEMETHODIMP MapOutputRectToInputRects(const D2D1_RECT_L* output_rect,
+                                             D2D1_RECT_L* input_rects,
+                                             UINT32 input_rect_count) const override {
+        if (input_rect_count != 1 || output_rect == nullptr || input_rects == nullptr) {
+            return E_INVALIDARG;
+        }
+        // The shader samples the backdrop up to the maximum lens displacement (and the slightly
+        // wider chromatic samples) outside the rim. Ask Direct2D for that margin around the
+        // output rect, otherwise the input texture is cropped to the shape and the rim samples
+        // hit the empty border.
+        const float px_per_dip = params_.edge_data[1] > 0.001f ? params_.edge_data[1] : 1.0f;
+        const long expansion = static_cast<long>(std::ceil(std::max(0.0f, params_.edge_data[2]) *
+                                                           1.15f / px_per_dip)) +
+                               2;
+        input_rects[0].left = output_rect->left - expansion;
+        input_rects[0].top = output_rect->top - expansion;
+        input_rects[0].right = output_rect->right + expansion;
+        input_rects[0].bottom = output_rect->bottom + expansion;
+        return S_OK;
+    }
+    IFACEMETHODIMP MapInputRectsToOutputRect(const D2D1_RECT_L* input_rects,
+                                             const D2D1_RECT_L* input_opaque_sub_rects,
+                                             UINT32 input_rect_count, D2D1_RECT_L* output_rect,
+                                             D2D1_RECT_L* output_opaque_sub_rect) override {
+        (void)input_opaque_sub_rects;
+        if (input_rect_count != 1 || input_rects == nullptr || output_rect == nullptr ||
+            output_opaque_sub_rect == nullptr) {
+            return E_INVALIDARG;
+        }
+        *output_rect = input_rects[0];
+        input_rect_ = input_rects[0];
+        *output_opaque_sub_rect = D2D1_RECT_L{0, 0, 0, 0};
+        return S_OK;
+    }
+    IFACEMETHODIMP MapInvalidRect(UINT32 input_index, D2D1_RECT_L invalid_input_rect,
+                                  D2D1_RECT_L* invalid_output_rect) const override {
+        (void)input_index;
+        (void)invalid_input_rect;
+        if (invalid_output_rect == nullptr) {
+            return E_INVALIDARG;
+        }
+        *invalid_output_rect = input_rect_;
+        return S_OK;
+    }
+
+    // ID2D1TransformNode
+    IFACEMETHODIMP_(UINT32) GetInputCount() const override {
+        return 1;
+    }
+
+    // "Constants" blob property callbacks.
+    HRESULT SetConstants(const BYTE* data, UINT32 data_size) {
+        if (data == nullptr || data_size != sizeof(LiquidGlassParams)) {
+            return E_INVALIDARG;
+        }
+        std::memcpy(&params_, data, sizeof(params_));
+        return S_OK;
+    }
+    HRESULT GetConstants(BYTE* data, UINT32 data_size, UINT32* actual_size) const {
+        if (actual_size != nullptr) {
+            *actual_size = static_cast<UINT32>(sizeof(params_));
+        }
+        if (data != nullptr && data_size >= sizeof(params_)) {
+            std::memcpy(data, &params_, sizeof(params_));
+        }
+        return S_OK;
+    }
+
+private:
+    LiquidGlassEffect() = default;
+    ~LiquidGlassEffect() = default;
+
+    LiquidGlassParams params_{};
+    Microsoft::WRL::ComPtr<ID2D1DrawInfo> draw_info_;
+    D2D1_RECT_L input_rect_{0, 0, 0, 0};
+    ULONG ref_count_ = 1;
+};
+
+} // namespace
+
+bool register_liquid_glass_effect(ID2D1Factory1* factory, std::string& error) {
+    if (factory == nullptr) {
+        error = "no Direct2D factory";
+        return false;
+    }
+    static ID2D1Factory1* registered_factory = nullptr;
+    if (registered_factory == factory) {
+        return true;
+    }
+    static const wchar_t kXml[] = LR"(<?xml version='1.0'?>
+<Effect>
+    <Property name='DisplayName' type='string' value='Island Liquid Glass'/>
+    <Property name='Author' type='string' value='dynamic-island contributors'/>
+    <Property name='Category' type='string' value='Stylize'/>
+    <Property name='Description' type='string' value='Liquid glass refraction for squircles'/>
+    <Inputs>
+        <Input name='Source'/>
+    </Inputs>
+    <Property name='Constants' type='blob'>
+        <Property name='DisplayName' type='string' value='Constants'/>
+    </Property>
+</Effect>)";
+    const D2D1_PROPERTY_BINDING bindings[] = {
+        D2D1_BLOB_TYPE_BINDING(L"Constants", &LiquidGlassEffect::SetConstants,
+                               &LiquidGlassEffect::GetConstants),
+    };
+    const HRESULT hr =
+        factory->RegisterEffectFromString(kLiquidGlassEffectId, kXml, bindings, ARRAYSIZE(bindings),
+                                          &LiquidGlassEffect::CreateInstance);
+    if (FAILED(hr)) {
+        error = hr_text("RegisterEffectFromString", hr);
+        return false;
+    }
+    registered_factory = factory;
+    return true;
+}
+
+bool create_liquid_glass_effect(ID2D1DeviceContext* context, ID2D1Effect** effect,
+                                std::string& error) {
+    if (context == nullptr || effect == nullptr) {
+        error = "no Direct2D device context";
+        return false;
+    }
+    *effect = nullptr;
+    Microsoft::WRL::ComPtr<ID2D1Effect> created;
+    const HRESULT hr = context->CreateEffect(kLiquidGlassEffectId, &created);
+    if (FAILED(hr) || created == nullptr) {
+        error = hr_text("CreateEffect(Island Liquid Glass)", hr);
+        return false;
+    }
+    *effect = created.Detach();
+    return true;
+}
+
+} // namespace island::ui
