@@ -75,7 +75,7 @@ Binding numbers (details and rules in `Docs/Performance.md`):
 
 - 60 FPS minimum for every animation on integrated graphics, including the oldest supported Intel iGPU.
 - Idle bar mode: CPU under 0.5 % average, RAM under 150 MB, GPU under 2 %.
-- Hidden or idle island: no redraws, GPU under 1 %.
+- Hidden or idle island: no redraws, GPU under 1 %. With glass Blur or Liquid Glass on, the glass refreshes at 30 FPS or more while the desktop behind it changes and slows to a 2 s check when the desktop is static.
 - Glass mode Off while animating: GPU under 1 %.
 - Blur and Liquid Glass: 60 FPS minimum and the idle budgets above hold.
 - No polling when idle; event-driven updates; redraw only dirty regions; animate only what is visible.

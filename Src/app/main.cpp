@@ -34,7 +34,12 @@ constexpr wchar_t kMutexName[] = L"Local\\DynamicIsland.SingleInstance";
 constexpr UINT kMessageReload = WM_APP + 2;
 constexpr UINT_PTR kOverlayTimerId = 2;
 constexpr UINT_PTR kExitTimerId = 3;
+constexpr UINT_PTR kGlassTimerId = 4;
 constexpr int kOverlayTimerMs = 500;
+constexpr UINT kGlassFastTimerMs = 33;
+constexpr UINT kGlassSlowTimerMs = 2000;
+// After this long without a new desktop frame the glass refresh check slows to 2 s.
+constexpr double kGlassStaticSeconds = 1.0;
 
 // Layout in DIPs (px at 100 %).
 constexpr float kPillWidth = 360.0f;
@@ -143,7 +148,9 @@ public:
 private:
     void refresh_presentation();
     void apply_capture_exclusion();
-    void update_backdrop();
+    void update_glass_timer();
+    void on_glass_tick();
+    bool update_backdrop();
     void on_key(UINT vk);
     void on_message(UINT message, WPARAM wparam, LPARAM lparam);
     void reload_from_disk();
@@ -163,6 +170,8 @@ private:
     bool animations_on_ = true;
     bool capture_excluded_ = false;
     bool backdrop_primed_ = false;
+    int glass_timer_ms_ = 0;
+    double last_glass_frame_seconds_ = 0.0;
     island::platform::DesktopCapture desktop_capture_;
 
     island::platform::SingleInstance single_instance_;
@@ -368,6 +377,7 @@ void App::apply_capture_exclusion() {
             backdrop_primed_ = false;
             spdlog::info("window capture exclusion off");
         }
+        update_glass_timer();
         return;
     }
     if (!capture_excluded_) {
@@ -375,6 +385,7 @@ void App::apply_capture_exclusion() {
         if (!capture_excluded_) {
             desktop_capture_.stop();
             backdrop_primed_ = false;
+            update_glass_timer();
             spdlog::warn("window capture exclusion failed; blur and liquid use a flat tint");
             return;
         }
@@ -393,41 +404,86 @@ void App::apply_capture_exclusion() {
                          capture_error);
         }
     }
+    update_glass_timer();
 }
 
-void App::update_backdrop() {
-    if (window_ == nullptr || window_->renderer() == nullptr || window_->surface() == nullptr) {
+void App::update_glass_timer() {
+    if (hwnd_ == nullptr) {
         return;
     }
-    if (settings_.glass_mode == island::core::GlassMode::Off) {
+    const bool active = settings_.glass_mode != island::core::GlassMode::Off &&
+                        capture_excluded_ && desktop_capture_.active();
+    if (!active) {
+        if (glass_timer_ms_ != 0) {
+            KillTimer(hwnd_, kGlassTimerId);
+            glass_timer_ms_ = 0;
+        }
         return;
+    }
+    if (glass_timer_ms_ == 0) {
+        last_glass_frame_seconds_ = now_seconds();
+        SetTimer(hwnd_, kGlassTimerId, kGlassFastTimerMs, nullptr);
+        glass_timer_ms_ = static_cast<int>(kGlassFastTimerMs);
+    }
+}
+
+void App::on_glass_tick() {
+    if (window_ == nullptr || hwnd_ == nullptr) {
+        return;
+    }
+    // While the island animates, the frame timer already updates the backdrop every frame.
+    if (!window_->animating()) {
+        if (update_backdrop()) {
+            window_->request_redraw();
+        }
+    }
+    const double now = now_seconds();
+    const bool desktop_static = now - last_glass_frame_seconds_ > kGlassStaticSeconds;
+    const UINT interval = desktop_static ? kGlassSlowTimerMs : kGlassFastTimerMs;
+    if (static_cast<int>(interval) != glass_timer_ms_) {
+        SetTimer(hwnd_, kGlassTimerId, interval, nullptr);
+        glass_timer_ms_ = static_cast<int>(interval);
+    }
+}
+
+bool App::update_backdrop() {
+    if (window_ == nullptr || window_->renderer() == nullptr || window_->surface() == nullptr) {
+        return false;
+    }
+    if (settings_.glass_mode == island::core::GlassMode::Off) {
+        return false;
     }
     if (!capture_excluded_ || !desktop_capture_.active()) {
         window_->renderer()->clear_backdrop();
-        return;
+        return false;
     }
     const island::platform::CompositionSurface* surface = window_->surface();
     const RECT rect{window_x_, window_y_, window_x_ + surface->width_px(),
                     window_y_ + surface->height_px()};
     island::platform::ScreenCapture frame;
     if (desktop_capture_.capture_rect(rect, frame) && frame.valid()) {
+        last_glass_frame_seconds_ = now_seconds();
         if (window_->renderer()->set_backdrop(frame, dpi_)) {
             backdrop_primed_ = true;
+            return true;
         }
-        return;
+        return false;
     }
     if (!desktop_capture_.active()) {
         window_->renderer()->clear_backdrop();
-        return;
+        return false;
     }
     // No new desktop frame yet (static desktop): take one GDI snapshot to prime the backdrop.
     if (!backdrop_primed_) {
         const island::platform::ScreenCapture snapshot =
             island::platform::capture_screen_rect(rect);
         if (snapshot.valid() && window_->renderer()->set_backdrop(snapshot, dpi_)) {
+            last_glass_frame_seconds_ = now_seconds();
             backdrop_primed_ = true;
+            return true;
         }
     }
+    return false;
 }
 
 void App::update_geometry() {
@@ -616,6 +672,8 @@ void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
             if (window_ != nullptr) {
                 window_->quit();
             }
+        } else if (wparam == kGlassTimerId) {
+            on_glass_tick();
         }
         return;
     }

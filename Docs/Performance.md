@@ -12,7 +12,7 @@ These numbers are binding. A milestone does not pass if a number is not met.
 | Idle bar mode | CPU | under 0.5 % average |
 | Idle bar mode | RAM | under 150 MB |
 | Idle bar mode | GPU | under 2 % |
-| Hidden or idle island | Redraws | none |
+| Hidden or idle island | Redraws | none with glass `off`; with `blur` or `liquid`, only when the desktop behind changed (checked at 30 FPS or more, then every 2 s when static) |
 | Hidden or idle island | GPU | under 1 % |
 | Glass mode `off`, while animating | GPU | under 1 % on integrated graphics |
 | Glass mode `blur` | Frame rate | 60 FPS minimum; idle budgets of bar and island mode hold |
@@ -22,7 +22,7 @@ These numbers are binding. A milestone does not pass if a number is not met.
 
 ## Rules
 
-1. No polling when idle. No timer that wakes up and finds nothing to do. Every data source is event-driven or has a push subscription.
+1. No polling when idle. No timer that wakes up and finds nothing to do. Every data source is event-driven or has a push subscription. Exception (D-024): while glass is `blur` or `liquid`, the backdrop check runs at 30 FPS to follow desktop changes and backs off to every 2 s when the desktop is static.
 2. Event-driven updates: the UI redraws when a value, state or layout changes, not when a clock ticks on its own.
 3. Redraw only dirty regions. A change to one widget redraws that widget's rectangle only.
 4. Animate only what is visible. Off-screen or collapsed surfaces do not animate and do not redraw.

@@ -151,6 +151,13 @@ Format: id, date (YYYY-MM-DD), status, decision, why.
 - Decision: Default settings: mode `island`, glass mode `off`, theme `default`, autostart `true`, performance overlay `false`. The M1 test window is a top-centre transparent `island_ui` window that draws a squircle pill. Keys `1`, `2`, `3` switch glass mode, `Space` toggles the test animation, `O` toggles the performance overlay, `Esc` closes. `ISLAND_DATA_DIR` and `ISLAND_LOG_DIR` override the data and log folders for local runs. Local smoke flags: `--glass`, `--animate`, `--overlay`, `--no-autostart`, `--exit-after-ms`.
 - Why: safe defaults meet the performance budget; the test window and flags make every M1 checklist item testable without user setup.
 
+## D-024 Glass refresh rate while idle
+
+- Date: 2026-12-29
+- Status: accepted
+- Decision: While glass mode is `blur` or `liquid`, a glass refresh timer checks the desktop capture every 33 ms (30 FPS or more). When a new desktop frame is available, the backdrop updates and the glass redraws. After 1 s without a new desktop frame, the check slows to every 2 s until a frame arrives. With glass `off` there is no timer and no redraw when idle. Island animations still render at 60 FPS, and the backdrop updates every frame while they run. This replaces the idle redraw rule of D-010 for the glass modes.
+- Why: Desktop Duplication only delivers frames when the desktop changes, and the surface only redrew on other events, so the glass jumped every few seconds. The owner agreed to the 30 FPS minimum and the 2 s static fallback in the chat.
+
 ## D-022 Live glass backdrop and tint
 
 - Date: 2026-12-29
