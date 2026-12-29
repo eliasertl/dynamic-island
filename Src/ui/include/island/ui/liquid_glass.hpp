@@ -9,7 +9,6 @@ namespace island::ui {
 // Liquid glass material constants shared by the shader parameters, the input margin and the
 // backdrop padding.
 inline constexpr float kLiquidLensDisplacement = 0.85f;       // of the corner radius
-inline constexpr float kLiquidBendBand = 1.15f;               // of the corner radius
 inline constexpr float kLiquidMaxDisplacementFraction = 0.6f; // of the padded ring
 inline constexpr float kLiquidDispersion = 0.10f;             // red/blue split at the rim
 
@@ -17,7 +16,7 @@ inline constexpr float kLiquidDispersion = 0.10f;             // red/blue split 
 /// Src/ui/shaders/liquid_glass.hlsl.
 struct LiquidGlassParams {
     float shape_rect[4]; // left, top, right, bottom in padded backdrop pixels
-    float shape_data[4]; // radius px, squircle exponent, bend band px, unused
+    float shape_data[4]; // radius px, squircle exponent, lens band px, unused
     float edge_data[4];  // edge width px, pixels per DIP, max displacement px, dispersion
     float edge_color[4]; // edge highlight rgb, token alpha
     float tint_color[4]; // tint rgb (tint token x variant surface), tint alpha

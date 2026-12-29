@@ -336,7 +336,9 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
                 params.shape_rect[3] = rect.bottom * to_px + pad_px;
                 params.shape_data[0] = radius_px;
                 params.shape_data[1] = exponent;
-                params.shape_data[2] = std::max(radius_px * kLiquidBendBand, 4.0f * to_px);
+                // The lens spans the whole shape: zero bend at the center, strongest at the rim.
+                const float half_min_px = std::min(rect.width(), rect.height()) * 0.5f * to_px;
+                params.shape_data[2] = std::max(half_min_px, 4.0f * to_px);
                 params.edge_data[0] = theme.glass.edge_width * to_px;
                 params.edge_data[1] = to_px;
                 params.edge_data[2] =

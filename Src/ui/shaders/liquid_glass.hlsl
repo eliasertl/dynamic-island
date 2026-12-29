@@ -1,8 +1,9 @@
 // Liquid glass pixel shader for the island_ui custom Direct2D effect.
 //
-// Input 0 is the blurred padded backdrop behind the surface. The shader bends the backdrop near
-// the squircle rim (lensing from the squircle distance field), adds a slight chromatic split in
-// the bend band, applies the theme tint and draws a directional rim highlight and inner shadow.
+// Input 0 is the blurred padded backdrop behind the surface. The shader bends the backdrop across
+// the whole shape (lensing from the squircle distance field, strongest at the rim and zero at the
+// center), adds a slight chromatic split, applies the theme tint and draws a directional rim
+// highlight and inner shadow.
 // Compiled at build time with fxc (see CMakeLists.txt); never loaded from disk at runtime.
 
 #define D2D_INPUT_COUNT 1
@@ -13,7 +14,7 @@
 cbuffer LiquidGlassConstants : register(b0)
 {
     float4 shape_rect;   // left, top, right, bottom in backdrop pixels
-    float4 shape_data;   // x radius px, y squircle exponent, z bend band px, w unused
+    float4 shape_data;   // x radius px, y squircle exponent, z lens band px, w unused
     float4 edge_data;    // x edge width px, y pixels per DIP, z max displacement px, w dispersion
     float4 edge_color;   // rgb edge highlight, a highlight alpha
     float4 tint_color;   // rgb theme tint x surface color, a tint alpha
@@ -62,10 +63,10 @@ D2D_PS_ENTRY(main)
     float2 p = D2DGetScenePosition().xy;
 
     float depth = max(-squircle_sdf(p), 0.0);
-    float band = max(shape_data.w, 1.0);
+    float band = max(shape_data.z, 1.0);
     float falloff = 1.0 - saturate(depth / band);
-    // Smooth lens profile: strongest at the rim, zero slope toward the interior.
-    float lens = falloff * falloff;
+    // Convex lens profile across the whole shape: strongest at the rim, zero at the center.
+    float lens = falloff;
 
     float2 normal = squircle_gradient(p);
     float2 offset = normal * (edge_data.z * lens);
