@@ -1,6 +1,6 @@
 # Components
 
-Status: draft for M0 - refined in the milestone that implements it
+Status: refined in M2 - online components and device components stay draft until their milestone
 
 Components are built-in features that ship with the app. Each one has a folder in `Src/components/<name>/` and can be disabled in Settings > Components. A built-in is a component, never an extension.
 
@@ -51,6 +51,21 @@ These are out of scope. Do not build them, and do not add them to the component 
 - GitHub notifications.
 - Per-app volume mixer.
 - Audio visualizer and lyrics.
+
+## M2 implementation notes
+
+- Clock and world clock update at minute boundaries. World clock uses the C++20 time zone database (Tokyo, London, New York); missing time zone data shows a clear error.
+- Media reads Windows media sessions (SMTC, C++/WinRT) with event subscriptions only (no polling). Play/pause, next and previous use the session transport controls. An open media session is a live activity.
+- System monitor samples once per second while enabled (CPU and RAM from OS APIs, GPU and disk from PDH counters, network from `GetIfTable2`) and redraws only when a value changes.
+- Volume and brightness read the default playback endpoint and the primary monitor. Volume changes arrive through `IAudioEndpointVolumeCallback`; brightness is read on start and after changes.
+- Battery uses `GetSystemPowerStatus` and updates every 30 s.
+- Notes are stored in `%APPDATA%\dynamic-island\notes\notes.json`. Typing edits the note when the notes component has focus.
+- Timers: timer (5 min), stopwatch and pomodoro (25 min). A running or paused timer is a live activity. Keys when focused: `1` timer, `2` stopwatch, `3` pomodoro, `Space` start/pause, `r` reset.
+- Weather uses Open-Meteo (no API key) with the user's public IP for location, cached in `%LOCALAPPDATA%\dynamic-island\cache\weather.json`, refreshed every 30 min, with retry backoff and a clear error when offline.
+- Layout helper snaps the active window into zones (left/right halves, quarters, maximize) and exposes those as actions. It remembers the last non-self foreground window through a WinEvent hook, so actions work while the island or bar has focus.
+- Launcher (basic): lists Start Menu shortcuts as actions; the launcher panel shows those apps first and then the actions of all enabled components (layout zones, volume/brightness). Opening it with `K`, clicking the bar slot or clicking the island body panel works in both modes. Full search providers, ranking and the Windows key trigger are M3.
+- Island mode: the compact pill shows the clock and live activity. Clicking the island body opens the component panel with every component slot; edit mode (`E`) shows the same slots with drag and resize. Bar mode shows all slots plus right-anchored status items.
+- Status items render icon first with a compact value. Every component renders through theme tokens and squircles; corner radii come from the theme radius tokens, and the island notification content uses the concentric radius (outer minus 12 DIP padding).
 
 ## Rules for components
 

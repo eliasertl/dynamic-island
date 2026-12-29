@@ -56,6 +56,7 @@ TEST_CASE("settings load and save round trip", "[core][config]") {
     REQUIRE(loaded.glass_mode == GlassMode::Blur);
     REQUIRE(loaded.mode == AppMode::Island);
     REQUIRE(loaded.autostart);
+    REQUIRE(loaded.bar_notification_position == BarNotificationPosition::Center);
 
     const std::filesystem::path temp =
         std::filesystem::temp_directory_path() / "island_test_settings.json";
@@ -73,6 +74,44 @@ TEST_CASE("settings load and save round trip", "[core][config]") {
     std::filesystem::remove(temp, ec);
 
     REQUIRE_FALSE(load_settings(fixture.parent_path() / "missing.json", loaded, error));
+}
+
+TEST_CASE("bar notification position and component toggles parse and save", "[core][config]") {
+    const SettingsResult result = parse_settings(R"({
+        "version": 1,
+        "barNotificationPosition": "right",
+        "components": {"weather": false, "clock": true}
+    })");
+    REQUIRE(result.ok);
+    REQUIRE(result.settings.bar_notification_position == BarNotificationPosition::Right);
+    REQUIRE_FALSE(result.settings.component_enabled("weather"));
+    REQUIRE(result.settings.component_enabled("clock"));
+    REQUIRE(result.settings.component_enabled("media"));
+
+    REQUIRE_FALSE(parse_settings(R"({"barNotificationPosition": "top"})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"components": []})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"components": {"clock": "off"}})").ok);
+
+    const std::filesystem::path temp =
+        std::filesystem::temp_directory_path() / "island_test_settings_components.json";
+    Settings settings;
+    settings.bar_notification_position = BarNotificationPosition::Left;
+    settings.components["weather"] = false;
+    std::string error;
+    REQUIRE(save_settings(temp, settings, error));
+    Settings reloaded;
+    REQUIRE(load_settings(temp, reloaded, error));
+    REQUIRE(reloaded.bar_notification_position == BarNotificationPosition::Left);
+    REQUIRE_FALSE(reloaded.component_enabled("weather"));
+    REQUIRE(reloaded.component_enabled("clock"));
+    std::error_code ec;
+    std::filesystem::remove(temp, ec);
+
+    REQUIRE(to_string(BarNotificationPosition::Center) == "center");
+    REQUIRE(to_string(BarNotificationPosition::Left) == "left");
+    REQUIRE(to_string(BarNotificationPosition::Right) == "right");
+    REQUIRE(bar_position_from_string("left") == BarNotificationPosition::Left);
+    REQUIRE_FALSE(bar_position_from_string("middle").has_value());
 }
 
 TEST_CASE("glass mode strings round trip", "[core][config]") {

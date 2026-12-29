@@ -45,7 +45,11 @@ public:
                              const core::Theme& theme, bool dark_variant, core::GlassMode mode);
     void draw_dot(const PointF& center, float radius, const core::Color& color);
     void draw_text(const std::wstring& text, const RectF& layout_rect, float size, int weight,
-                   const core::Color& color, TextAlign align = TextAlign::Left);
+                   const core::Color& color, TextAlign align = TextAlign::Left,
+                   const std::wstring& family = {});
+    /// Draw an icon glyph from Segoe Fluent Icons (falls back to Segoe MDL2 Assets).
+    void draw_symbol(const std::wstring& glyph, const RectF& layout_rect, float size,
+                     const core::Color& color, TextAlign align = TextAlign::Center);
 
     void set_font_family(const std::wstring& family);
     void invalidate_text_cache();
@@ -55,9 +59,10 @@ public:
 
 private:
     ID2D1PathGeometry* get_squircle_geometry(const RectF& rect, float radius, float exponent);
-    IDWriteTextFormat* get_text_format(float size, int weight);
+    IDWriteTextFormat* get_text_format(float size, int weight, const std::wstring& family);
     IDWriteTextLayout* get_text_layout(const std::wstring& text, const RectF& layout_rect,
-                                       float size, int weight, TextAlign align);
+                                       float size, int weight, TextAlign align,
+                                       const std::wstring& family);
     ID2D1Effect* ensure_liquid_effect();
     void fail_liquid_shader(const std::string& reason);
 
@@ -77,7 +82,8 @@ private:
     int backdrop_pad_px_ = 0;
     std::map<std::tuple<int, int, int, int, int, float>, Microsoft::WRL::ComPtr<ID2D1PathGeometry>>
         geometry_cache_;
-    std::map<std::pair<int, int>, Microsoft::WRL::ComPtr<IDWriteTextFormat>> format_cache_;
+    std::map<std::tuple<int, int, std::wstring>, Microsoft::WRL::ComPtr<IDWriteTextFormat>>
+        format_cache_;
     std::map<std::wstring, Microsoft::WRL::ComPtr<IDWriteTextLayout>> layout_cache_;
 };
 

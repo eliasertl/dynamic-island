@@ -61,6 +61,10 @@ Paths Paths::resolve() {
     paths.data_dir = data_override.empty() ? roaming / "dynamic-island" : data_override;
     paths.log_dir = log_override.empty() ? local / "dynamic-island" / "logs" : log_override;
     paths.themes_dir = paths.data_dir / "themes";
+    paths.layouts_dir = paths.data_dir / "layouts";
+    paths.notes_dir = paths.data_dir / "notes";
+    paths.cache_dir = log_override.empty() ? local / "dynamic-island" / "cache"
+                                           : log_override.parent_path() / "cache";
     paths.settings_file = paths.data_dir / "settings.json";
     paths.assets_dir = executable_dir() / "Assets";
     return paths;

@@ -117,8 +117,9 @@ ID2D1PathGeometry* Renderer::get_squircle_geometry(const RectF& rect, float radi
     return raw;
 }
 
-IDWriteTextFormat* Renderer::get_text_format(float size, int weight) {
-    const auto key = std::make_pair(round_int(size * 10.0f), weight);
+IDWriteTextFormat* Renderer::get_text_format(float size, int weight, const std::wstring& family) {
+    const std::wstring selected_family = family.empty() ? font_family_ : family;
+    const auto key = std::make_tuple(round_int(size * 10.0f), weight, selected_family);
     auto it = format_cache_.find(key);
     if (it != format_cache_.end()) {
         return it->second.Get();
@@ -128,13 +129,17 @@ IDWriteTextFormat* Renderer::get_text_format(float size, int weight) {
         return nullptr;
     }
     Microsoft::WRL::ComPtr<IDWriteTextFormat> format;
-    HRESULT hr = factory->CreateTextFormat(
-        font_family_.c_str(), nullptr, static_cast<DWRITE_FONT_WEIGHT>(weight),
-        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"en-us", &format);
+    auto try_create = [&](const wchar_t* name) {
+        return factory->CreateTextFormat(name, nullptr, static_cast<DWRITE_FONT_WEIGHT>(weight),
+                                         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size,
+                                         L"en-us", &format);
+    };
+    HRESULT hr = try_create(selected_family.c_str());
+    if (FAILED(hr) && selected_family == L"Segoe Fluent Icons") {
+        hr = try_create(L"Segoe MDL2 Assets");
+    }
     if (FAILED(hr)) {
-        hr = factory->CreateTextFormat(
-            L"Segoe UI", nullptr, static_cast<DWRITE_FONT_WEIGHT>(weight), DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL, size, L"en-us", &format);
+        hr = try_create(L"Segoe UI");
     }
     if (FAILED(hr) || format == nullptr) {
         return nullptr;
@@ -147,7 +152,8 @@ IDWriteTextFormat* Renderer::get_text_format(float size, int weight) {
 }
 
 IDWriteTextLayout* Renderer::get_text_layout(const std::wstring& text, const RectF& layout_rect,
-                                             float size, int weight, TextAlign align) {
+                                             float size, int weight, TextAlign align,
+                                             const std::wstring& family) {
     const int width_key = round_int(layout_rect.width() * 10.0f);
     std::wstring key = text;
     key.push_back(L'\x1f');
@@ -158,6 +164,8 @@ IDWriteTextLayout* Renderer::get_text_layout(const std::wstring& text, const Rec
     key += std::to_wstring(width_key);
     key += L"\x1f";
     key += std::to_wstring(static_cast<int>(align));
+    key += L"\x1f";
+    key += family;
     auto it = layout_cache_.find(key);
     if (it != layout_cache_.end()) {
         return it->second.Get();
@@ -165,7 +173,7 @@ IDWriteTextLayout* Renderer::get_text_layout(const std::wstring& text, const Rec
     if (layout_cache_.size() > 64) {
         layout_cache_.clear();
     }
-    IDWriteTextFormat* format = get_text_format(size, weight);
+    IDWriteTextFormat* format = get_text_format(size, weight, family);
     IDWriteFactory* factory = device_->dwrite_factory();
     if (format == nullptr || factory == nullptr) {
         return nullptr;
@@ -215,14 +223,19 @@ void Renderer::draw_dot(const PointF& center, float radius, const core::Color& c
 }
 
 void Renderer::draw_text(const std::wstring& text, const RectF& layout_rect, float size, int weight,
-                         const core::Color& color, TextAlign align) {
+                         const core::Color& color, TextAlign align, const std::wstring& family) {
     ID2D1DeviceContext* context = device_->d2d_context();
-    IDWriteTextLayout* layout = get_text_layout(text, layout_rect, size, weight, align);
+    IDWriteTextLayout* layout = get_text_layout(text, layout_rect, size, weight, align, family);
     if (context == nullptr || layout == nullptr || brush_ == nullptr) {
         return;
     }
     brush_->SetColor(to_d2d(color));
     context->DrawTextLayout(D2D1::Point2F(layout_rect.left, layout_rect.top), layout, brush_.Get());
+}
+
+void Renderer::draw_symbol(const std::wstring& glyph, const RectF& layout_rect, float size,
+                           const core::Color& color, TextAlign align) {
+    draw_text(glyph, layout_rect, size, 400, color, align, L"Segoe Fluent Icons");
 }
 
 void Renderer::set_font_family(const std::wstring& family) {

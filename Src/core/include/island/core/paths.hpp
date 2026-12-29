@@ -9,6 +9,9 @@ struct Paths {
     std::filesystem::path data_dir; // %APPDATA%\dynamic-island
     std::filesystem::path log_dir;  // %LOCALAPPDATA%\dynamic-island\logs
     std::filesystem::path themes_dir;
+    std::filesystem::path layouts_dir; // data_dir\layouts
+    std::filesystem::path notes_dir;   // data_dir\notes
+    std::filesystem::path cache_dir;   // %LOCALAPPDATA%\dynamic-island\cache
     std::filesystem::path settings_file;
     std::filesystem::path assets_dir; // <exe dir>\Assets
 

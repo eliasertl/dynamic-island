@@ -1,0 +1,63 @@
+#include "clock.hpp"
+
+#include "island/components/render_chip.hpp"
+
+#include <windows.h>
+
+#include <cstdio>
+
+namespace island::components {
+namespace {
+
+const wchar_t* const kDays[] = {L"Sun", L"Mon", L"Tue", L"Wed", L"Thu", L"Fri", L"Sat"};
+const wchar_t* const kMonths[] = {L"Jan", L"Feb", L"Mar", L"Apr", L"May", L"Jun",
+                                  L"Jul", L"Aug", L"Sep", L"Oct", L"Nov", L"Dec"};
+
+} // namespace
+
+void ClockComponent::update() const {
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    wchar_t time[16]{};
+    swprintf_s(time, L"%02u:%02u", now.wHour, now.wMinute);
+    wchar_t date[32]{};
+    swprintf_s(date, L"%s, %s %u", kDays[now.wDayOfWeek % 7],
+               kMonths[(now.wMonth == 0 ? 1 : now.wMonth) - 1], now.wDay);
+    time_ = time;
+    date_ = date;
+}
+
+int ClockComponent::next_tick_ms() const {
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    const int remaining =
+        (59 - static_cast<int>(now.wSecond)) * 1000 + (1000 - static_cast<int>(now.wMilliseconds));
+    return remaining + 20;
+}
+
+void ClockComponent::tick() {
+    update();
+    if (services_.request_redraw) {
+        services_.request_redraw();
+    }
+}
+
+Snapshot ClockComponent::snapshot() const {
+    if (time_.empty()) {
+        update();
+    }
+    Snapshot s;
+    s.symbol = L"\uE823"; // clock
+    s.value = time_;
+    s.detail = date_;
+    s.compact = time_;
+    return s;
+}
+
+void ClockComponent::render(ui::Renderer& renderer, const ui::RectF& rect, const ViewStyle& style) {
+    const Snapshot s = snapshot();
+    const bool compact = is_compact(rect);
+    render_chip(renderer, rect, style, s, compact);
+}
+
+} // namespace island::components

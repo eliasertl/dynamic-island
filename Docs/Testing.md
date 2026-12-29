@@ -1,6 +1,6 @@
 # Testing
 
-Status: implemented in M1
+Status: implemented in M2
 
 Tests run locally with `ctest`. There is no CI and no hosted test run.
 
@@ -13,7 +13,10 @@ Tests run locally with `ctest`. There is no CI and no hosted test run.
 
 Write only tests that catch a real regression or guard core behaviour. Current tests:
 
-- Config: valid settings, missing fields fall back to defaults, unknown version, bad JSON, invalid values, glass mode strings (`Tests/unit/core/test_config.cpp`).
+- Config: valid settings, missing fields fall back to defaults, unknown version, bad JSON, invalid values, glass mode strings, bar notification position and component toggles (`Tests/unit/core/test_config.cpp`).
+- Layout: default slots for both modes, file round trip, mode mismatch, partial layout merge, duplicate id rejection, edit move/resize snapping and clamping, right-anchor slots (`Tests/unit/core/test_layout.cpp`).
+- Shell surfaces: island compact/expanded/detached activity shapes, notification height, edit height, bar notification card at centre/left/right, slot anchors, layout animation interpolation (`Tests/unit/shell/test_surface.cpp`).
+- Components: timer live activity state, tick scheduling, stopwatch and pomodoro modes, key handling (`Tests/unit/components/test_timers.cpp`); basic launcher exposes Start Menu apps with run actions and layout helper exposes zone actions (`Tests/unit/components/test_launcher.cpp`).
 - Theme: shipped `Assets/themes/default.json` matches the built-in fallback, fixture tokens parse, missing token, spacing outside the harmonic scale, bad color, text below 11 px, harmonic membership (`Tests/unit/core/test_theme.cpp`).
 - Version: `version()` matches the root `VERSION` file and is MAJOR.MINOR.PATCH (`Tests/unit/core/test_version.cpp`).
 - Squircle and shapes: superellipse corners vs a circle, SDF sign, concentric radius, harmonic snapping (`Tests/unit/ui/test_shapes.cpp`).
@@ -49,7 +52,7 @@ Run before a milestone release (the milestone's checklist in `Agents/Roadmap.md`
 - Idle budgets hold (CPU, RAM, GPU) and animations hold 60 FPS on integrated graphics.
 - No error in the log at startup.
 
-M1 test window controls: `1`/`2`/`3` switch glass mode off/blur/liquid, `Space` toggles the test animation, `O` toggles the performance overlay, `Esc` closes.
+M2 controls: `1`/`2`/`3` switch glass mode off/blur/liquid, `M` switches island/bar mode, `E` toggles edit mode (drag a slot to move, drag its bottom-right corner to resize; the layout is saved to `layouts\<mode>.json`), clicking the island body toggles the component panel, `C` cycles the bar notification position, `F` shows or hides a sample notification, `K` opens the basic launcher (type to filter, Up/Down to select, Enter to run), `O` toggles the performance overlay, `Tab` cycles component focus, `Enter` activates the focused component, `Shift+Enter` runs its secondary action, `P` toggles media play/pause. With the timers component focused: `1` timer, `2` stopwatch, `3` pomodoro, `Space` start/pause, `r` reset. Clicking the notes component focuses it for typing. `Esc` closes the launcher, leaves edit mode, closes the island panel, clears focus, hides a notification, then quits.
 
 Glass checks: the shader is compiled at build time, so a build failure catches HLSL errors. With `--glass liquid`, the log must not contain `liquid glass shader unavailable`; if the effect or shader cannot be used, `liquid` logs that warning once and draws the `blur` look (blur plus tint).
 

@@ -70,11 +70,11 @@ Milestones M0 to M8. This file is binding for scope, version and done criteria.
   - Design language applied: squircles, concentric radii, status items, live activities for timers and media.
   - Components: clock/calendar, media, sysmon, volume + brightness, battery, notes, timers, world clock, weather, layout helper, launcher (basic).
 - Done criteria:
-  - [ ] Island mode and bar mode switch; the island expands and changes shape for activity; bar notifications drop below the bar at centre, left or right as chosen.
-  - [ ] Edit mode moves and resizes components; the layout is saved and hot-reloads.
-  - [ ] Every M2 component works with real data; timers and media show a live activity; status items are icon-first and compact.
-  - [ ] All surfaces use squircles and concentric radii; all three glass modes work; animations hold 60 FPS on integrated graphics.
-  - [ ] Idle bar mode meets CPU < 0.5 %, RAM < 150 MB, GPU < 2 %.
+  - [x] Island mode and bar mode switch; the island expands and changes shape for activity; bar notifications drop below the bar at centre, left or right as chosen.
+  - [x] Edit mode moves and resizes components; the layout is saved and hot-reloads.
+  - [x] Every M2 component works with real data; timers and media show a live activity; status items are icon-first and compact.
+  - [x] All surfaces use squircles and concentric radii; all three glass modes work; animations hold 60 FPS on integrated graphics.
+  - [x] Idle bar mode meets CPU < 0.5 %, RAM < 150 MB, GPU < 2 %.
 - Release: yes.
 
 ## M3 Launcher and Windows key

@@ -1,6 +1,6 @@
 # Repo Layout
 
-Status: refined in M1
+Status: refined in M2
 
 This file maps every folder in the repository and says who owns it. Every folder exists from M0. Empty folders hold a `.gitkeep` file until the first real file lands.
 
@@ -53,7 +53,7 @@ dynamic-island/
 
 ## Ownership rules
 
-- One target owns each folder. `Src/core` builds `island_core`, `Src/platform` builds `island_platform`, `Src/ui` builds `island_ui`, `Src/ipc` builds `island_ipc`. The feature folders (`widgets`, `notifications`, `launcher`) each build their lib. `Src/app` builds `dynamic-island.exe`. `Hook/` builds `island-hook.dll` and `island_hook_core`. `Injector/` builds the injection library. `Cli/` builds `dynamic-island-cli.exe`.
+- One target owns each folder. `Src/core` builds `island_core`, `Src/platform` builds `island_platform`, `Src/ui` builds `island_ui`, `Src/shell` builds `island_shell`, `Src/components` builds `island_components` (one folder per built-in component), `Src/ipc` builds `island_ipc`. The feature folders (`widgets`, `notifications`, `launcher`) each build their lib. `Src/app` builds `dynamic-island.exe`. `Hook/` builds `island-hook.dll` and `island_hook_core`. `Injector/` builds the injection library. `Cli/` builds `dynamic-island-cli.exe`.
 - The dependency rule from `Docs/Architecture.md` is binding: `core` depends on nothing internal, `platform` on `core`, `ui` on `core` + `platform`, feature libs on `core` + `platform` + `ui`, `app` wires everything, and `Hook/` never depends on `ui` or feature libs.
 - `Src/shell/` holds surfaces only. Business logic for a component lives in `Src/components/<name>/`.
 - `Src/components/<name>/` owns one built-in component. A component folder does not depend on another component folder. Shared helpers go in `core`, `platform` or `ui`.

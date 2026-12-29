@@ -1,6 +1,8 @@
 #include "island/core/config.hpp"
+#include "island/core/layout.hpp"
 #include "island/core/log.hpp"
 #include "island/core/paths.hpp"
+#include "island/core/text.hpp"
 #include "island/core/theme.hpp"
 #include "island/core/version.hpp"
 #include "island/platform/autostart.hpp"
@@ -10,56 +12,62 @@
 #include "island/platform/screen_capture.hpp"
 #include "island/platform/single_instance.hpp"
 #include "island/platform/system.hpp"
+#include "island/shell/surface.hpp"
 #include "island/ui/renderer.hpp"
 #include "island/ui/shapes.hpp"
 #include "island/ui/window.hpp"
+
+#include "island/components/render_chip.hpp"
+
+#include "battery/battery.hpp"
+#include "clock/clock.hpp"
+#include "launcher/launcher.hpp"
+#include "layout/layout.hpp"
+#include "media/media.hpp"
+#include "notes/notes.hpp"
+#include "sysmon/sysmon.hpp"
+#include "timers/timers.hpp"
+#include "volume/volume.hpp"
+#include "weather/weather.hpp"
+#include "worldclock/worldclock.hpp"
 
 #include "perf_overlay.hpp"
 
 #include <shellapi.h>
 #include <spdlog/spdlog.h>
-#include <windows.h>
 #include <timeapi.h>
+#include <windows.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
 constexpr wchar_t kWindowClass[] = L"DynamicIslandTestWindow";
 constexpr wchar_t kMutexName[] = L"Local\\DynamicIsland.SingleInstance";
 constexpr UINT kMessageReload = WM_APP + 2;
+constexpr UINT kMessageRedraw = WM_APP + 3;
 constexpr UINT_PTR kOverlayTimerId = 2;
 constexpr UINT_PTR kExitTimerId = 3;
 constexpr UINT_PTR kGlassTimerId = 4;
+constexpr UINT_PTR kComponentTimerId = 5;
 constexpr int kOverlayTimerMs = 500;
 constexpr UINT kGlassFastTimerMs = 33;
 constexpr UINT kGlassSlowTimerMs = 2000;
-// After this long without a new desktop frame the glass refresh check slows to 2 s.
 constexpr double kGlassStaticSeconds = 1.0;
-
-// Layout in DIPs (px at 100 %).
-constexpr float kPillWidth = 360.0f;
-constexpr float kPillHeight = 64.0f;
-constexpr float kOverlayTotalHeight = 116.0f;
+constexpr float kOverlayExtraHeight = 52.0f;
 
 std::wstring to_wide(std::string_view text) {
-    if (text.empty()) {
-        return {};
-    }
-    const int length =
-        MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-    if (length <= 0) {
-        return {};
-    }
-    std::wstring result(static_cast<std::size_t>(length), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(),
-                        length);
-    return result;
+    return island::core::utf8_to_wide(text);
 }
 
 double now_seconds() {
@@ -73,11 +81,23 @@ double now_seconds() {
     return static_cast<double>(counter.QuadPart) / frequency;
 }
 
+island::core::Color with_alpha(island::core::Color color, float alpha) {
+    color.a = alpha;
+    return color;
+}
+
+bool rect_contains(const island::ui::RectF& rect, float x, float y) {
+    return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+}
+
 struct AppOptions {
     bool no_autostart = false;
     bool start_animating = false;
     bool force_overlay = false;
+    bool show_notification = false;
+    bool start_edit = false;
     std::optional<island::core::GlassMode> glass;
+    std::optional<island::core::AppMode> mode;
     int exit_after_ms = 0;
 };
 
@@ -90,6 +110,10 @@ bool parse_options(int argc, wchar_t** argv, AppOptions& options, std::wstring& 
             options.start_animating = true;
         } else if (arg == L"--overlay") {
             options.force_overlay = true;
+        } else if (arg == L"--notification") {
+            options.show_notification = true;
+        } else if (arg == L"--edit") {
+            options.start_edit = true;
         } else if (arg == L"--glass") {
             if (i + 1 >= argc) {
                 error = L"--glass needs off, blur or liquid";
@@ -104,6 +128,20 @@ bool parse_options(int argc, wchar_t** argv, AppOptions& options, std::wstring& 
                 options.glass = island::core::GlassMode::Liquid;
             } else {
                 error = L"unknown glass mode (use off, blur or liquid)";
+                return false;
+            }
+        } else if (arg == L"--mode") {
+            if (i + 1 >= argc) {
+                error = L"--mode needs island or bar";
+                return false;
+            }
+            const std::wstring_view value(argv[++i]);
+            if (value == L"island") {
+                options.mode = island::core::AppMode::Island;
+            } else if (value == L"bar") {
+                options.mode = island::core::AppMode::Bar;
+            } else {
+                error = L"unknown mode (use island or bar)";
                 return false;
             }
         } else if (arg == L"--exit-after-ms") {
@@ -142,12 +180,39 @@ bool load_active_theme(const island::core::Paths& paths, const std::string& name
     return false;
 }
 
+std::filesystem::path layout_file(const island::core::Paths& paths, island::core::AppMode mode) {
+    return paths.layouts_dir / (std::string(island::core::to_string(mode)) + ".json");
+}
+
+bool surface_equal(const island::shell::SurfaceLayout& a, const island::shell::SurfaceLayout& b) {
+    auto rects_differ = [](const island::ui::RectF& x, const island::ui::RectF& y) {
+        return std::fabs(x.left - y.left) > 0.01f || std::fabs(x.top - y.top) > 0.01f ||
+               std::fabs(x.right - y.right) > 0.01f || std::fabs(x.bottom - y.bottom) > 0.01f;
+    };
+    return std::fabs(a.width - b.width) <= 0.01f && std::fabs(a.height - b.height) <= 0.01f &&
+           !rects_differ(a.main, b.main) && !rects_differ(a.notification, b.notification) &&
+           a.show_notification == b.show_notification && a.expanded == b.expanded &&
+           a.main_radius == b.main_radius && a.notification_radius == b.notification_radius &&
+           a.detached.size() == b.detached.size();
+}
+
 class App {
 public:
     ~App();
     int run(HINSTANCE instance, const AppOptions& options);
 
 private:
+    struct ComponentEntry {
+        std::string id;
+        std::unique_ptr<island::components::Component> component;
+        bool started = false;
+        uint64_t due_ms = 0;
+    };
+
+    island::core::Layout& layout_for(island::core::AppMode mode) {
+        return mode == island::core::AppMode::Island ? layout_island_ : layout_bar_;
+    }
+
     void refresh_presentation();
     void apply_capture_exclusion();
     void set_glass_timer_interval(UINT interval_ms);
@@ -155,14 +220,53 @@ private:
     void on_glass_tick();
     bool update_backdrop();
     int glass_pad_px(const island::core::Theme& theme) const;
-    void on_key(UINT vk);
     void on_message(UINT message, WPARAM wparam, LPARAM lparam);
+    void on_key(UINT vk);
+    void on_char(wchar_t ch);
+    void on_mouse_down(float x, float y);
+    void on_mouse_move(float x, float y);
+    void on_mouse_up(float x, float y);
     void reload_from_disk();
     void apply_overlay_state();
-    void update_geometry();
-    void set_animating(bool animating);
     void render(island::ui::Renderer& renderer, float dpi);
     void save_settings();
+
+    void create_components();
+    void sync_components();
+    void update_due(ComponentEntry& entry);
+    void arm_component_timer();
+    void on_component_tick();
+    island::components::Component* component(const std::string& id);
+    std::vector<island::components::Snapshot> live_activities();
+    std::vector<std::string> visible_component_ids();
+
+    island::shell::SurfaceInput make_surface_input();
+    void refresh_surface(bool allow_animation);
+    void update_window_geometry(const island::shell::SurfaceLayout& surface);
+    void on_frame();
+    float monitor_width_dip() const;
+
+    void set_edit_mode(bool edit);
+    void toggle_mode();
+    void cycle_bar_position();
+    void show_notification(const std::wstring& title, const std::wstring& body, int duration_ms);
+    void hide_notification();
+    void open_launcher();
+    void close_launcher();
+    void rebuild_launcher_actions();
+    void update_launcher_matches();
+    void run_launcher_selected();
+    void cycle_focus();
+    void save_layout(island::core::AppMode mode);
+    void apply_settings_changes(const island::core::Settings& previous);
+
+    void render_edit_slots(island::ui::Renderer& renderer,
+                           const island::shell::SurfaceLayout& surface,
+                           const island::components::ViewStyle& style);
+    void render_notification(island::ui::Renderer& renderer, const island::ui::RectF& content,
+                             const island::components::ViewStyle& style);
+    void render_launcher(island::ui::Renderer& renderer, const island::ui::RectF& content,
+                         const island::components::ViewStyle& style);
 
     HINSTANCE instance_ = nullptr;
     AppOptions options_;
@@ -170,6 +274,8 @@ private:
     island::core::Settings settings_;
     island::core::Theme theme_ = island::core::default_theme();
     island::core::Theme effective_theme_ = island::core::default_theme();
+    island::core::Layout layout_island_;
+    island::core::Layout layout_bar_;
     bool dark_variant_ = false;
     bool animations_on_ = true;
     bool capture_excluded_ = false;
@@ -188,21 +294,58 @@ private:
     std::unique_ptr<island::platform::GfxDevice> gfx_;
     std::unique_ptr<island::ui::Window> window_;
     HWND hwnd_ = nullptr;
+    bool window_shown_ = false;
 
     float dpi_ = 96.0f;
     int window_x_ = 0;
     int window_y_ = 0;
     int window_width_px_ = 0;
-    int pill_height_px_ = 0;
-    int max_height_px_ = 0;
+    int window_height_px_ = 0;
 
-    double animation_start_seconds_ = 0.0;
+    std::shared_ptr<std::atomic<bool>> alive_;
+    std::vector<ComponentEntry> components_;
+    std::string focused_id_;
+
+    bool edit_mode_ = false;
+    bool island_panel_open_ = false;
+    bool notification_active_ = false;
+    uint64_t notification_until_ms_ = 0;
+    std::wstring notification_title_;
+    std::wstring notification_body_;
+
+    bool launcher_open_ = false;
+    std::wstring launcher_query_;
+    std::vector<island::components::Action> launcher_actions_;
+    std::vector<std::size_t> launcher_matches_;
+    int launcher_selected_ = 0;
+
+    enum class DragMode {
+        None,
+        Move,
+        Resize,
+    };
+    DragMode drag_mode_ = DragMode::None;
+    std::size_t drag_slot_ = 0;
+    island::ui::PointF drag_start_{};
+    island::core::LayoutSlot drag_initial_;
+
+    island::shell::SurfaceAnimator animator_;
+    bool animator_ready_ = false;
 
     island::app::PerfOverlay overlay_;
     bool overlay_active_ = false;
 };
 
 App::~App() {
+    if (alive_) {
+        alive_->store(false);
+    }
+    for (ComponentEntry& entry : components_) {
+        if (entry.started && entry.component) {
+            entry.component->stop();
+        }
+        entry.started = false;
+    }
     if (timer_resolution_active_) {
         timeEndPeriod(1);
         timer_resolution_active_ = false;
@@ -212,6 +355,7 @@ App::~App() {
 int App::run(HINSTANCE instance, const AppOptions& options) {
     instance_ = instance;
     options_ = options;
+    alive_ = std::make_shared<std::atomic<bool>>(true);
     paths_ = island::core::Paths::resolve();
     island::core::init_logging(paths_.log_dir);
     spdlog::info("dynamic-island {} starting", island::core::version());
@@ -226,6 +370,9 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
     std::string error;
     island::core::ensure_directory(paths_.data_dir, error);
     island::core::ensure_directory(paths_.themes_dir, error);
+    island::core::ensure_directory(paths_.layouts_dir, error);
+    island::core::ensure_directory(paths_.notes_dir, error);
+    island::core::ensure_directory(paths_.cache_dir, error);
 
     // Seed the default theme so the user can edit it and hot reload works.
     const std::filesystem::path default_user_theme = paths_.themes_dir / "default.json";
@@ -249,9 +396,11 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
         spdlog::info("no settings file, writing defaults");
         save_settings();
     }
-
     if (options_.glass) {
         settings_.glass_mode = *options_.glass;
+    }
+    if (options_.mode) {
+        settings_.mode = *options_.mode;
     }
     if (options_.force_overlay) {
         settings_.performance_overlay = true;
@@ -262,6 +411,25 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
         theme_ = island::core::default_theme();
     }
     refresh_presentation();
+
+    // Load or seed the layouts for both modes.
+    for (const island::core::AppMode mode :
+         {island::core::AppMode::Island, island::core::AppMode::Bar}) {
+        const std::filesystem::path file = layout_file(paths_, mode);
+        island::core::Layout& target = layout_for(mode);
+        if (std::filesystem::exists(file, ec)) {
+            if (!island::core::load_layout_file(file, mode, target, error)) {
+                spdlog::error("layout load failed for {}: {}; using defaults",
+                              island::core::to_string(mode), error);
+                target = island::core::default_layout(mode);
+            }
+        } else {
+            target = island::core::default_layout(mode);
+            if (!island::core::save_layout_file(file, target, error)) {
+                spdlog::warn("could not seed layout: {}", error);
+            }
+        }
+    }
 
     if (!options_.no_autostart) {
         std::string autostart_error;
@@ -291,10 +459,7 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
 
     const UINT dpi = GetDpiForWindow(hwnd_);
     dpi_ = dpi > 0 ? static_cast<float>(dpi) : 96.0f;
-    update_geometry();
-
     window_->renderer()->set_font_family(to_wide(theme_.typography.family));
-    apply_capture_exclusion();
 
     island::ui::Window::Callbacks callbacks;
     callbacks.prepare = [this] {
@@ -304,26 +469,29 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
         }
         update_backdrop();
     };
-    callbacks.paint = [this](island::ui::Renderer& renderer, float dpi) { render(renderer, dpi); };
+    callbacks.paint = [this](island::ui::Renderer& renderer, float paint_dpi) {
+        render(renderer, paint_dpi);
+    };
     callbacks.key_down = [this](UINT vk) { on_key(vk); };
+    callbacks.character = [this](wchar_t ch) { on_char(ch); };
+    callbacks.mouse_down = [this](float x, float y) { on_mouse_down(x, y); };
+    callbacks.mouse_move = [this](float x, float y) { on_mouse_move(x, y); };
+    callbacks.mouse_up = [this](float x, float y) { on_mouse_up(x, y); };
+    callbacks.tick = [this] { on_frame(); };
     callbacks.message = [this](UINT message, WPARAM wparam, LPARAM lparam) {
         on_message(message, wparam, lparam);
     };
     window_->set_callbacks(std::move(callbacks));
 
-    const int initial_height = settings_.performance_overlay ? max_height_px_ : pill_height_px_;
-    window_->configure_surface(window_width_px_, initial_height, dpi_);
-    window_->show(window_x_, window_y_, window_width_px_, initial_height);
-    window_->focus();
-
+    create_components();
+    sync_components();
+    refresh_surface(false);
+    window_->show(window_x_, window_y_, window_width_px_, window_height_px_);
+    window_shown_ = true;
+    apply_capture_exclusion();
     if (settings_.performance_overlay) {
         apply_overlay_state();
-    }
-    if (options_.start_animating) {
-        set_animating(true);
-    }
-    if (options_.exit_after_ms > 0) {
-        SetTimer(hwnd_, kExitTimerId, static_cast<UINT>(options_.exit_after_ms), nullptr);
+        refresh_surface(false);
     }
 
     watcher_.start(paths_.data_dir, [this](const std::filesystem::path& changed) {
@@ -331,14 +499,38 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
         if (name.size() < 5 || name.compare(name.size() - 5, 5, L".json") != 0) {
             return;
         }
-        if (hwnd_ != nullptr) {
+        if (hwnd_ != nullptr && alive_ && alive_->load()) {
             PostMessageW(hwnd_, kMessageReload, 0, 0);
         }
     });
 
-    spdlog::info("window shown ({}, {}) {}x{} at {:.0f} dpi, glass mode {}", window_x_, window_y_,
-                 window_width_px_, initial_height, dpi_,
-                 island::core::to_string(settings_.glass_mode));
+    window_->focus();
+
+    if (options_.show_notification) {
+        show_notification(L"dynamic-island", L"Sample notification from dynamic-island", 60000);
+    }
+    if (options_.start_edit) {
+        set_edit_mode(true);
+    }
+    if (options_.start_animating) {
+        if (auto* timers = component("timers")) {
+            timers->activate();
+            for (ComponentEntry& entry : components_) {
+                if (entry.id == "timers") {
+                    update_due(entry);
+                }
+            }
+            refresh_surface(true);
+        }
+    }
+    if (options_.exit_after_ms > 0) {
+        SetTimer(hwnd_, kExitTimerId, static_cast<UINT>(options_.exit_after_ms), nullptr);
+    }
+
+    spdlog::info("surface shown mode {} glass {} in {}x{} px at {:.0f} dpi",
+                 island::core::to_string(settings_.mode),
+                 island::core::to_string(settings_.glass_mode), window_width_px_, window_height_px_,
+                 dpi_);
 
     const int result = window_->run_message_loop();
 
@@ -347,12 +539,297 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
         sampler_.stop();
         sampler_running_ = false;
     }
+    if (alive_) {
+        alive_->store(false);
+    }
+    for (ComponentEntry& entry : components_) {
+        if (entry.started && entry.component) {
+            entry.component->stop();
+        }
+        entry.started = false;
+    }
+    components_.clear();
     window_.reset();
     hwnd_ = nullptr;
     gfx_.reset();
     spdlog::info("dynamic-island exiting");
     island::core::shutdown_logging();
     return result;
+}
+
+void App::create_components() {
+    using namespace island::components;
+    components_.clear();
+    auto add = [this](std::unique_ptr<Component> instance) {
+        ComponentEntry entry;
+        entry.id = std::string(instance->id());
+        entry.component = std::move(instance);
+        components_.push_back(std::move(entry));
+    };
+    add(std::make_unique<ClockComponent>());
+    add(std::make_unique<MediaComponent>());
+    add(std::make_unique<SysmonComponent>());
+    add(std::make_unique<VolumeComponent>());
+    add(std::make_unique<BatteryComponent>());
+    add(std::make_unique<NotesComponent>());
+    add(std::make_unique<TimersComponent>());
+    add(std::make_unique<WorldClockComponent>());
+    add(std::make_unique<WeatherComponent>());
+    add(std::make_unique<LayoutComponent>());
+    add(std::make_unique<LauncherComponent>());
+}
+
+void App::sync_components() {
+    for (ComponentEntry& entry : components_) {
+        const bool enabled = settings_.component_enabled(entry.id);
+        if (enabled && !entry.started && entry.component) {
+            island::components::ComponentServices services;
+            services.data_dir = paths_.data_dir;
+            services.cache_dir = paths_.cache_dir;
+            services.request_redraw = [alive = alive_, hwnd = hwnd_] {
+                if (alive && alive->load() && hwnd != nullptr) {
+                    PostMessageW(hwnd, kMessageRedraw, 0, 0);
+                }
+            };
+            entry.component->start(std::move(services));
+            entry.started = true;
+            update_due(entry);
+        } else if (!enabled && entry.started && entry.component) {
+            entry.component->stop();
+            entry.started = false;
+            entry.due_ms = 0;
+            if (focused_id_ == entry.id) {
+                focused_id_.clear();
+            }
+        }
+    }
+    arm_component_timer();
+}
+
+void App::update_due(ComponentEntry& entry) {
+    if (!entry.started || !entry.component) {
+        entry.due_ms = 0;
+        return;
+    }
+    const int delay = entry.component->next_tick_ms();
+    entry.due_ms = delay > 0 ? GetTickCount64() + static_cast<uint64_t>(delay) : 0;
+}
+
+void App::arm_component_timer() {
+    if (hwnd_ == nullptr) {
+        return;
+    }
+    const uint64_t now = GetTickCount64();
+    uint64_t delay = 0;
+    bool has_delay = false;
+    auto consider = [&](uint64_t due) {
+        if (due == 0) {
+            return;
+        }
+        const uint64_t candidate = due > now ? due - now : 1;
+        if (!has_delay || candidate < delay) {
+            delay = candidate;
+            has_delay = true;
+        }
+    };
+    for (const ComponentEntry& entry : components_) {
+        if (entry.started) {
+            consider(entry.due_ms);
+        }
+    }
+    if (notification_active_) {
+        consider(notification_until_ms_);
+    }
+    if (has_delay) {
+        const UINT interval = static_cast<UINT>(std::clamp<uint64_t>(delay, 1, 3600000));
+        SetTimer(hwnd_, kComponentTimerId, interval, nullptr);
+    } else {
+        KillTimer(hwnd_, kComponentTimerId);
+    }
+}
+
+void App::on_component_tick() {
+    const uint64_t now = GetTickCount64();
+    bool changed = false;
+    for (ComponentEntry& entry : components_) {
+        if (entry.started && entry.due_ms != 0 && now >= entry.due_ms && entry.component) {
+            entry.component->tick();
+            update_due(entry);
+            changed = true;
+        }
+    }
+    if (notification_active_ && now >= notification_until_ms_) {
+        notification_active_ = false;
+        changed = true;
+    }
+    if (changed) {
+        refresh_surface(true);
+    } else {
+        arm_component_timer();
+    }
+}
+
+island::components::Component* App::component(const std::string& id) {
+    for (ComponentEntry& entry : components_) {
+        if (entry.id == id && entry.started && entry.component) {
+            return entry.component.get();
+        }
+    }
+    return nullptr;
+}
+
+std::vector<island::components::Snapshot> App::live_activities() {
+    std::vector<island::components::Snapshot> result;
+    for (ComponentEntry& entry : components_) {
+        if (!entry.started || !entry.component || !entry.component->live_activity()) {
+            continue;
+        }
+        result.push_back(entry.component->activity());
+        if (result.size() >= 3) {
+            break;
+        }
+    }
+    return result;
+}
+
+std::vector<std::string> App::visible_component_ids() {
+    std::vector<std::string> ids;
+    const island::core::Layout& layout = layout_for(settings_.mode);
+    for (const island::core::LayoutSlot& slot : layout.slots) {
+        if (settings_.component_enabled(slot.id)) {
+            for (const ComponentEntry& entry : components_) {
+                if (entry.id == slot.id && entry.started) {
+                    ids.push_back(slot.id);
+                    break;
+                }
+            }
+        }
+    }
+    return ids;
+}
+
+float App::monitor_width_dip() const {
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    const HMONITOR handle = hwnd_ != nullptr
+                                ? MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST)
+                                : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (GetMonitorInfoW(handle, &monitor)) {
+        const float width_px = static_cast<float>(monitor.rcMonitor.right - monitor.rcMonitor.left);
+        return width_px * 96.0f / std::max(1.0f, dpi_);
+    }
+    return 1920.0f;
+}
+
+island::shell::SurfaceInput App::make_surface_input() {
+    island::shell::SurfaceInput input;
+    input.mode = settings_.mode;
+    input.edit_mode = edit_mode_;
+    input.notification = notification_active_;
+    input.bar_position = settings_.bar_notification_position;
+    input.live_activities = static_cast<int>(live_activities().size());
+    input.monitor_width = monitor_width_dip();
+    input.island_edit_height =
+        island::shell::island_edit_height(layout_for(island::core::AppMode::Island));
+    input.launcher = launcher_open_;
+    input.panel = island_panel_open_;
+    input.island_radius = effective_theme_.radius.island;
+    input.bar_radius = effective_theme_.radius.bar;
+    input.card_radius = effective_theme_.radius.card;
+    input.panel_radius = effective_theme_.radius.panel;
+    return input;
+}
+
+void App::refresh_surface(bool allow_animation) {
+    if (window_ == nullptr) {
+        return;
+    }
+    const island::shell::SurfaceLayout target =
+        island::shell::compute_surface(make_surface_input());
+    if (!animator_ready_) {
+        animator_.snap(target);
+        animator_ready_ = true;
+        update_window_geometry(target);
+    } else if (!surface_equal(animator_.target(), target)) {
+        if (allow_animation && animations_on_) {
+            const double duration = std::max(60, effective_theme_.motion.medium_ms) / 1000.0;
+            animator_.begin(animator_.current(), target, now_seconds(), duration);
+            window_->set_animating(true);
+        } else {
+            animator_.snap(target);
+            if (window_->animating()) {
+                window_->set_animating(false);
+            }
+            update_window_geometry(animator_.current());
+        }
+    } else {
+        update_window_geometry(animator_.current());
+    }
+    window_->request_redraw();
+    arm_component_timer();
+}
+
+void App::on_frame() {
+    if (!animator_.active()) {
+        if (window_ != nullptr && window_->animating()) {
+            window_->set_animating(false);
+        }
+        return;
+    }
+    const island::shell::SurfaceLayout layout = animator_.sample(now_seconds());
+    update_window_geometry(layout);
+    if (!animator_.active() && window_ != nullptr && window_->animating()) {
+        window_->set_animating(false);
+    }
+}
+
+void App::update_window_geometry(const island::shell::SurfaceLayout& surface) {
+    if (window_ == nullptr) {
+        return;
+    }
+    const float scale = dpi_ / 96.0f;
+    const float extra = settings_.performance_overlay ? kOverlayExtraHeight : 0.0f;
+    const int width_px = std::max(1, static_cast<int>(std::lround(surface.width * scale)));
+    const int height_px =
+        std::max(1, static_cast<int>(std::lround((surface.height + extra) * scale)));
+
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    const HMONITOR handle = hwnd_ != nullptr
+                                ? MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST)
+                                : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    RECT monitor_rect{};
+    if (GetMonitorInfoW(handle, &monitor)) {
+        monitor_rect = monitor.rcMonitor;
+    } else {
+        monitor_rect = RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    }
+    int x = monitor_rect.left;
+    int y = monitor_rect.top;
+    if (settings_.mode == island::core::AppMode::Island) {
+        const float monitor_width = static_cast<float>(monitor_rect.right - monitor_rect.left);
+        x = monitor_rect.left +
+            static_cast<int>(std::lround((monitor_width - surface.main.width() * scale) * 0.5f -
+                                         surface.main.left * scale));
+        y = monitor_rect.top +
+            static_cast<int>(std::lround(island::shell::kIslandTopMargin * scale));
+    }
+    if (x == window_x_ && y == window_y_ && width_px == window_width_px_ &&
+        height_px == window_height_px_ && window_shown_) {
+        return;
+    }
+    const bool size_changed = width_px != window_width_px_ || height_px != window_height_px_;
+    spdlog::debug("window geometry {}x{} px at ({}, {})", width_px, height_px, x, y);
+    window_x_ = x;
+    window_y_ = y;
+    window_width_px_ = width_px;
+    window_height_px_ = height_px;
+    SetWindowPos(hwnd_, nullptr, x, y, width_px, height_px, SWP_NOZORDER | SWP_NOACTIVATE);
+    window_->configure_surface(width_px, height_px, dpi_);
+    if (size_changed) {
+        backdrop_primed_ = false;
+        backdrop_fresh_ = false;
+    }
 }
 
 void App::refresh_presentation() {
@@ -420,7 +897,6 @@ void App::apply_capture_exclusion() {
             started = true;
             spdlog::info("live glass backdrop capture active");
         } else {
-            // Keep the window visible to screenshots while only a flat tint is shown.
             SetWindowDisplayAffinity(hwnd_, WDA_NONE);
             capture_excluded_ = false;
             backdrop_primed_ = false;
@@ -437,7 +913,6 @@ void App::set_glass_timer_interval(UINT interval_ms) {
     }
     const bool need_resolution = interval_ms < 1000;
     if (need_resolution && !timer_resolution_active_) {
-        // 1 ms timer resolution keeps the 33 ms glass check at 30 FPS or more.
         timeBeginPeriod(1);
         timer_resolution_active_ = true;
     } else if (!need_resolution && timer_resolution_active_) {
@@ -471,15 +946,13 @@ void App::update_glass_timer(bool restart_fast) {
     }
     if (glass_timer_ms_ == 0) {
         last_glass_frame_seconds_ = now_seconds();
-        set_glass_timer_interval(desktop_capture_.active() ? kGlassFastTimerMs
-                                                           : kGlassSlowTimerMs);
+        set_glass_timer_interval(desktop_capture_.active() ? kGlassFastTimerMs : kGlassSlowTimerMs);
     }
 }
 
 int App::glass_pad_px(const island::core::Theme& theme) const {
     int pad = static_cast<int>(std::ceil(theme.glass.blur_radius * 1.5f * dpi_ / 96.0f));
     if (settings_.glass_mode == island::core::GlassMode::Liquid) {
-        // The lens samples outside the shape, so it needs a ring even when the blur is small.
         const float max_radius = std::max(theme.radius.island, theme.radius.card);
         pad = std::max(pad,
                        island::ui::liquid_glass_pad_px(max_radius, theme.glass.refraction, dpi_));
@@ -495,14 +968,12 @@ void App::on_glass_tick() {
         return;
     }
     if (!desktop_capture_.active()) {
-        // Capture was lost (lock screen, display change, driver reset): try again on the slow tick.
         apply_capture_exclusion();
         if (!desktop_capture_.active()) {
             set_glass_timer_interval(kGlassSlowTimerMs);
             return;
         }
     }
-    // While the island animates, the frame timer already updates the backdrop every frame.
     if (!window_->animating()) {
         if (update_backdrop()) {
             backdrop_fresh_ = true;
@@ -528,8 +999,6 @@ bool App::update_backdrop() {
     const island::platform::CompositionSurface* surface = window_->surface();
     const RECT rect{window_x_, window_y_, window_x_ + surface->width_px(),
                     window_y_ + surface->height_px()};
-    // Pad the capture so the blur has real pixels beyond every surface edge. Without it the Gaussian
-    // kernel is cut off at the edges and the blur looks weaker there.
     const int pad = glass_pad_px(effective_theme_);
     const RECT padded{rect.left - pad, rect.top - pad, rect.right + pad, rect.bottom + pad};
     RECT capture_rect = padded;
@@ -546,10 +1015,9 @@ bool App::update_backdrop() {
         return false;
     }
     auto expand = [&](const island::platform::ScreenCapture& raw) {
-        return island::platform::expand_screen_capture(raw, capture_rect.left - padded.left,
-                                                       capture_rect.top - padded.top,
-                                                       padded.right - capture_rect.right,
-                                                       padded.bottom - capture_rect.bottom);
+        return island::platform::expand_screen_capture(
+            raw, capture_rect.left - padded.left, capture_rect.top - padded.top,
+            padded.right - capture_rect.right, padded.bottom - capture_rect.bottom);
     };
     island::platform::ScreenCapture frame;
     if (desktop_capture_.capture_rect(capture_rect, frame) && frame.valid()) {
@@ -565,7 +1033,6 @@ bool App::update_backdrop() {
         window_->renderer()->clear_backdrop();
         return false;
     }
-    // No new desktop frame yet (static desktop): take one GDI snapshot to prime the backdrop.
     if (!backdrop_primed_) {
         const island::platform::ScreenCapture snapshot =
             island::platform::capture_screen_rect(capture_rect);
@@ -580,24 +1047,6 @@ bool App::update_backdrop() {
     return false;
 }
 
-void App::update_geometry() {
-    const float scale = dpi_ / 96.0f;
-    window_width_px_ = static_cast<int>(std::lround(kPillWidth * scale));
-    pill_height_px_ = static_cast<int>(std::lround(kPillHeight * scale));
-    max_height_px_ = static_cast<int>(std::lround(kOverlayTotalHeight * scale));
-
-    MONITORINFO monitor{};
-    monitor.cbSize = sizeof(monitor);
-    if (GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &monitor)) {
-        const RECT& work = monitor.rcMonitor;
-        window_x_ = work.left + (work.right - work.left - window_width_px_) / 2;
-        window_y_ = work.top + static_cast<int>(std::lround(8.0f * scale));
-    } else {
-        window_x_ = (GetSystemMetrics(SM_CXSCREEN) - window_width_px_) / 2;
-        window_y_ = 8;
-    }
-}
-
 void App::save_settings() {
     std::string error;
     if (!island::core::save_settings(paths_.settings_file, settings_, error)) {
@@ -605,18 +1054,17 @@ void App::save_settings() {
     }
 }
 
+void App::save_layout(island::core::AppMode mode) {
+    std::string error;
+    if (!island::core::save_layout_file(layout_file(paths_, mode), layout_for(mode), error)) {
+        spdlog::error("layout save failed: {}", error);
+    } else {
+        spdlog::info("layout saved for {}", island::core::to_string(mode));
+    }
+}
+
 void App::apply_overlay_state() {
     const bool show = settings_.performance_overlay;
-    if (window_ != nullptr && hwnd_ != nullptr) {
-        const int height = show ? max_height_px_ : pill_height_px_;
-        if (window_->surface() != nullptr && window_->surface()->height_px() != height) {
-            backdrop_primed_ = false;
-            backdrop_fresh_ = false;
-        }
-        SetWindowPos(hwnd_, nullptr, window_x_, window_y_, window_width_px_, height,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-        window_->configure_surface(window_width_px_, height, dpi_);
-    }
     if (show) {
         if (!overlay_active_) {
             overlay_.reset();
@@ -642,77 +1090,466 @@ void App::apply_overlay_state() {
             overlay_.reset();
         }
     }
+    refresh_surface(false);
+}
+
+void App::set_edit_mode(bool edit) {
+    if (edit_mode_ == edit) {
+        return;
+    }
+    edit_mode_ = edit;
+    drag_mode_ = DragMode::None;
+    if (edit_mode_) {
+        island_panel_open_ = false;
+        notification_active_ = false;
+        if (launcher_open_) {
+            close_launcher();
+        }
+    }
+    refresh_surface(true);
+}
+
+void App::toggle_mode() {
+    settings_.mode = settings_.mode == island::core::AppMode::Island
+                         ? island::core::AppMode::Bar
+                         : island::core::AppMode::Island;
+    edit_mode_ = false;
+    island_panel_open_ = false;
+    drag_mode_ = DragMode::None;
+    focused_id_.clear();
+    save_settings();
+    refresh_surface(false);
+    spdlog::info("mode -> {}", island::core::to_string(settings_.mode));
+}
+
+void App::cycle_bar_position() {
+    switch (settings_.bar_notification_position) {
+    case island::core::BarNotificationPosition::Center:
+        settings_.bar_notification_position = island::core::BarNotificationPosition::Left;
+        break;
+    case island::core::BarNotificationPosition::Left:
+        settings_.bar_notification_position = island::core::BarNotificationPosition::Right;
+        break;
+    case island::core::BarNotificationPosition::Right:
+        settings_.bar_notification_position = island::core::BarNotificationPosition::Center;
+        break;
+    }
+    save_settings();
+    refresh_surface(true);
+    spdlog::info("bar notification position -> {}",
+                 island::core::to_string(settings_.bar_notification_position));
+}
+
+void App::show_notification(const std::wstring& title, const std::wstring& body, int duration_ms) {
+    notification_title_ = title;
+    notification_body_ = body;
+    notification_active_ = true;
+    notification_until_ms_ = GetTickCount64() + static_cast<uint64_t>(std::max(1, duration_ms));
+    if (edit_mode_) {
+        edit_mode_ = false;
+    }
+    refresh_surface(true);
+}
+
+void App::hide_notification() {
+    if (!notification_active_) {
+        return;
+    }
+    notification_active_ = false;
+    refresh_surface(true);
+}
+
+void App::rebuild_launcher_actions() {
+    launcher_actions_.clear();
+    auto append = [this](island::components::Component* c) {
+        if (c == nullptr) {
+            return;
+        }
+        for (island::components::Action& action : c->actions()) {
+            if (launcher_actions_.size() >= 250) {
+                break;
+            }
+            launcher_actions_.push_back(std::move(action));
+        }
+    };
+    // App shortcuts first (launcher component), then actions of every enabled component.
+    append(component("launcher"));
+    for (const std::string& id : visible_component_ids()) {
+        if (id != "launcher") {
+            append(component(id));
+        }
+    }
+    launcher_selected_ = 0;
+    update_launcher_matches();
+}
+
+void App::update_launcher_matches() {
+    launcher_matches_.clear();
+    std::wstring query = launcher_query_;
+    std::transform(query.begin(), query.end(), query.begin(),
+                   [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+    for (std::size_t i = 0; i < launcher_actions_.size(); ++i) {
+        if (query.empty()) {
+            launcher_matches_.push_back(i);
+        } else {
+            std::wstring title = launcher_actions_[i].title;
+            std::wstring subtitle = launcher_actions_[i].subtitle;
+            std::transform(title.begin(), title.end(), title.begin(),
+                           [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+            std::transform(subtitle.begin(), subtitle.end(), subtitle.begin(),
+                           [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+            if (title.find(query) != std::wstring::npos ||
+                subtitle.find(query) != std::wstring::npos) {
+                launcher_matches_.push_back(i);
+            }
+        }
+    }
+    if (launcher_selected_ >= static_cast<int>(launcher_matches_.size())) {
+        launcher_selected_ = std::max(0, static_cast<int>(launcher_matches_.size()) - 1);
+    }
+}
+
+void App::open_launcher() {
+    launcher_open_ = true;
+    launcher_query_.clear();
+    notification_active_ = false;
+    rebuild_launcher_actions();
+    refresh_surface(true);
+}
+
+void App::close_launcher() {
+    if (!launcher_open_) {
+        return;
+    }
+    launcher_open_ = false;
+    launcher_query_.clear();
+    refresh_surface(true);
+}
+
+void App::run_launcher_selected() {
+    if (launcher_matches_.empty() || launcher_selected_ < 0 ||
+        launcher_selected_ >= static_cast<int>(launcher_matches_.size())) {
+        return;
+    }
+    const std::size_t index = launcher_matches_[static_cast<std::size_t>(launcher_selected_)];
+    auto run = launcher_actions_[index].run;
+    close_launcher();
+    if (run) {
+        run();
+    }
+}
+
+void App::cycle_focus() {
+    const std::vector<std::string> ids = visible_component_ids();
+    if (ids.empty()) {
+        focused_id_.clear();
+        return;
+    }
+    auto it = std::find(ids.begin(), ids.end(), focused_id_);
+    if (it == ids.end() || std::next(it) == ids.end()) {
+        focused_id_ = ids.front();
+    } else {
+        focused_id_ = *std::next(it);
+    }
     if (window_ != nullptr) {
         window_->request_redraw();
     }
 }
 
-void App::set_animating(bool animating) {
-    if (window_ == nullptr || window_->animating() == animating) {
+void App::render_edit_slots(island::ui::Renderer& renderer,
+                            const island::shell::SurfaceLayout& surface,
+                            const island::components::ViewStyle& style) {
+    const island::core::Layout& layout = layout_for(settings_.mode);
+    const bool in_island = settings_.mode == island::core::AppMode::Island;
+    const island::core::ColorSet& colors = effective_theme_.colors(dark_variant_);
+    for (const island::core::LayoutSlot& slot : layout.slots) {
+        island::components::Component* c = component(slot.id);
+        if (c == nullptr) {
+            continue;
+        }
+        const island::ui::RectF rect =
+            island::shell::slot_rect(slot, surface.width, in_island, surface.main);
+        const bool focused = slot.id == focused_id_;
+        renderer.fill_squircle(
+            rect, effective_theme_.radius.control, effective_theme_.squircle_exponent,
+            with_alpha(focused ? colors.accent : colors.separator, focused ? 0.30f : 0.22f));
+        c->render(renderer, rect, style);
+        const float handle = 8.0f;
+        const island::ui::RectF corner{rect.right - handle - 2.0f, rect.bottom - handle - 2.0f,
+                                       rect.right - 2.0f, rect.bottom - 2.0f};
+        renderer.fill_squircle(corner, 2.0f, effective_theme_.squircle_exponent, colors.accent);
+    }
+}
+
+void App::render_notification(island::ui::Renderer& renderer, const island::ui::RectF& content,
+                              const island::components::ViewStyle& style) {
+    const island::core::ColorSet& colors = effective_theme_.colors(dark_variant_);
+    const float pad = effective_theme_.spacing.sm;
+    const float icon_size = 20.0f;
+    const island::ui::RectF icon_rect{content.left + pad, content.top + pad,
+                                      content.left + pad + icon_size,
+                                      content.top + pad + icon_size};
+    renderer.draw_symbol(L"\uEA8F", icon_rect, 16.0f, colors.accent);
+    const float text_left = icon_rect.right + pad;
+    const bool two_lines = content.height() >= 56.0f;
+    if (two_lines) {
+        const float half = content.height() * 0.5f;
+        renderer.draw_text(notification_title_,
+                           island::ui::RectF{text_left, content.top + pad - 2.0f,
+                                             content.right - pad, content.top + half + 2.0f},
+                           effective_theme_.typography.title_size,
+                           effective_theme_.typography.title_weight, colors.text);
+        renderer.draw_text(notification_body_,
+                           island::ui::RectF{text_left, content.top + half - 2.0f,
+                                             content.right - pad, content.bottom - pad},
+                           effective_theme_.typography.caption_size,
+                           effective_theme_.typography.weight, colors.text_muted);
+    } else {
+        renderer.draw_text(
+            notification_title_,
+            island::ui::RectF{text_left, content.top, content.right - pad, content.bottom},
+            effective_theme_.typography.body_size, effective_theme_.typography.title_weight,
+            colors.text);
+    }
+    (void)style;
+}
+
+void App::render_launcher(island::ui::Renderer& renderer, const island::ui::RectF& content,
+                          const island::components::ViewStyle& style) {
+    (void)style;
+    const island::core::ColorSet& colors = effective_theme_.colors(dark_variant_);
+    const float pad = effective_theme_.spacing.md;
+    const float row_height = 28.0f;
+    const island::ui::RectF query_rect{content.left + pad, content.top + 6.0f, content.right - pad,
+                                       content.top + 32.0f};
+    const std::wstring query_text =
+        launcher_query_.empty() ? L"Search apps and actions" : launcher_query_;
+    renderer.draw_text(query_text, query_rect, effective_theme_.typography.body_size,
+                       effective_theme_.typography.weight,
+                       launcher_query_.empty() ? colors.text_muted : colors.text);
+    renderer.fill_squircle(island::ui::RectF{content.left + pad, content.top + 34.0f,
+                                             content.right - pad, content.top + 35.0f},
+                           0.5f, effective_theme_.squircle_exponent, colors.separator);
+
+    const int max_rows = std::max(1, static_cast<int>((content.height() - 44.0f) / row_height));
+    if (launcher_matches_.empty()) {
+        renderer.draw_text(L"No results",
+                           island::ui::RectF{content.left + pad, content.top + 42.0f,
+                                             content.right - pad, content.top + 70.0f},
+                           effective_theme_.typography.caption_size,
+                           effective_theme_.typography.weight, colors.text_muted);
         return;
     }
-    if (animating && !animations_on_) {
-        spdlog::info("animation off: Windows animations are disabled");
-        return;
-    }
-    if (animating) {
-        animation_start_seconds_ = now_seconds();
-    }
-    window_->set_animating(animating);
-    if (!animating) {
-        overlay_.reset_frames();
+    const int first =
+        std::clamp(launcher_selected_ - max_rows + 1, 0,
+                   std::max(0, static_cast<int>(launcher_matches_.size()) - max_rows));
+    int row = 0;
+    for (int i = first; i < static_cast<int>(launcher_matches_.size()) && row < max_rows;
+         ++i, ++row) {
+        const island::components::Action& action = launcher_actions_[launcher_matches_[i]];
+        const float top = content.top + 40.0f + static_cast<float>(row) * row_height;
+        const island::ui::RectF row_rect{content.left + 6.0f, top, content.right - 6.0f,
+                                         top + row_height - 2.0f};
+        if (i == launcher_selected_) {
+            renderer.fill_squircle(row_rect, effective_theme_.radius.control,
+                                   effective_theme_.squircle_exponent,
+                                   with_alpha(colors.accent, 0.28f));
+        }
+        const island::ui::RectF title_rect{row_rect.left + 8.0f, row_rect.top,
+                                           row_rect.right - 8.0f, row_rect.bottom};
+        renderer.draw_text(action.title, title_rect, effective_theme_.typography.body_size,
+                           effective_theme_.typography.weight, colors.text);
+        if (!action.subtitle.empty()) {
+            renderer.draw_text(action.subtitle, title_rect,
+                               effective_theme_.typography.caption_size,
+                               effective_theme_.typography.weight, colors.text_muted,
+                               island::ui::TextAlign::Right);
+        }
     }
 }
 
 void App::render(island::ui::Renderer& renderer, float dpi) {
-    (void)dpi;
     const double now = now_seconds();
     overlay_.note_frame(now);
 
+    const island::shell::SurfaceLayout& surface = animator_.current();
     const island::core::ColorSet& colors = effective_theme_.colors(dark_variant_);
-    const island::ui::RectF pill{0.0f, 0.0f, kPillWidth, kPillHeight};
-    renderer.draw_squircle_glass(pill, effective_theme_.radius.island,
-                                 effective_theme_.squircle_exponent, effective_theme_,
+    const float exponent = effective_theme_.squircle_exponent;
+    const bool island_mode = settings_.mode == island::core::AppMode::Island;
+
+    renderer.draw_squircle_glass(surface.main, surface.main_radius, exponent, effective_theme_,
                                  dark_variant_, settings_.glass_mode);
-
-    const float padding = effective_theme_.spacing.lg;
-    const island::ui::RectF title_rect{padding, 9.0f, 292.0f, 33.0f};
-    renderer.draw_text(L"dynamic-island", title_rect, effective_theme_.typography.title_size,
-                       effective_theme_.typography.title_weight, colors.text);
-
-    const std::wstring caption = L"v" + to_wide(island::core::version()) + L"  \u00B7  Glass: " +
-                                 to_wide(island::core::to_string(settings_.glass_mode)) +
-                                 L"  \u00B7  Theme: " + to_wide(theme_.name);
-    const island::ui::RectF caption_rect{padding, 32.0f, 296.0f, 53.0f};
-    renderer.draw_text(caption, caption_rect, effective_theme_.typography.caption_size,
-                       effective_theme_.typography.weight, colors.text_muted);
-
-    // Small accent dot. It moves only while the test animation runs.
-    float dot_x = 322.0f;
-    if (window_ != nullptr && window_->animating()) {
-        const float seconds = static_cast<float>(now - animation_start_seconds_);
-        float phase = std::fmod(seconds * 0.6f, 1.0f);
-        float triangle = phase < 0.5f ? phase * 2.0f : 2.0f - phase * 2.0f;
-        dot_x = 304.0f + triangle * 32.0f;
+    if (!island_mode && surface.show_notification) {
+        renderer.draw_squircle_glass(surface.notification, surface.notification_radius, exponent,
+                                     effective_theme_, dark_variant_, settings_.glass_mode);
     }
-    renderer.draw_dot(island::ui::PointF{dot_x, 32.0f}, 4.0f, colors.accent);
+
+    const std::vector<island::components::Snapshot> activities = live_activities();
+    for (const island::ui::RectF& shape : surface.detached) {
+        renderer.draw_squircle_glass(shape, shape.width() * 0.5f, exponent, effective_theme_,
+                                     dark_variant_, settings_.glass_mode);
+    }
+    for (std::size_t i = 0; i < surface.detached.size(); ++i) {
+        const std::size_t activity_index = i + 1;
+        if (activity_index >= activities.size()) {
+            break;
+        }
+        const island::ui::RectF& shape = surface.detached[i];
+        renderer.draw_symbol(activities[activity_index].symbol, shape, 14.0f, colors.text);
+    }
+
+    island::components::ViewStyle style{effective_theme_, dark_variant_, dpi};
+
+    if (island_mode) {
+        if (edit_mode_) {
+            render_edit_slots(renderer, surface, style);
+        } else if (launcher_open_) {
+            render_launcher(renderer, surface.notification, style);
+        } else if (notification_active_) {
+            render_notification(renderer, surface.notification, style);
+        } else if (!activities.empty()) {
+            const auto& primary = activities.front();
+            const island::ui::RectF content{
+                surface.notification.left, surface.notification.top + 2.0f,
+                surface.notification.right, surface.notification.bottom};
+            island::components::render_chip(renderer, content, style, primary, false);
+        } else if (island_panel_open_) {
+            render_edit_slots(renderer, surface, style);
+        } else {
+            // Compact island: the clock in the pill.
+            std::wstring time = L"dynamic-island";
+            if (island::components::Component* clock = component("clock")) {
+                time = clock->snapshot().value;
+            }
+            renderer.draw_text(time, surface.main, effective_theme_.typography.title_size,
+                               effective_theme_.typography.title_weight, colors.text,
+                               island::ui::TextAlign::Center);
+        }
+    } else {
+        if (edit_mode_) {
+            render_edit_slots(renderer, surface, style);
+        } else {
+            const island::core::Layout& layout = layout_for(island::core::AppMode::Bar);
+            for (const island::core::LayoutSlot& slot : layout.slots) {
+                island::components::Component* c = component(slot.id);
+                if (c == nullptr) {
+                    continue;
+                }
+                const island::ui::RectF rect =
+                    island::shell::slot_rect(slot, surface.width, false, surface.main);
+                if (slot.id == focused_id_) {
+                    renderer.fill_squircle(rect, effective_theme_.radius.control, exponent,
+                                           with_alpha(colors.accent, 0.20f));
+                }
+                c->render(renderer, rect, style);
+            }
+        }
+        if (surface.show_notification) {
+            if (launcher_open_) {
+                render_launcher(renderer, surface.notification, style);
+            } else {
+                render_notification(renderer, surface.notification, style);
+            }
+        }
+    }
 
     if (settings_.performance_overlay) {
-        const island::ui::RectF panel{8.0f, 68.0f, 352.0f, 112.0f};
-        renderer.draw_squircle_glass(panel, effective_theme_.radius.card,
-                                     effective_theme_.squircle_exponent, effective_theme_,
-                                     dark_variant_, settings_.glass_mode);
-        renderer.draw_text(overlay_.line1(), island::ui::RectF{20.0f, 71.0f, 340.0f, 91.0f},
+        const island::ui::RectF panel{8.0f, surface.height + 6.0f, surface.width - 8.0f,
+                                      surface.height + 46.0f};
+        renderer.draw_squircle_glass(panel, effective_theme_.radius.card, exponent,
+                                     effective_theme_, dark_variant_, settings_.glass_mode);
+        renderer.draw_text(overlay_.line1(),
+                           island::ui::RectF{panel.left + 12.0f, panel.top + 2.0f,
+                                             panel.right - 12.0f, panel.top + 20.0f},
                            effective_theme_.typography.body_size,
                            effective_theme_.typography.title_weight, colors.text);
-        renderer.draw_text(overlay_.line2(), island::ui::RectF{20.0f, 91.0f, 340.0f, 109.0f},
+        renderer.draw_text(overlay_.line2(),
+                           island::ui::RectF{panel.left + 12.0f, panel.top + 20.0f,
+                                             panel.right - 12.0f, panel.bottom - 2.0f},
                            effective_theme_.typography.caption_size,
                            effective_theme_.typography.weight, colors.text_muted);
     }
 }
 
 void App::on_key(UINT vk) {
+    if (launcher_open_) {
+        switch (vk) {
+        case VK_ESCAPE:
+            close_launcher();
+            return;
+        case VK_RETURN:
+            run_launcher_selected();
+            return;
+        case VK_UP:
+            if (!launcher_matches_.empty()) {
+                launcher_selected_ = std::max(0, launcher_selected_ - 1);
+                window_->request_redraw();
+            }
+            return;
+        case VK_DOWN:
+            if (!launcher_matches_.empty()) {
+                launcher_selected_ = std::min(static_cast<int>(launcher_matches_.size()) - 1,
+                                              launcher_selected_ + 1);
+                window_->request_redraw();
+            }
+            return;
+        default:
+            return; // keys reach the query through WM_CHAR; shortcuts are off while open
+        }
+    }
+
+    if (!focused_id_.empty()) {
+        island::components::Component* c = component(focused_id_);
+        if (c == nullptr) {
+            focused_id_.clear();
+        } else {
+            switch (vk) {
+            case VK_TAB:
+                cycle_focus();
+                return;
+            case VK_RETURN:
+                if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) {
+                    c->secondary();
+                } else {
+                    c->activate();
+                }
+                for (ComponentEntry& entry : components_) {
+                    if (entry.id == focused_id_) {
+                        update_due(entry);
+                    }
+                }
+                refresh_surface(true);
+                return;
+            case VK_ESCAPE:
+                focused_id_.clear();
+                window_->request_redraw();
+                return;
+            case VK_SHIFT:
+                return;
+            default:
+                return; // other keys go to the focused component through WM_CHAR
+            }
+        }
+    }
+
     switch (vk) {
+    case VK_ESCAPE:
+        if (edit_mode_) {
+            set_edit_mode(false);
+        } else if (island_panel_open_) {
+            island_panel_open_ = false;
+            refresh_surface(true);
+        } else if (notification_active_) {
+            hide_notification();
+        } else {
+            window_->quit();
+        }
+        break;
+    case VK_TAB:
+        cycle_focus();
+        break;
+    case VK_RETURN:
+        break;
     case '1':
     case '2':
     case '3': {
@@ -737,19 +1574,184 @@ void App::on_key(UINT vk) {
         apply_overlay_state();
         break;
     }
-    case VK_SPACE: {
-        const bool next = !(window_ != nullptr && window_->animating());
-        set_animating(next);
-        spdlog::info("animation -> {}",
-                     (window_ != nullptr && window_->animating()) ? "on" : "off");
+    case 'M':
+        toggle_mode();
+        break;
+    case 'E':
+        set_edit_mode(!edit_mode_);
+        break;
+    case 'C':
+        cycle_bar_position();
+        break;
+    case 'F':
+        if (notification_active_) {
+            hide_notification();
+        } else {
+            show_notification(L"dynamic-island", L"Sample notification from dynamic-island", 5000);
+        }
+        break;
+    case 'K':
+        if (launcher_open_) {
+            close_launcher();
+        } else {
+            open_launcher();
+        }
+        break;
+    case 'P': {
+        if (island::components::Component* media = component("media")) {
+            media->activate();
+        }
         break;
     }
-    case VK_ESCAPE:
-        window_->quit();
-        break;
     default:
         break;
     }
+}
+
+void App::on_char(wchar_t ch) {
+    if (launcher_open_) {
+        if (ch == L'\b') {
+            if (!launcher_query_.empty()) {
+                launcher_query_.pop_back();
+                update_launcher_matches();
+                window_->request_redraw();
+            }
+        } else if (ch >= 32) {
+            launcher_query_.push_back(ch);
+            update_launcher_matches();
+            window_->request_redraw();
+        }
+        return;
+    }
+    if (!focused_id_.empty()) {
+        island::components::Component* c = component(focused_id_);
+        if (c != nullptr && c->handle_key(ch)) {
+            for (ComponentEntry& entry : components_) {
+                if (entry.id == focused_id_) {
+                    update_due(entry);
+                }
+            }
+            refresh_surface(true);
+        }
+    }
+}
+
+void App::on_mouse_down(float x, float y) {
+    if (window_ == nullptr) {
+        return;
+    }
+    const island::shell::SurfaceLayout& surface = animator_.current();
+    const bool island_mode = settings_.mode == island::core::AppMode::Island;
+    const bool slots_visible = edit_mode_ || !island_mode ||
+                               (island_panel_open_ && !launcher_open_ && !notification_active_);
+    if (slots_visible) {
+        island::core::Layout& layout = layout_for(settings_.mode);
+        for (std::size_t i = 0; i < layout.slots.size(); ++i) {
+            const island::core::LayoutSlot& slot = layout.slots[i];
+            if (!settings_.component_enabled(slot.id)) {
+                continue;
+            }
+            const island::ui::RectF rect =
+                island::shell::slot_rect(slot, surface.width, island_mode, surface.main);
+            if (!rect_contains(rect, x, y)) {
+                continue;
+            }
+            if (edit_mode_) {
+                const bool corner = x >= rect.right - 20.0f && y >= rect.bottom - 20.0f;
+                drag_mode_ = corner ? DragMode::Resize : DragMode::Move;
+                drag_slot_ = i;
+                drag_start_ = island::ui::PointF{x, y};
+                drag_initial_ = slot;
+                focused_id_ = slot.id;
+                window_->request_redraw();
+                return;
+            }
+            focused_id_ = slot.id;
+            if (slot.id == "launcher") {
+                open_launcher();
+            } else if (slot.id != "notes") {
+                if (island::components::Component* c = component(slot.id)) {
+                    c->activate();
+                }
+                for (ComponentEntry& entry : components_) {
+                    if (entry.id == slot.id) {
+                        update_due(entry);
+                    }
+                }
+                refresh_surface(true);
+            } else {
+                window_->request_redraw();
+            }
+            return;
+        }
+    }
+    if (island_mode && !edit_mode_ && !launcher_open_ && !notification_active_) {
+        // Clicking the island body opens or closes the component panel.
+        if (rect_contains(surface.main, x, y)) {
+            island_panel_open_ = !island_panel_open_;
+            focused_id_.clear();
+            refresh_surface(true);
+            return;
+        }
+    }
+    if (focused_id_.empty() == false && !edit_mode_) {
+        focused_id_.clear();
+        window_->request_redraw();
+    }
+}
+
+void App::on_mouse_move(float x, float y) {
+    if (drag_mode_ == DragMode::None || window_ == nullptr) {
+        return;
+    }
+    island::core::Layout& layout = layout_for(settings_.mode);
+    if (drag_slot_ >= layout.slots.size()) {
+        return;
+    }
+    const island::shell::SurfaceLayout& surface = animator_.current();
+    const bool island_mode = settings_.mode == island::core::AppMode::Island;
+    const float dx = x - drag_start_.x;
+    const float dy = y - drag_start_.y;
+    island::core::LayoutSlot updated = drag_initial_;
+    if (drag_mode_ == DragMode::Move) {
+        const float move_x = updated.anchor_right ? -dx : dx;
+        island::core::move_slot(updated, move_x, dy,
+                                island_mode ? surface.main.width() : surface.width);
+    } else {
+        if (updated.anchor_right) {
+            // Right-anchored slot: the handle moves the right edge and the left edge follows.
+            island::core::resize_slot(updated, drag_initial_.width + dx, drag_initial_.height + dy);
+            updated.x =
+                island::core::snap_surface_coordinate(std::max(0.0f, drag_initial_.x - dx), 0.0f);
+        } else {
+            island::core::resize_slot(updated, drag_initial_.width + dx, drag_initial_.height + dy);
+        }
+    }
+    // Keep the slot inside the surface so edit mode cannot push it out of the window.
+    const float bounds_width = island_mode ? surface.main.width() : surface.width;
+    const float bounds_height = island_mode ? surface.main.height() : island::shell::kBarHeight;
+    const float min_size = island::core::kSurfaceCellSize;
+    if (updated.anchor_right) {
+        updated.x = std::min(updated.x, std::max(0.0f, bounds_width - min_size));
+        updated.width = std::min(updated.width, std::max(min_size, bounds_width - updated.x));
+    } else {
+        updated.x = std::min(updated.x, std::max(0.0f, bounds_width - min_size));
+        updated.width = std::min(updated.width, std::max(min_size, bounds_width - updated.x));
+    }
+    updated.y = std::min(updated.y, std::max(0.0f, bounds_height - min_size));
+    updated.height = std::min(updated.height, std::max(min_size, bounds_height - updated.y));
+    layout.slots[drag_slot_] = updated;
+    refresh_surface(false);
+}
+
+void App::on_mouse_up(float x, float y) {
+    (void)x;
+    (void)y;
+    if (drag_mode_ == DragMode::None) {
+        return;
+    }
+    drag_mode_ = DragMode::None;
+    save_layout(settings_.mode);
 }
 
 void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
@@ -770,7 +1772,18 @@ void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
             }
         } else if (wparam == kGlassTimerId) {
             on_glass_tick();
+        } else if (wparam == kComponentTimerId) {
+            on_component_tick();
         }
+        return;
+    }
+    if (message == kMessageRedraw) {
+        for (ComponentEntry& entry : components_) {
+            if (entry.started) {
+                update_due(entry);
+            }
+        }
+        refresh_surface(true);
         return;
     }
     if (message == kMessageReload) {
@@ -780,10 +1793,10 @@ void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_SETTINGCHANGE) {
         refresh_presentation();
         if (!animations_on_ && window_ != nullptr && window_->animating()) {
-            set_animating(false);
+            window_->set_animating(false);
         }
         if (window_ != nullptr) {
-            window_->request_redraw();
+            refresh_surface(false);
         }
         return;
     }
@@ -793,26 +1806,53 @@ void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
             dpi_ = static_cast<float>(dpi);
         }
         if (window_ != nullptr && window_->renderer() != nullptr) {
-            // The old backdrop has the old DPI. Drop it; the next frame captures at the new DPI.
             window_->renderer()->clear_backdrop();
             window_->renderer()->invalidate_text_cache();
         }
         backdrop_primed_ = false;
         spdlog::info("dpi changed to {:.0f}", dpi_);
-        update_geometry();
         desktop_capture_.stop();
         apply_capture_exclusion();
-        apply_overlay_state();
+        refresh_surface(false);
         return;
     }
     if (message == WM_DISPLAYCHANGE) {
-        update_geometry();
         desktop_capture_.stop();
         backdrop_primed_ = false;
         apply_capture_exclusion();
-        if (window_ != nullptr) {
-            window_->request_redraw();
+        refresh_surface(false);
+    }
+}
+
+void App::apply_settings_changes(const island::core::Settings& previous) {
+    if (settings_.autostart != previous.autostart && !options_.no_autostart) {
+        std::string autostart_error;
+        if (!island::platform::set_autostart(settings_.autostart, autostart_error)) {
+            spdlog::error("autostart update failed: {}", autostart_error);
         }
+    }
+    if (settings_.glass_mode != previous.glass_mode) {
+        backdrop_primed_ = false;
+        backdrop_fresh_ = false;
+        apply_capture_exclusion();
+        spdlog::info("glass mode -> {}", island::core::to_string(settings_.glass_mode));
+    }
+    if (settings_.components != previous.components) {
+        sync_components();
+    }
+    if (settings_.mode != previous.mode) {
+        edit_mode_ = false;
+        focused_id_.clear();
+        refresh_surface(false);
+        spdlog::info("mode -> {}", island::core::to_string(settings_.mode));
+    } else if (settings_.bar_notification_position != previous.bar_notification_position) {
+        refresh_surface(true);
+    }
+    if (settings_.performance_overlay != previous.performance_overlay) {
+        apply_overlay_state();
+    }
+    if (window_ != nullptr) {
+        refresh_surface(false);
     }
 }
 
@@ -824,13 +1864,9 @@ void App::reload_from_disk() {
     if (std::filesystem::exists(paths_.settings_file, ec)) {
         island::core::Settings loaded;
         if (island::core::load_settings(paths_.settings_file, loaded, error)) {
-            if (loaded.autostart != settings_.autostart && !options_.no_autostart) {
-                std::string autostart_error;
-                if (!island::platform::set_autostart(loaded.autostart, autostart_error)) {
-                    spdlog::error("autostart update failed: {}", autostart_error);
-                }
-            }
+            const island::core::Settings previous = settings_;
             settings_ = loaded;
+            apply_settings_changes(previous);
             spdlog::info("settings reloaded");
         } else {
             spdlog::error("settings reload failed, keeping current settings: {}", error);
@@ -851,6 +1887,25 @@ void App::reload_from_disk() {
         spdlog::error("theme reload failed, keeping last good theme: {}", error);
     }
 
+    for (const island::core::AppMode mode :
+         {island::core::AppMode::Island, island::core::AppMode::Bar}) {
+        const std::filesystem::path file = layout_file(paths_, mode);
+        if (!std::filesystem::exists(file, ec)) {
+            continue;
+        }
+        island::core::Layout loaded;
+        if (island::core::load_layout_file(file, mode, loaded, error)) {
+            if (!island::core::layouts_equal(loaded, layout_for(mode))) {
+                layout_for(mode) = std::move(loaded);
+                spdlog::info("layout reloaded for {}", island::core::to_string(mode));
+                refresh_surface(true);
+            }
+        } else {
+            spdlog::error("layout reload failed for {}, keeping last good layout: {}",
+                          island::core::to_string(mode), error);
+        }
+    }
+
     apply_capture_exclusion();
     if (window_ != nullptr && glass_pad_px(effective_theme_) != old_pad) {
         backdrop_primed_ = false;
@@ -858,10 +1913,9 @@ void App::reload_from_disk() {
         if (window_->renderer() != nullptr) {
             window_->renderer()->clear_backdrop();
         }
-        window_->request_redraw();
     }
     if (window_ != nullptr) {
-        apply_overlay_state();
+        refresh_surface(true);
     }
 }
 
@@ -881,6 +1935,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         MessageBoxW(nullptr, error.c_str(), L"dynamic-island", MB_OK | MB_ICONERROR);
         return 2;
     }
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     App app;
-    return app.run(instance, options);
+    const int result = app.run(instance, options);
+    CoUninitialize();
+    return result;
 }

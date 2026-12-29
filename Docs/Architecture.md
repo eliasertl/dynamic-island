@@ -1,6 +1,6 @@
 # Architecture
 
-Status: refined in M1 - refined further in the milestones that implement each target
+Status: refined in M2 - refined further in the milestones that implement each target
 
 This file describes how the app is put together. Milestones M1 to M8 implement it. Target names, the dependency rule and the process model are binding.
 
@@ -24,13 +24,15 @@ The hook is injected into `explorer.exe` of the same user with no admin rights. 
 
 ## Targets and dependency rule
 
-M1 builds `island_core`, `island_platform`, `island_ui`, `dynamic-island.exe`, `dynamic-island-cli.exe` and `island_tests`. The other targets are added with their milestone.
+M1 builds `island_core`, `island_platform`, `island_ui`, `dynamic-island.exe`, `dynamic-island-cli.exe` and `island_tests`. M2 adds `island_shell` (island and bar surface geometry, slot placement, layout animation) and `island_components` (built-in M2 components). The other targets are added with their milestone.
 
 | Target | Kind | Owns |
 | --- | --- | --- |
 | `island_core` | static lib | Config, paths, logging, JSON helpers, events, version, profiles, theme token model. Depends on no internal target. |
 | `island_platform` | static lib | Win32/COM wrappers: D2D/DComp devices, DWM, shell, WinHTTP, Credential Manager, WinEvent hooks, tray. Depends on `island_core`. |
 | `island_ui` | static lib | `island_ui` toolkit: window, renderer, layout, animation, controls, effects (squircle, blur, refraction). Depends on `island_core` and `island_platform`. |
+| `island_shell` | static lib | Surface geometry for island and bar modes, component slot placement, notification card placement, surface layout animation. Depends on `island_core`, `island_platform`, `island_ui`. |
+| `island_components` | static lib | Built-in components from `Src/components/<name>/` (M2: clock, media, sysmon, volume, battery, notes, timers, worldclock, weather, layout, launcher). Depends on `island_core`, `island_platform`, `island_ui`. |
 | `island_ipc` | static lib | Protocol, named-pipe transport, shared memory. Depends on `island_core`. |
 | `island_widgets` | static lib | Manifest, data sources (HTTP/CLI), Lua host, native plugin host, actions, permissions. Depends on `island_core`, `island_platform`, `island_ui`. |
 | `island_notifications` | static lib | Listener adapter, suppression, own API, adapters, history. Depends on `island_core`, `island_platform`, `island_ui`. |
@@ -70,14 +72,22 @@ See `Docs/Performance.md` for the binding budget.
 
 | Surface | Owner | Milestone |
 | --- | --- | --- |
-| Island (notch/pill, expands for notifications and activity) | `Src/shell/` | M2 |
-| Top bar | `Src/shell/` | M2 |
-| Notification overlay (below the bar in bar mode) | `Src/shell/` | M2 (basic), M6 (full) |
+| Island (notch/pill, expands for notifications and activity) | `Src/shell/` | M2 (done) |
+| Top bar | `Src/shell/` | M2 (done) |
+| Notification overlay (below the bar in bar mode) | `Src/shell/` | M2 (basic, done), M6 (full) |
 | Launcher overlay | `Src/launcher/` | M3 |
 | Control Panel flyout | `Src/shell/` | M4 |
 | Settings window | `Src/shell/` | M4 |
 | Dock (inside Explorer) | `Hook/` | M5 |
 | Desktop widgets (below normal windows) | `Src/shell/`, `Src/widgets/` | M8 |
+
+## Component model (M2)
+
+- `island::components::Component` lives in `Src/components/include/island/components/component.hpp`. A component returns a `Snapshot` (symbol, value, detail, compact, progress), exposes `next_tick_ms()` for its own timed updates (0 means event-driven only), and renders itself through `island_ui::Renderer` with theme tokens.
+- The app owns the component list and services (data path, cache path, thread-safe redraw callback). Disabled components are stopped and unregistered; enabling starts them again.
+- The app runs one component timer at the earliest due time across enabled components plus the notification expiry. Each component redraws only when its shown text changes.
+- Live activities come from components with `live_activity() == true` (timers, media). Up to three are shown: one attached to the island body and up to two detached shapes beside it.
+- The island and bar surfaces use the primary monitor in M2. Per-monitor placement for island and bar is planned with multi-monitor work before the dock milestone.
 
 ## Lifecycle
 

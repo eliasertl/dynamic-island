@@ -20,6 +20,10 @@ public:
         std::function<void()> prepare;
         std::function<void(Renderer&, float dpi)> paint;
         std::function<void(UINT vk)> key_down;
+        std::function<void(wchar_t ch)> character;
+        std::function<void(float x, float y)> mouse_down; // DIPs
+        std::function<void(float x, float y)> mouse_move; // DIPs
+        std::function<void(float x, float y)> mouse_up;   // DIPs
         std::function<void()> tick;
         std::function<void(UINT message, WPARAM wparam, LPARAM lparam)> message;
     };

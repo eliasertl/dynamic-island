@@ -52,6 +52,7 @@ get_filename_component(_island_sdk_version "${_island_sdk_version_dir}" NAME)
 get_filename_component(_island_sdk_bin_root "${_island_sdk_version_dir}" DIRECTORY)
 get_filename_component(_island_sdk_root "${_island_sdk_bin_root}" DIRECTORY)
 set(ISLAND_D2D_SHADER_INCLUDE "${_island_sdk_root}/Include/${_island_sdk_version}/um")
+set(ISLAND_CPPWINRT_INCLUDE "${_island_sdk_root}/Include/${_island_sdk_version}/cppwinrt")
 if(NOT EXISTS "${ISLAND_D2D_SHADER_INCLUDE}/d2d1effecthelpers.hlsli")
     message(FATAL_ERROR "d2d1effecthelpers.hlsli not found in '${ISLAND_D2D_SHADER_INCLUDE}'")
 endif()
@@ -79,8 +80,10 @@ endfunction()
 # island_core: config, paths, logging, theme tokens, version. Depends on no internal target.
 add_library(island_core STATIC
     Src/core/src/config.cpp
+    Src/core/src/layout.cpp
     Src/core/src/log.cpp
     Src/core/src/paths.cpp
+    Src/core/src/text.cpp
     Src/core/src/theme.cpp
     Src/core/src/version.cpp)
 target_include_directories(island_core PUBLIC
@@ -94,16 +97,20 @@ island_configure_target(island_core)
 # island_platform: Win32/COM wrappers on island_core.
 add_library(island_platform STATIC
     Src/platform/win/src/autostart.cpp
+    Src/platform/win/src/brightness.cpp
     Src/platform/win/src/file_watcher.cpp
     Src/platform/win/src/gfx.cpp
+    Src/platform/win/src/http.cpp
     Src/platform/win/src/perf.cpp
     Src/platform/win/src/screen_capture.cpp
     Src/platform/win/src/single_instance.cpp
-    Src/platform/win/src/system.cpp)
+    Src/platform/win/src/system.cpp
+    Src/platform/win/src/volume.cpp)
 target_include_directories(island_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Src/platform/include")
 target_link_libraries(island_platform PUBLIC
     island_core
-    advapi32 d2d1 d3d11 dcomp dwrite dxgi dxguid gdi32 pdh psapi user32 winmm)
+    advapi32 d2d1 d3d11 dcomp dwrite dxva2 dxgi dxguid gdi32 ole32 pdh psapi user32
+    winhttp winmm)
 island_configure_target(island_platform)
 
 # island_ui: retained toolkit on Direct2D/DirectWrite/DirectComposition.
@@ -121,13 +128,41 @@ add_custom_target(island_liquid_glass_shader
     DEPENDS "${ISLAND_SHADER_GENERATED_DIR}/liquid_glass_shader.hpp")
 add_dependencies(island_ui island_liquid_glass_shader)
 
+# island_shell: surface geometry and layout animation for island and bar modes.
+add_library(island_shell STATIC
+    Src/shell/src/surface.cpp)
+target_include_directories(island_shell PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Src/shell/include")
+target_link_libraries(island_shell PUBLIC island_ui)
+island_configure_target(island_shell)
+
+# island_components: built-in M2 components.
+add_library(island_components STATIC
+    Src/components/battery/battery.cpp
+    Src/components/clock/clock.cpp
+    Src/components/launcher/launcher.cpp
+    Src/components/layout/layout.cpp
+    Src/components/media/media.cpp
+    Src/components/notes/notes.cpp
+    Src/components/sysmon/sysmon.cpp
+    Src/components/timers/timers.cpp
+    Src/components/volume/volume.cpp
+    Src/components/weather/weather.cpp
+    Src/components/worldclock/worldclock.cpp)
+target_include_directories(island_components PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/Src/components/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Src/components")
+target_include_directories(island_components PRIVATE "${ISLAND_CPPWINRT_INCLUDE}")
+target_link_libraries(island_components PUBLIC island_ui
+    PRIVATE iphlpapi pdh shell32 windowsapp)
+island_configure_target(island_components)
+
 # dynamic-island.exe: app entry.
 add_executable(dynamic-island WIN32
     Src/app/main.cpp
     Src/app/perf_overlay.cpp
     Src/app/perf_overlay.hpp
     Src/app/app.manifest)
-target_link_libraries(dynamic-island PRIVATE island_ui)
+target_link_libraries(dynamic-island PRIVATE island_ui island_shell island_components)
 island_configure_target(dynamic-island)
 add_custom_command(TARGET dynamic-island POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_directory
@@ -144,14 +179,19 @@ island_configure_target(dynamic-island-cli)
 include(CTest)
 if(BUILD_TESTING)
     add_executable(island_tests
+        Tests/unit/components/test_launcher.cpp
+        Tests/unit/components/test_timers.cpp
         Tests/unit/core/test_config.cpp
+        Tests/unit/core/test_layout.cpp
         Tests/unit/core/test_theme.cpp
         Tests/unit/core/test_version.cpp
         Tests/unit/platform/test_screen_capture.cpp
+        Tests/unit/shell/test_surface.cpp
         Tests/unit/ui/test_frame_scheduler.cpp
         Tests/unit/ui/test_layout.cpp
         Tests/unit/ui/test_shapes.cpp)
-    target_link_libraries(island_tests PRIVATE island_core island_ui Catch2::Catch2WithMain)
+    target_link_libraries(island_tests PRIVATE island_core island_ui island_shell island_components
+        Catch2::Catch2WithMain)
     target_compile_definitions(island_tests PRIVATE ISLAND_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     island_configure_target(island_tests)
     add_test(NAME island_tests COMMAND $<TARGET_FILE:island_tests>)

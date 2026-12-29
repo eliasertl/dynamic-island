@@ -1,6 +1,7 @@
 #include "island/ui/window.hpp"
 
 #include <spdlog/spdlog.h>
+#include <windowsx.h>
 
 #include <timeapi.h>
 
@@ -67,6 +68,11 @@ Window::~Window() {
 
 void Window::configure_surface(int width_px, int height_px, float dpi) {
     if (surface_ == nullptr || width_px <= 0 || height_px <= 0) {
+        return;
+    }
+    if (surface_->width_px() == width_px && surface_->height_px() == height_px &&
+        surface_->dpi() == dpi) {
+        dpi_ = dpi;
         return;
     }
     dpi_ = dpi;
@@ -220,6 +226,38 @@ LRESULT Window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
             callbacks_.key_down(static_cast<UINT>(wparam));
         }
         return 0;
+    case WM_CHAR:
+        if (callbacks_.character) {
+            callbacks_.character(static_cast<wchar_t>(wparam));
+        }
+        return 0;
+    case WM_LBUTTONDOWN: {
+        SetFocus(hwnd_);
+        SetCapture(hwnd_);
+        const float scale = 96.0f / std::max(1.0f, dpi_);
+        if (callbacks_.mouse_down) {
+            callbacks_.mouse_down(static_cast<float>(GET_X_LPARAM(lparam)) * scale,
+                                  static_cast<float>(GET_Y_LPARAM(lparam)) * scale);
+        }
+        return 0;
+    }
+    case WM_MOUSEMOVE: {
+        if ((wparam & MK_LBUTTON) != 0 && callbacks_.mouse_move != nullptr) {
+            const float scale = 96.0f / std::max(1.0f, dpi_);
+            callbacks_.mouse_move(static_cast<float>(GET_X_LPARAM(lparam)) * scale,
+                                  static_cast<float>(GET_Y_LPARAM(lparam)) * scale);
+        }
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        ReleaseCapture();
+        const float scale = 96.0f / std::max(1.0f, dpi_);
+        if (callbacks_.mouse_up) {
+            callbacks_.mouse_up(static_cast<float>(GET_X_LPARAM(lparam)) * scale,
+                                static_cast<float>(GET_Y_LPARAM(lparam)) * scale);
+        }
+        return 0;
+    }
     case WM_CLOSE:
         DestroyWindow(hwnd_);
         return 0;

@@ -1,6 +1,6 @@
 # Performance
 
-Status: refined in M1
+Status: refined in M2
 
 These numbers are binding. A milestone does not pass if a number is not met.
 
@@ -44,6 +44,13 @@ These numbers are binding. A milestone does not pass if a number is not met.
 - The reference machine is the owner's laptop with integrated Intel graphics. Numbers must also be checked on the oldest supported Intel iGPU the owner can reach.
 - A measurement is read after 60 s idle for idle budgets and during a scripted animation for frame rate.
 - Recovery: if a change breaks a budget, fix the cause or revert the change. Do not raise the budget without a new decision in `Agents/Decisions.md`.
+
+## M2 notes and local measurements
+
+- Surface changes (island expand/collapse, notification drop) animate with the theme's `mediumMs` duration (ease-out) on the frame clock; the frame timer stops when the animation ends. Windows "show animations" off snaps instantly.
+- The system monitor component samples once per second while it is enabled and redraws only when a shown value changes. This is the one intentional periodic data source; it keeps idle bar mode well inside the budget (debug build, local machine, 144 dpi: CPU 0.0-0.2 %, RAM 77 MB, GPU 0.02-0.10 %).
+- Media is event-driven through SMTC session events; volume is event-driven through Core Audio callbacks; clock and world clock tick at minute boundaries; weather refreshes every 30 minutes with backoff after errors.
+- A release measurement on the reference laptop with the oldest supported Intel iGPU is still pending (see open questions).
 
 ## Open questions
 

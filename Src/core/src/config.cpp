@@ -76,12 +76,37 @@ std::optional<GlassMode> glass_mode_from_string(std::string_view text) {
     return std::nullopt;
 }
 
+std::string_view to_string(BarNotificationPosition position) {
+    switch (position) {
+    case BarNotificationPosition::Center:
+        return "center";
+    case BarNotificationPosition::Left:
+        return "left";
+    case BarNotificationPosition::Right:
+        return "right";
+    }
+    return "center";
+}
+
 std::optional<AppMode> app_mode_from_string(std::string_view text) {
     if (text == "island") {
         return AppMode::Island;
     }
     if (text == "bar") {
         return AppMode::Bar;
+    }
+    return std::nullopt;
+}
+
+std::optional<BarNotificationPosition> bar_position_from_string(std::string_view text) {
+    if (text == "center") {
+        return BarNotificationPosition::Center;
+    }
+    if (text == "left") {
+        return BarNotificationPosition::Left;
+    }
+    if (text == "right") {
+        return BarNotificationPosition::Right;
     }
     return std::nullopt;
 }
@@ -150,6 +175,34 @@ SettingsResult parse_settings(std::string_view text) {
         return result;
     }
 
+    std::string bar_position;
+    if (!read_string(root, "barNotificationPosition", bar_position, result.error)) {
+        return result;
+    }
+    if (!bar_position.empty()) {
+        const auto parsed = bar_position_from_string(bar_position);
+        if (!parsed) {
+            result.error = "unknown bar notification position '" + bar_position + "'";
+            return result;
+        }
+        settings.bar_notification_position = *parsed;
+    }
+
+    const auto components_it = root.find("components");
+    if (components_it != root.end()) {
+        if (!components_it->is_object()) {
+            result.error = "'components' must be an object";
+            return result;
+        }
+        for (const auto& [id, value] : components_it->items()) {
+            if (id.empty() || !value.is_boolean()) {
+                result.error = "component entries must be booleans with a name";
+                return result;
+            }
+            settings.components[id] = value.get<bool>();
+        }
+    }
+
     result.settings = std::move(settings);
     result.ok = true;
     return result;
@@ -177,6 +230,12 @@ bool save_settings(const std::filesystem::path& file, const Settings& settings,
     if (!ensure_directory(file.parent_path(), error)) {
         return false;
     }
+    json components = json::object();
+    for (const auto& [id, enabled] : settings.components) {
+        if (!enabled) {
+            components[id] = false;
+        }
+    }
     const json root = {
         {"version", kSettingsVersion},
         {"mode", std::string(to_string(settings.mode))},
@@ -184,6 +243,8 @@ bool save_settings(const std::filesystem::path& file, const Settings& settings,
         {"theme", settings.theme},
         {"autostart", settings.autostart},
         {"performanceOverlay", settings.performance_overlay},
+        {"barNotificationPosition", std::string(to_string(settings.bar_notification_position))},
+        {"components", components},
     };
     std::ofstream stream(file, std::ios::binary | std::ios::trunc);
     if (!stream) {
