@@ -25,12 +25,14 @@ Research notes for M1 and M2. Reference mod: see AGENTS.local.md.
 
 M1 implementation (D-019): the backdrop is a desktop snapshot of the surface rectangle captured with GDI BitBlt before the window is shown. `blur` draws a cached D2D Gaussian blur effect graph over the snapshot with the theme tint. `liquid` adds a D2D displacement map built from the squircle distance field plus an inner edge highlight. `off` is a flat fill with no GPU effect. Effect objects and the displacement map are cached; the snapshot refreshes only at start and on move. Live per-frame backdrop capture is evaluated in M2.
 
+Experimental liquid glass shader: `liquid` is replaced by a custom Direct2D effect with a build-time compiled HLSL pixel shader that refracts the padded blurred backdrop from the squircle SDF, adds subtle dispersion, tint and a directional rim. The old displacement map is removed; if the shader cannot be used, `liquid` falls back to the `blur` look. See `Agents/Research/liquid-glass-shader.md`.
+
 ## Options to verify (M1/M2)
 
 1. Backdrop capture method: Windows Graphics Capture (`GraphicsCaptureItem` on the monitor, `Direct3D11CaptureFramePool`) vs `Dwm` thumbnail APIs (`DwmRegisterThumbnail` does not give pixels) vs DXGI desktop duplication (excluded: cannot capture own window/overlays and needs careful handling of protected content). Verify latency and overlay exclusion; our own windows must not appear in the capture.
 2. Whether to use the DWM system backdrop for the Settings window only (it is a normal rectangular window) while the island and bar use our own glass. One glass mode setting must still control all surfaces.
 3. GPU cost of downscaled blur (for example capture at 1/2 or 1/4 size, blur, upscale) on the oldest Intel iGPU.
-4. Custom effect route: pixel shader via `ID2D1Effect` with a compiled HLSL (`fxc`/`dxc` at build time) and D2D's effect description, or `ID2D1DeviceContext5::CreateSpriteBatch`? Verify what is available in D2D 1.3 and the SDK.
+4. Custom effect route: pixel shader via `ID2D1Effect` with a compiled HLSL (`fxc`/`dxc` at build time) and D2D's effect description, or `ID2D1DeviceContext5::CreateSpriteBatch`? Verify what is available in D2D 1.3 and the SDK. Resolved on `experimental/liquid-glass`: custom `ID2D1EffectImpl` + `ID2D1DrawTransform` with `fxc`-compiled pixel shader embedded as bytecode (see `Agents/Research/liquid-glass-shader.md`).
 5. Edges: anti-aliased squircle clip via geometry or SDF mask; edge highlight width from the theme token.
 
 ## Why no XAML / WinUI / WebView2
