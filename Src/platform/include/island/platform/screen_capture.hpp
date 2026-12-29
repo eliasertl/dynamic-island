@@ -27,6 +27,10 @@ struct ScreenCapture {
 /// Capture a screen rectangle (in physical pixels) with GDI BitBlt.
 ScreenCapture capture_screen_rect(const RECT& rect);
 
+/// Copy a capture into a larger canvas, repeating the edge pixels into the added borders.
+ScreenCapture expand_screen_capture(const ScreenCapture& source, int left_pad, int top_pad,
+                                    int right_pad, int bottom_pad);
+
 /// Hide a window from screen capture (WDA_EXCLUDEFROMCAPTURE) so a live backdrop capture
 /// does not include the surface itself.
 bool exclude_window_from_capture(HWND hwnd);

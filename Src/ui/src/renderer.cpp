@@ -62,7 +62,7 @@ bool Renderer::end_frame(platform::CompositionSurface& surface) {
     return surface.present();
 }
 
-bool Renderer::set_backdrop(const platform::ScreenCapture& capture, float dpi) {
+bool Renderer::set_backdrop(const platform::ScreenCapture& capture, float dpi, int padding_px) {
     ID2D1DeviceContext* context = device_->d2d_context();
     if (context == nullptr || !capture.valid()) {
         return false;
@@ -73,7 +73,7 @@ bool Renderer::set_backdrop(const platform::ScreenCapture& capture, float dpi) {
     if (backdrop_ != nullptr) {
         const D2D1_SIZE_U existing = backdrop_->GetPixelSize();
         if (existing.width == pixel_size.width && existing.height == pixel_size.height &&
-            backdrop_dpi_ == dpi) {
+            backdrop_dpi_ == dpi && backdrop_pad_px_ == padding_px) {
             return SUCCEEDED(backdrop_->CopyFromMemory(nullptr, capture.bgra.data(), pitch));
         }
         backdrop_.Reset();
@@ -88,12 +88,14 @@ bool Renderer::set_backdrop(const platform::ScreenCapture& capture, float dpi) {
         return false;
     }
     backdrop_dpi_ = dpi;
+    backdrop_pad_px_ = padding_px;
     displacement_maps_.clear();
     return true;
 }
 
 void Renderer::clear_backdrop() {
     backdrop_.Reset();
+    backdrop_pad_px_ = 0;
     displacement_maps_.clear();
 }
 
@@ -238,7 +240,7 @@ void Renderer::invalidate_text_cache() {
 }
 
 ID2D1Bitmap1* Renderer::ensure_displacement_map(const RectF& rect, float radius, float exponent,
-                                                float dpi) {
+                                                float dpi, int padding_px) {
     ID2D1DeviceContext* context = device_->d2d_context();
     if (context == nullptr || backdrop_ == nullptr) {
         return nullptr;
@@ -250,20 +252,21 @@ ID2D1Bitmap1* Renderer::ensure_displacement_map(const RectF& rect, float radius,
     const auto key = std::make_tuple(round_int(rect.left * 10.0f), round_int(rect.top * 10.0f),
                                      round_int(rect.right * 10.0f), round_int(rect.bottom * 10.0f),
                                      round_int(radius * 10.0f), exponent, dpi, pixel_size.width,
-                                     pixel_size.height);
+                                     pixel_size.height, padding_px);
     const auto cached = displacement_maps_.find(key);
     if (cached != displacement_maps_.end()) {
         return cached->second.Get();
     }
     const float dip_scale = 96.0f / std::max(1.0f, dpi);
+    const float pad_dip = static_cast<float>(padding_px) * dip_scale;
     const float band = std::max(4.0f, radius * 0.5f);
     std::vector<std::uint8_t> data(static_cast<std::size_t>(pixel_size.width) *
                                        static_cast<std::size_t>(pixel_size.height) * 4,
                                    128);
     for (UINT32 py = 0; py < pixel_size.height; ++py) {
-        const float y = (static_cast<float>(py) + 0.5f) * dip_scale;
+        const float y = (static_cast<float>(py) + 0.5f) * dip_scale - pad_dip;
         for (UINT32 px = 0; px < pixel_size.width; ++px) {
-            const float x = (static_cast<float>(px) + 0.5f) * dip_scale;
+            const float x = (static_cast<float>(px) + 0.5f) * dip_scale - pad_dip;
             const float sdf = squircle_sdf(rect, radius, exponent, x, y);
             const float falloff = std::clamp(1.0f - std::fabs(sdf) / band, 0.0f, 1.0f);
             const PointF gradient = squircle_gradient(rect, radius, exponent, x, y);
@@ -333,9 +336,13 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
         blur_effect_->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
                                D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED);
 
+        const float pad_dip =
+            static_cast<float>(backdrop_pad_px_) * 96.0f / std::max(1.0f, backdrop_dpi_);
+        const D2D1_POINT_2F image_offset = D2D1::Point2F(-pad_dip, -pad_dip);
         ID2D1Bitmap1* displacement = nullptr;
         if (mode == core::GlassMode::Liquid && theme.glass.refraction > 0.0f) {
-            displacement = ensure_displacement_map(rect, radius, exponent, dpi_);
+            displacement =
+                ensure_displacement_map(rect, radius, exponent, dpi_, backdrop_pad_px_);
         }
         if (displacement != nullptr) {
             if (displace_effect_ == nullptr) {
@@ -350,15 +357,20 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
                 displace_effect_->SetInput(1, displacement);
                 displace_effect_->SetValue(D2D1_DISPLACEMENTMAP_PROP_SCALE,
                                            std::max(0.0f, theme.glass.refraction * radius * 0.6f));
-                context->DrawImage(displace_image_.Get());
+                context->DrawImage(displace_image_.Get(), image_offset);
             } else {
-                context->DrawImage(blur_image_.Get());
+                context->DrawImage(blur_image_.Get(), image_offset);
             }
         } else {
-            context->DrawImage(blur_image_.Get());
+            context->DrawImage(blur_image_.Get(), image_offset);
         }
     } else {
-        context->DrawImage(backdrop_.Get());
+        context->DrawImage(backdrop_.Get(),
+                           D2D1::Point2F(
+                               -static_cast<float>(backdrop_pad_px_) * 96.0f /
+                                   std::max(1.0f, backdrop_dpi_),
+                               -static_cast<float>(backdrop_pad_px_) * 96.0f /
+                                   std::max(1.0f, backdrop_dpi_)));
     }
 
     // Tint.

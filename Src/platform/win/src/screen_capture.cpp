@@ -1,5 +1,6 @@
 #include "island/platform/screen_capture.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 namespace island::platform {
@@ -61,6 +62,33 @@ ScreenCapture capture_screen_rect(const RECT& rect) {
     DeleteDC(memory);
     ReleaseDC(nullptr, screen);
     return capture;
+}
+
+ScreenCapture expand_screen_capture(const ScreenCapture& source, int left_pad, int top_pad,
+                                    int right_pad, int bottom_pad) {
+    ScreenCapture out;
+    if (!source.valid() || left_pad < 0 || top_pad < 0 || right_pad < 0 || bottom_pad < 0) {
+        return out;
+    }
+    out.width = source.width + left_pad + right_pad;
+    out.height = source.height + top_pad + bottom_pad;
+    out.bgra.resize(static_cast<std::size_t>(out.width) * static_cast<std::size_t>(out.height) * 4);
+    for (int y = 0; y < out.height; ++y) {
+        const int sy = std::clamp(y - top_pad, 0, source.height - 1);
+        for (int x = 0; x < out.width; ++x) {
+            const int sx = std::clamp(x - left_pad, 0, source.width - 1);
+            const std::size_t src = (static_cast<std::size_t>(sy) *
+                                     static_cast<std::size_t>(source.width) +
+                                     static_cast<std::size_t>(sx)) *
+                                    4;
+            const std::size_t dst = (static_cast<std::size_t>(y) *
+                                     static_cast<std::size_t>(out.width) +
+                                     static_cast<std::size_t>(x)) *
+                                    4;
+            std::memcpy(out.bgra.data() + dst, source.bgra.data() + src, 4);
+        }
+    }
+    return out;
 }
 
 bool exclude_window_from_capture(HWND hwnd) {

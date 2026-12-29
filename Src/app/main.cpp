@@ -460,10 +460,35 @@ bool App::update_backdrop() {
     const island::platform::CompositionSurface* surface = window_->surface();
     const RECT rect{window_x_, window_y_, window_x_ + surface->width_px(),
                     window_y_ + surface->height_px()};
+    // Pad the capture so the blur has real pixels beyond every surface edge. Without it the Gaussian
+    // kernel is cut off at the edges and the blur looks weaker there.
+    const int pad = static_cast<int>(
+        std::ceil(effective_theme_.glass.blur_radius * 1.5f * dpi_ / 96.0f));
+    const RECT padded{rect.left - pad, rect.top - pad, rect.right + pad, rect.bottom + pad};
+    RECT capture_rect = padded;
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    if (GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        capture_rect.left = std::max(padded.left, monitor.rcMonitor.left);
+        capture_rect.top = std::max(padded.top, monitor.rcMonitor.top);
+        capture_rect.right = std::min(padded.right, monitor.rcMonitor.right);
+        capture_rect.bottom = std::min(padded.bottom, monitor.rcMonitor.bottom);
+    }
+    if (capture_rect.right <= capture_rect.left || capture_rect.bottom <= capture_rect.top) {
+        window_->renderer()->clear_backdrop();
+        return false;
+    }
+    auto expand = [&](const island::platform::ScreenCapture& raw) {
+        return island::platform::expand_screen_capture(raw, capture_rect.left - padded.left,
+                                                       capture_rect.top - padded.top,
+                                                       padded.right - capture_rect.right,
+                                                       padded.bottom - capture_rect.bottom);
+    };
     island::platform::ScreenCapture frame;
-    if (desktop_capture_.capture_rect(rect, frame) && frame.valid()) {
+    if (desktop_capture_.capture_rect(capture_rect, frame) && frame.valid()) {
         last_glass_frame_seconds_ = now_seconds();
-        if (window_->renderer()->set_backdrop(frame, dpi_)) {
+        const island::platform::ScreenCapture padded_frame = expand(frame);
+        if (padded_frame.valid() && window_->renderer()->set_backdrop(padded_frame, dpi_, pad)) {
             backdrop_primed_ = true;
             return true;
         }
@@ -476,8 +501,10 @@ bool App::update_backdrop() {
     // No new desktop frame yet (static desktop): take one GDI snapshot to prime the backdrop.
     if (!backdrop_primed_) {
         const island::platform::ScreenCapture snapshot =
-            island::platform::capture_screen_rect(rect);
-        if (snapshot.valid() && window_->renderer()->set_backdrop(snapshot, dpi_)) {
+            island::platform::capture_screen_rect(capture_rect);
+        const island::platform::ScreenCapture padded_snapshot = expand(snapshot);
+        if (padded_snapshot.valid() &&
+            window_->renderer()->set_backdrop(padded_snapshot, dpi_, pad)) {
             last_glass_frame_seconds_ = now_seconds();
             backdrop_primed_ = true;
             return true;

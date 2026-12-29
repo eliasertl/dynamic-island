@@ -33,9 +33,10 @@ public:
     bool begin_frame(platform::CompositionSurface& surface);
     bool end_frame(platform::CompositionSurface& surface);
 
-    /// Backdrop for the glass modes (window pixel size). Reuses the bitmap when the size matches
-    /// and copies new pixels in, so live captures update every frame.
-    bool set_backdrop(const platform::ScreenCapture& capture, float dpi);
+    /// Backdrop for the glass modes: the surface pixels plus a padding ring on every side, so the
+    /// blur kernel has real pixels at the edges. Reuses the bitmap when the size matches and copies
+    /// new pixels in, so live captures update every frame.
+    bool set_backdrop(const platform::ScreenCapture& capture, float dpi, int padding_px);
     void clear_backdrop();
 
     void fill_squircle(const RectF& rect, float radius, float exponent, const core::Color& color);
@@ -57,7 +58,7 @@ private:
     IDWriteTextLayout* get_text_layout(const std::wstring& text, const RectF& layout_rect,
                                        float size, int weight, TextAlign align);
     ID2D1Bitmap1* ensure_displacement_map(const RectF& rect, float radius, float exponent,
-                                          float dpi);
+                                          float dpi, int padding_px);
 
     platform::GfxDevice* device_ = nullptr;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
@@ -66,12 +67,13 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Image> blur_image_;
     Microsoft::WRL::ComPtr<ID2D1Effect> displace_effect_;
     Microsoft::WRL::ComPtr<ID2D1Image> displace_image_;
-    std::map<std::tuple<int, int, int, int, int, float, float, UINT32, UINT32>,
+    std::map<std::tuple<int, int, int, int, int, float, float, UINT32, UINT32, int>,
              Microsoft::WRL::ComPtr<ID2D1Bitmap1>>
         displacement_maps_;
     std::wstring font_family_ = L"Segoe UI Variable Text";
     float dpi_ = 96.0f;
     float backdrop_dpi_ = 0.0f;
+    int backdrop_pad_px_ = 0;
     std::map<std::tuple<int, int, int, int, int, float>, Microsoft::WRL::ComPtr<ID2D1PathGeometry>>
         geometry_cache_;
     std::map<std::pair<int, int>, Microsoft::WRL::ComPtr<IDWriteTextFormat>> format_cache_;
