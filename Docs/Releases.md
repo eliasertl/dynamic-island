@@ -39,7 +39,7 @@ This file holds the commit rules, versioning, the release process and the update
 
 ## Releases
 
-A release is made for a finished milestone only. Never for bug fixes. Never for M0.
+A release is made for a finished milestone only, and only after the user confirms it in the chat. Never for bug fixes. Never for M0.
 
 Before a release:
 
@@ -55,7 +55,7 @@ Then:
 2. Push the branch and the tag.
 3. Create a GitHub release with the artifact and 2 to 4 short notes lines.
 
-The agent may create releases. If GitHub CLI or API auth is missing, ask the user.
+The agent creates a release only after the user confirms it in the chat. If GitHub CLI or API auth is missing, ask the user.
 
 ## Artifacts
 

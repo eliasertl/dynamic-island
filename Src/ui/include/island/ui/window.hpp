@@ -17,6 +17,7 @@ namespace island::ui {
 class Window {
 public:
     struct Callbacks {
+        std::function<void()> prepare;
         std::function<void(Renderer&, float dpi)> paint;
         std::function<void(UINT vk)> key_down;
         std::function<void()> tick;

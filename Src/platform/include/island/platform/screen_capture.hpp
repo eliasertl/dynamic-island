@@ -1,8 +1,12 @@
 #pragma once
 
 #include <windows.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace island::platform {
@@ -21,7 +25,43 @@ struct ScreenCapture {
 };
 
 /// Capture a screen rectangle (in physical pixels) with GDI BitBlt.
-/// Capture the area before the surface window is shown, so the surface does not blur itself.
 ScreenCapture capture_screen_rect(const RECT& rect);
+
+/// Hide a window from screen capture (WDA_EXCLUDEFROMCAPTURE) so a live backdrop capture
+/// does not include the surface itself.
+bool exclude_window_from_capture(HWND hwnd);
+
+/// Live desktop capture for the glass backdrop via DXGI Desktop Duplication.
+/// Frames come from the DXGI output, so the cost stays off the UI thread path and the capture
+/// follows content that moves behind the surface. One instance can own one output at a time.
+class DesktopCapture {
+public:
+    DesktopCapture() = default;
+    ~DesktopCapture();
+    DesktopCapture(const DesktopCapture&) = delete;
+    DesktopCapture& operator=(const DesktopCapture&) = delete;
+
+    /// Start duplication on the output of the device's adapter that matches monitor.
+    bool start(ID3D11Device* device, HMONITOR monitor, std::string& error);
+    void stop();
+    bool active() const {
+        return duplication_ != nullptr;
+    }
+
+    /// Copy rect (physical screen pixels) from the next desktop frame.
+    /// Returns false when no new frame arrived since the last call or capture was lost.
+    bool capture_rect(const RECT& rect, ScreenCapture& out);
+
+private:
+    bool ensure_staging(int width, int height);
+
+    Microsoft::WRL::ComPtr<ID3D11Device> device_;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
+    Microsoft::WRL::ComPtr<IDXGIOutputDuplication> duplication_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> staging_;
+    RECT output_rect_{0, 0, 0, 0};
+    int staging_width_ = 0;
+    int staging_height_ = 0;
+};
 
 } // namespace island::platform

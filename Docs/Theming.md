@@ -30,6 +30,7 @@ Rules:
 - Squircle radii are theme tokens. Inner radii are computed as outer radius - padding (concentric rule in `Docs/Design.md`).
 - Spacing values come from the harmonic scale only.
 - Glass tokens apply only when glass mode is `blur` or `liquid`. In `off`, the surface fill is the flat `surface` color and no glass token is used.
+- `glassTint` is multiplied by the active color variant's `surface` color, so dark mode glass stays dark and light mode glass stays light.
 - The three glass modes are an app setting, not a theme value. A theme can tune the look of each glass mode through its glass tokens, but the user chooses the mode in Settings > Appearance.
 
 ## Glass mode

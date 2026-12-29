@@ -84,7 +84,7 @@ Format: id, date (YYYY-MM-DD), status, decision, why.
 ## D-012 Versioning and release policy
 
 - Date: 2026-12-28
-- Status: accepted
+- Status: superseded by D-023 (release confirmation); other parts remain
 - Decision: SemVer in the root `VERSION` file, changed in the same commit as the milestone finish. Fixed milestone versions: M0 0.1.0, M1 0.1.1, M2 0.1.2, M3 0.1.3, M4 0.1.4, M5 0.2.0, M6 0.3.0, M7 0.4.0, M8 0.5.0. Release only for a finished milestone (never M0, never bug fixes): tag `vX.Y.Z`, push, GitHub release with the artifact and 2 to 4 short notes lines. Bug fixes are commits only. Artifact before M8: `dynamic-island-<version>-win-x64.zip`. From M8: `dynamic-island-Setup-<version>.exe`; the portable zip is manual only.
 - Why: one clear version per milestone makes reports and update checks unambiguous.
 
@@ -133,7 +133,7 @@ Format: id, date (YYYY-MM-DD), status, decision, why.
 ## D-019 M1 glass implementation
 
 - Date: 2026-12-28
-- Status: accepted
+- Status: superseded by D-022
 - Decision: `off` draws a flat theme fill with no GPU effect. `blur` draws a cached Direct2D Gaussian blur effect graph over a desktop snapshot of the surface rectangle (captured with GDI BitBlt before the window is shown) plus the theme tint. `liquid` adds a refraction displacement map built from the squircle distance field and an inner edge highlight. Effect objects and the displacement map are cached. If the snapshot is unavailable, `blur` and `liquid` fall back to a flat fill plus tint. Live per-frame backdrop capture is evaluated in M2.
 - Why: it gives all three glass modes on a shaped squircle window with the allowed stack, keeps `off` free of GPU effects, and keeps the snapshot from blurring the surface itself. The live capture path (Windows Graphics Capture and self-exclusion) needs its own evaluation in M2.
 
@@ -150,3 +150,17 @@ Format: id, date (YYYY-MM-DD), status, decision, why.
 - Status: accepted
 - Decision: Default settings: mode `island`, glass mode `off`, theme `default`, autostart `true`, performance overlay `false`. The M1 test window is a top-centre transparent `island_ui` window that draws a squircle pill. Keys `1`, `2`, `3` switch glass mode, `Space` toggles the test animation, `O` toggles the performance overlay, `Esc` closes. `ISLAND_DATA_DIR` and `ISLAND_LOG_DIR` override the data and log folders for local runs. Local smoke flags: `--glass`, `--animate`, `--overlay`, `--no-autostart`, `--exit-after-ms`.
 - Why: safe defaults meet the performance budget; the test window and flags make every M1 checklist item testable without user setup.
+
+## D-022 Live glass backdrop and tint
+
+- Date: 2026-12-29
+- Status: accepted
+- Decision: `blur` and `liquid` capture the desktop behind the surface live with DXGI Desktop Duplication on the device adapter's output. Each frame takes the next desktop frame (no wait), copies only the surface rectangle to a staging texture and updates the cached backdrop bitmap; a static desktop is primed once with a GDI BitBlt snapshot. The window is hidden from screen capture APIs with `WDA_EXCLUDEFROMCAPTURE` while glass is `blur` or `liquid`, so the capture never includes the surface itself; with glass `off` the window is capturable again and no capture runs. Displacement maps are cached per surface rectangle (pill and overlay panel each keep their own), so no map is rebuilt per frame. If capture, duplication or exclusion fails, glass falls back to a flat fill plus tint. The tint color is the theme tint token multiplied by the active color variant's surface color, and inner edge highlight alpha is lower, so dark mode glass stays dark instead of turning milky white. The glass strength slider in Settings > Appearance is planned for M4.
+- Why: a static pre-show snapshot left the glass stale whenever content behind it changed, and per-frame GDI BitBlt on the UI thread broke the 60 FPS budget. Desktop Duplication keeps the update off the UI thread path and gives 60 FPS or more in `blur` and `liquid`. Known limit: while glass is on, screenshots and screen recordings do not show the island; Windows Graphics Capture with a per-session display exclusion list (build 26100+) is the planned replacement in M2.
+
+## D-023 Releases need user confirmation
+
+- Date: 2026-12-29
+- Status: accepted
+- Decision: The agent never creates a release, tag or push on its own. It prepares the release (version bump, build, tests, artifact) and asks the user in the chat. Tag, push and GitHub release happen only after the user confirms.
+- Why: the owner wants control over when a release is published.

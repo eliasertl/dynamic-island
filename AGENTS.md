@@ -86,8 +86,8 @@ Full rules in `Docs/Releases.md`. Short form:
 
 - Commits: one logical change per commit. Imperative subject, max 72 characters, prefix `feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `test:`, `perf:`. Body at most 2 short lines and only if needed. No `Co-Authored-By`, no AI attribution, no emojis. Never commit `AGENTS.local.md`, build output or secrets.
 - Versioning: SemVer in `VERSION`. Fixed milestone versions: M0 0.1.0, M1 0.1.1, M2 0.1.2, M3 0.1.3, M4 0.1.4, M5 0.2.0, M6 0.3.0, M7 0.4.0, M8 0.5.0. Change the version in the same commit as the milestone finish. Never reuse a version. User-facing fixes between milestones bump the patch number.
-- Releases: finished milestones only (never M0, never bug fixes). After the version bump and a clean local build and test run: tag `vX.Y.Z`, push, GitHub release with the artifact and 2 to 4 short notes lines. Artifact before M8: `dynamic-island-<version>-win-x64.zip`. From M8: `dynamic-island-Setup-<version>.exe` (the portable zip is manual only). The Update button offers an update only when the release has the installer asset.
-- The agent may create releases. If GitHub CLI/API auth is missing, ask the user.
+- Releases: finished milestones only (never M0, never bug fixes), and only after the user confirms the release in the chat. After the user confirms and the version bump and a clean local build and test run are done: tag `vX.Y.Z`, push, GitHub release with the artifact and 2 to 4 short notes lines. Artifact before M8: `dynamic-island-<version>-win-x64.zip`. From M8: `dynamic-island-Setup-<version>.exe` (the portable zip is manual only). The Update button offers an update only when the release has the installer asset.
+- The agent never creates a release on its own. If GitHub CLI/API auth is missing, ask the user.
 - Bug fixes between milestones: commit only.
 
 ## Docs upkeep

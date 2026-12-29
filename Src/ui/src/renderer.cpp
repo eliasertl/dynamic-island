@@ -18,6 +18,13 @@ int round_int(float value) {
     return static_cast<int>(std::lround(value));
 }
 
+// Glass tint follows the color variant: the tint token is multiplied by the variant surface
+// color, so dark mode glass stays dark instead of turning milky white.
+core::Color glass_tint_color(const core::GlassTokens& glass, const core::ColorSet& colors) {
+    return core::Color{glass.tint.r * colors.surface.r, glass.tint.g * colors.surface.g,
+                       glass.tint.b * colors.surface.b, glass.tint.a * glass.strength};
+}
+
 } // namespace
 
 Renderer::Renderer(platform::GfxDevice& device) : device_(&device) {
@@ -56,24 +63,38 @@ bool Renderer::end_frame(platform::CompositionSurface& surface) {
 }
 
 bool Renderer::set_backdrop(const platform::ScreenCapture& capture, float dpi) {
-    backdrop_.Reset();
     ID2D1DeviceContext* context = device_->d2d_context();
     if (context == nullptr || !capture.valid()) {
         return false;
     }
+    const D2D1_SIZE_U pixel_size =
+        D2D1::SizeU(static_cast<UINT32>(capture.width), static_cast<UINT32>(capture.height));
+    const UINT32 pitch = static_cast<UINT32>(capture.width) * 4;
+    if (backdrop_ != nullptr) {
+        const D2D1_SIZE_U existing = backdrop_->GetPixelSize();
+        if (existing.width == pixel_size.width && existing.height == pixel_size.height &&
+            backdrop_dpi_ == dpi) {
+            return SUCCEEDED(backdrop_->CopyFromMemory(nullptr, capture.bgra.data(), pitch));
+        }
+        backdrop_.Reset();
+    }
     const D2D1_BITMAP_PROPERTIES1 properties = D2D1::BitmapProperties1(
         D2D1_BITMAP_OPTIONS_NONE,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
-    const D2D1_SIZE_U pixel_size =
-        D2D1::SizeU(static_cast<UINT32>(capture.width), static_cast<UINT32>(capture.height));
     const HRESULT hr =
-        context->CreateBitmap(pixel_size, capture.bgra.data(),
-                              static_cast<UINT32>(capture.width) * 4, &properties, &backdrop_);
-    return SUCCEEDED(hr) && backdrop_ != nullptr;
+        context->CreateBitmap(pixel_size, capture.bgra.data(), pitch, &properties, &backdrop_);
+    if (FAILED(hr) || backdrop_ == nullptr) {
+        backdrop_.Reset();
+        return false;
+    }
+    backdrop_dpi_ = dpi;
+    displacement_maps_.clear();
+    return true;
 }
 
 void Renderer::clear_backdrop() {
     backdrop_.Reset();
+    displacement_maps_.clear();
 }
 
 ID2D1PathGeometry* Renderer::get_squircle_geometry(const RectF& rect, float radius,
@@ -216,20 +237,23 @@ void Renderer::invalidate_text_cache() {
     layout_cache_.clear();
 }
 
-bool Renderer::ensure_displacement_map(const RectF& rect, float radius, float exponent, float dpi) {
+ID2D1Bitmap1* Renderer::ensure_displacement_map(const RectF& rect, float radius, float exponent,
+                                                float dpi) {
     ID2D1DeviceContext* context = device_->d2d_context();
     if (context == nullptr || backdrop_ == nullptr) {
-        return false;
+        return nullptr;
     }
     const D2D1_SIZE_U pixel_size = backdrop_->GetPixelSize();
     if (pixel_size.width == 0 || pixel_size.height == 0) {
-        return false;
+        return nullptr;
     }
     const auto key = std::make_tuple(round_int(rect.left * 10.0f), round_int(rect.top * 10.0f),
                                      round_int(rect.right * 10.0f), round_int(rect.bottom * 10.0f),
-                                     round_int(radius * 10.0f), exponent, dpi);
-    if (has_displacement_ && displacement_map_ != nullptr && key == displacement_key_) {
-        return true;
+                                     round_int(radius * 10.0f), exponent, dpi, pixel_size.width,
+                                     pixel_size.height);
+    const auto cached = displacement_maps_.find(key);
+    if (cached != displacement_maps_.end()) {
+        return cached->second.Get();
     }
     const float dip_scale = 96.0f / std::max(1.0f, dpi);
     const float band = std::max(4.0f, radius * 0.5f);
@@ -260,13 +284,16 @@ bool Renderer::ensure_displacement_map(const RectF& rect, float radius, float ex
     const D2D1_BITMAP_PROPERTIES1 properties = D2D1::BitmapProperties1(
         D2D1_BITMAP_OPTIONS_NONE,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
-    displacement_map_.Reset();
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> map;
     const HRESULT hr =
         context->CreateBitmap(pixel_size, data.data(), static_cast<UINT32>(pixel_size.width) * 4,
-                              &properties, &displacement_map_);
-    has_displacement_ = SUCCEEDED(hr) && displacement_map_ != nullptr;
-    displacement_key_ = key;
-    return has_displacement_;
+                              &properties, &map);
+    if (FAILED(hr) || map == nullptr) {
+        return nullptr;
+    }
+    ID2D1Bitmap1* raw = map.Get();
+    displacement_maps_.emplace(key, std::move(map));
+    return raw;
 }
 
 void Renderer::draw_squircle_glass(const RectF& rect, float radius, float exponent,
@@ -283,9 +310,7 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
         fill_squircle(rect, radius, exponent, colors.surface);
         if (mode != core::GlassMode::Off) {
             // No backdrop available (for example protected content): tint over the flat fill.
-            core::Color tint = theme.glass.tint;
-            tint.a = theme.glass.tint.a * theme.glass.strength;
-            fill_squircle(rect, radius, exponent, tint);
+            fill_squircle(rect, radius, exponent, glass_tint_color(theme.glass, colors));
         }
         return;
     }
@@ -308,8 +333,11 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
         blur_effect_->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
                                D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED);
 
-        if (mode == core::GlassMode::Liquid && theme.glass.refraction > 0.0f &&
-            ensure_displacement_map(rect, radius, exponent, dpi_)) {
+        ID2D1Bitmap1* displacement = nullptr;
+        if (mode == core::GlassMode::Liquid && theme.glass.refraction > 0.0f) {
+            displacement = ensure_displacement_map(rect, radius, exponent, dpi_);
+        }
+        if (displacement != nullptr) {
             if (displace_effect_ == nullptr) {
                 if (SUCCEEDED(
                         context->CreateEffect(CLSID_D2D1DisplacementMap, &displace_effect_)) &&
@@ -319,7 +347,7 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
             }
             if (displace_effect_ != nullptr && displace_image_ != nullptr) {
                 displace_effect_->SetInput(0, blur_image_.Get());
-                displace_effect_->SetInput(1, displacement_map_.Get());
+                displace_effect_->SetInput(1, displacement);
                 displace_effect_->SetValue(D2D1_DISPLACEMENTMAP_PROP_SCALE,
                                            std::max(0.0f, theme.glass.refraction * radius * 0.6f));
                 context->DrawImage(displace_image_.Get());
@@ -334,9 +362,7 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
     }
 
     // Tint.
-    core::Color tint = theme.glass.tint;
-    tint.a = theme.glass.tint.a * theme.glass.strength;
-    brush_->SetColor(to_d2d(tint));
+    brush_->SetColor(to_d2d(glass_tint_color(theme.glass, colors)));
     context->FillGeometry(geometry, brush_.Get());
 
     // Edge highlight, clipped inside the squircle.
@@ -344,9 +370,9 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
         const core::Color edge = theme.glass.edge_highlight;
         D2D1_GRADIENT_STOP stops[2]{};
         stops[0].position = 0.0f;
-        stops[0].color = D2D1::ColorF(edge.r, edge.g, edge.b, edge.a * 0.75f);
+        stops[0].color = D2D1::ColorF(edge.r, edge.g, edge.b, edge.a * 0.50f);
         stops[1].position = 1.0f;
-        stops[1].color = D2D1::ColorF(edge.r, edge.g, edge.b, edge.a * 0.10f);
+        stops[1].color = D2D1::ColorF(edge.r, edge.g, edge.b, edge.a * 0.06f);
         Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> collection;
         if (SUCCEEDED(context->CreateGradientStopCollection(stops, 2, &collection)) &&
             collection != nullptr) {

@@ -4,7 +4,7 @@ Current state and working memory for dynamic-island. Update this file in every s
 
 ## Current state
 
-**M1 complete, M2 next.** Version `0.1.1`.
+**M1 complete, M2 next.** Version `0.1.1`, with post-M1 glass fixes on `main` (not released).
 
 The repo builds locally with CMake presets and vcpkg. `dynamic-island.exe` is the first runnable app: a single-instance top-centre transparent `island_ui` window (Direct2D 1.3 + DirectComposition) with a squircle pill, three glass modes (`off`, `blur`, `liquid`), config and theme hot reload, autostart registration, a performance overlay and a CLI skeleton that prints the version. The island and bar surfaces, components and the dock are still planned.
 
@@ -12,9 +12,9 @@ The repo builds locally with CMake presets and vcpkg. `dynamic-island.exe` is th
 
 - Build: `CMakeLists.txt`, `CMakePresets.json` (`x64-debug`, `x64-release`, Ninja Multi-Config), `vcpkg.json` (baseline `e456309491fd875487bf02b8a0dca76c1b1b00cc`; nlohmann-json, spdlog, Catch2), `CMake/triplets/x64-windows-island.cmake` (v143 toolset), `CMake/version_generated.hpp.in`, `Tools/bump-version.py`, `Tools/format.sh`.
 - `island_core` (`Src/core/`): version from `VERSION`, paths (`ISLAND_DATA_DIR`/`ISLAND_LOG_DIR` overrides), spdlog rolling file log, settings parse/load/save with defaults and validation, theme token model with defaults matching `Assets/themes/default.json`, strict theme parsing and validation.
-- `island_platform` (`Src/platform/`): system theme/animations/high contrast, autostart (HKCU Run value `dynamic-island`), single instance (per-session mutex + focus existing window), event-driven directory watcher (`ReadDirectoryChangesW`), D3D11/D2D/DComp/DirectWrite device and per-window composition surface, screen snapshot (GDI BitBlt), resource sampler (CPU, RAM, PDH GPU Engine counters).
-- `island_ui` (`Src/ui/`): squircle SDF/gradient, concentric radius, harmonic scale, cell grid snapping, superellipse path geometry, D2D renderer (squircle fill, cached blur/displacement effects, tint, edge highlight, cached text layouts), `FrameScheduler` (idle = no timer, no redraws), transparent composition window with animation timer.
-- App (`Src/app/`): startup order (single instance, settings, theme seed/load, autostart, device, window, pre-show backdrop, watchers), test pill window, keyboard controls (`1`/`2`/`3` glass modes, `Space` animation, `O` overlay, `Esc` close), config/theme hot reload, performance overlay, `PerfOverlay` state unit, local flags `--glass`, `--animate`, `--overlay`, `--no-autostart`, `--exit-after-ms`.
+- `island_platform` (`Src/platform/`): system theme/animations/high contrast, autostart (HKCU Run value `dynamic-island`), single instance (per-session mutex + focus existing window), event-driven directory watcher (`ReadDirectoryChangesW`), D3D11/D2D/DComp/DirectWrite device and per-window composition surface, live desktop capture (DXGI Desktop Duplication rectangle copy + one GDI BitBlt snapshot to prime) with window capture exclusion (`WDA_EXCLUDEFROMCAPTURE`), resource sampler (CPU, RAM, PDH GPU Engine counters).
+- `island_ui` (`Src/ui/`): squircle SDF/gradient, concentric radius, harmonic scale, cell grid snapping, superellipse path geometry, D2D renderer (squircle fill, cached blur/displacement effects, per-rect cached displacement maps, variant-aware tint, edge highlight, live-updated backdrop bitmap, cached text layouts), `FrameScheduler` (idle = no timer, no redraws), transparent composition window with animation timer and a pre-frame callback for backdrop capture.
+- App (`Src/app/`): startup order (single instance, settings, theme seed/load, autostart, device, window, capture exclusion, watchers), test pill window, keyboard controls (`1`/`2`/`3` glass modes, `Space` animation, `O` overlay, `Esc` close), live backdrop capture before each frame in `blur`/`liquid`, config/theme hot reload, performance overlay, `PerfOverlay` state unit, local flags `--glass`, `--animate`, `--overlay`, `--no-autostart`, `--exit-after-ms`.
 - CLI (`Cli/`): `dynamic-island-cli.exe` prints `dynamic-island 0.1.1` (also `--version`, `--help`).
 - Assets: `Assets/themes/default.json` (copied next to the exe and seeded to `%APPDATA%\dynamic-island\themes\default.json`).
 - Tests: `Tests/unit/` Catch2 suite `island_tests` (config parse + file round trip, theme validation and default match, version file check, squircle/shapes, grid, `FrameScheduler` performance gate). Fixtures in `Tests/fixtures/`.
@@ -44,12 +44,20 @@ The repo builds locally with CMake presets and vcpkg. `dynamic-island.exe` is th
 - Idle without animation and overlay closed: no frame timer, no redraws (unit test covers `FrameScheduler`; app does not start a timer until `Space` or `--animate`).
 - Reference laptop with the oldest supported Intel iGPU still needs the manual check before M2.
 
+## Post-M1 glass fix measurements (debug build, local machine)
+
+- `off` + animation + overlay: 65 FPS, ~0.6 % GPU.
+- `blur` + animation + overlay: 65 FPS, ~1.9 % GPU.
+- `liquid` + animation + overlay: 60 to 66 FPS, ~4.7 % GPU.
+- Capture + bitmap upload per frame: about 0.6 to 2 ms total.
+- Screenshot check: with glass on, the surface is not in GDI screen captures (expected, `WDA_EXCLUDEFROMCAPTURE`); with glass off it is visible.
+
 ## Open questions
 
 | # | Question | Owner | Status |
 | --- | --- | --- | --- |
 | 1 | Hook injection method into `explorer.exe` with no admin rights | M5 | open |
-| 2 | Live glass backdrop capture (Windows Graphics Capture, self-exclusion) and cheaper `liquid` graph | M1, refined M2 | M1 uses pre-show snapshot (D-019); live capture open for M2 |
+| 2 | Replace GDI capture + `WDA_EXCLUDEFROMCAPTURE` with Windows Graphics Capture per-session display exclusion (build 26100+) so screenshots show the island; cheaper `liquid` graph | M2 | live GDI capture done (D-022); WGC exclusion open |
 | 3 | How `island-hook.dll` draws the dock without `island_ui` | M5 | open |
 | 4 | Tray icon ownership between hook and app | M5 | open |
 | 5 | Sparse MSIX registration and removal before M8 has an installer | M6 | open (plan: D-018) |
@@ -58,16 +66,18 @@ The repo builds locally with CMake presets and vcpkg. `dynamic-island.exe` is th
 | 8 | File search index source and scope for the launcher | M3 | open |
 | 9 | Default theme token values | M1 | resolved in M1 (`Assets/themes/default.json`) |
 | 10 | Hardware sensor source without adding a heavy dependency | M7 | open |
+| 11 | Glass strength slider in Settings > Appearance (runtime control over `glassStrength`) | M4 | planned (D-022) |
 
 ## Known M1 limitations (owned by M2)
 
-- The glass backdrop is a desktop snapshot taken before the window is shown. It does not update when content behind the surface changes.
-- After a DPI change the snapshot is dropped; `blur` and `liquid` fall back to a flat fill plus tint until restart.
+- While glass is `blur` or `liquid`, the surface is excluded from screen capture tools (`WDA_EXCLUDEFROMCAPTURE`), so screenshots and recordings do not show the island. Glass `off` is capturable. Replaced by WGC display exclusion on build 26100+ in M2.
+- Desktop Duplication delivers frames only when the desktop changes; no capture work runs when the surface does not redraw (idle = no redraws). On access loss the capture restarts on the next display change or glass mode change.
 - Only the `off`/`blur`/`liquid` glass modes exist; the `regular`/`clear` liquid variants, live activities and both island/bar surfaces are M2.
 - The test window stays at the top centre of the primary monitor.
 
 ## Recent changes
 
+- 2026-12-29: Post-M1 bug-fix commit (local only, no release). Live glass backdrop: `blur` and `liquid` capture the desktop behind the surface with DXGI Desktop Duplication on every frame (window excluded with `WDA_EXCLUDEFROMCAPTURE`, toggled with glass mode; static desktop primed once with GDI BitBlt); backdrop bitmap reused and updated with `CopyFromMemory`; displacement maps cached per surface rect; DPI/display change restarts the capture. Tint fix: glass tint is the tint token multiplied by the active variant surface color, and edge highlight alpha is lower, so dark glass stays dark. Release rule: releases, tags and pushes only after the user confirms in chat (D-022, D-023). Planned glass strength slider noted for M4. Build and tests re-run locally; debug `blur` 65 FPS, `liquid` 60-66 FPS with overlay and animation, `off` 65 FPS; GDI screenshot confirms the island is excluded while glass is on and visible with glass `off`.
 - 2026-12-28: M1 done. Added build system and presets, `island_core`, `island_platform`, `island_ui`, app, CLI, tests, default theme, tools, M1 docs and decisions D-019 to D-021. Bumped `VERSION` to 0.1.1. Verified locally: debug and release build, `ctest` pass (14 test cases), single instance focus, autostart Run value, live glass mode switch and theme hot reload (screenshots), overlay FPS/GPU numbers, CLI version. Tag `v0.1.1`, push and GitHub release with `dynamic-island-0.1.1-win-x64.zip`.
 
 ## Review log

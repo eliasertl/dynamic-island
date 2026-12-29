@@ -145,6 +145,9 @@ void Window::do_render() {
         return;
     }
     scheduler_.begin_frame();
+    if (callbacks_.prepare) {
+        callbacks_.prepare();
+    }
     if (!renderer_->begin_frame(*surface_)) {
         return;
     }

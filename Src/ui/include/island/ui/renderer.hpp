@@ -33,7 +33,8 @@ public:
     bool begin_frame(platform::CompositionSurface& surface);
     bool end_frame(platform::CompositionSurface& surface);
 
-    /// Backdrop snapshot for the glass modes (window pixel size).
+    /// Backdrop for the glass modes (window pixel size). Reuses the bitmap when the size matches
+    /// and copies new pixels in, so live captures update every frame.
     bool set_backdrop(const platform::ScreenCapture& capture, float dpi);
     void clear_backdrop();
 
@@ -55,7 +56,8 @@ private:
     IDWriteTextFormat* get_text_format(float size, int weight);
     IDWriteTextLayout* get_text_layout(const std::wstring& text, const RectF& layout_rect,
                                        float size, int weight, TextAlign align);
-    bool ensure_displacement_map(const RectF& rect, float radius, float exponent, float dpi);
+    ID2D1Bitmap1* ensure_displacement_map(const RectF& rect, float radius, float exponent,
+                                          float dpi);
 
     platform::GfxDevice* device_ = nullptr;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
@@ -64,12 +66,12 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Image> blur_image_;
     Microsoft::WRL::ComPtr<ID2D1Effect> displace_effect_;
     Microsoft::WRL::ComPtr<ID2D1Image> displace_image_;
-    Microsoft::WRL::ComPtr<ID2D1Bitmap1> displacement_map_;
-    std::tuple<int, int, int, int, int, float, float> displacement_key_ = {0, 0,    0,   0,
-                                                                           0, 0.0f, 0.0f};
-    bool has_displacement_ = false;
+    std::map<std::tuple<int, int, int, int, int, float, float, UINT32, UINT32>,
+             Microsoft::WRL::ComPtr<ID2D1Bitmap1>>
+        displacement_maps_;
     std::wstring font_family_ = L"Segoe UI Variable Text";
     float dpi_ = 96.0f;
+    float backdrop_dpi_ = 0.0f;
     std::map<std::tuple<int, int, int, int, int, float>, Microsoft::WRL::ComPtr<ID2D1PathGeometry>>
         geometry_cache_;
     std::map<std::pair<int, int>, Microsoft::WRL::ComPtr<IDWriteTextFormat>> format_cache_;

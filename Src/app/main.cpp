@@ -142,6 +142,8 @@ public:
 
 private:
     void refresh_presentation();
+    void apply_capture_exclusion();
+    void update_backdrop();
     void on_key(UINT vk);
     void on_message(UINT message, WPARAM wparam, LPARAM lparam);
     void reload_from_disk();
@@ -159,6 +161,9 @@ private:
     island::core::Theme effective_theme_ = island::core::default_theme();
     bool dark_variant_ = false;
     bool animations_on_ = true;
+    bool capture_excluded_ = false;
+    bool backdrop_primed_ = false;
+    island::platform::DesktopCapture desktop_capture_;
 
     island::platform::SingleInstance single_instance_;
     island::platform::DirectoryWatcher watcher_;
@@ -266,19 +271,11 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
     dpi_ = dpi > 0 ? static_cast<float>(dpi) : 96.0f;
     update_geometry();
 
-    // Capture the backdrop before the window is shown so the glass does not blur itself.
-    const RECT capture_rect{window_x_, window_y_, window_x_ + window_width_px_,
-                            window_y_ + max_height_px_};
-    const island::platform::ScreenCapture capture =
-        island::platform::capture_screen_rect(capture_rect);
-    if (capture.valid()) {
-        window_->renderer()->set_backdrop(capture, dpi_);
-    } else {
-        spdlog::warn("screen capture failed; blur and liquid fall back to a flat tint");
-    }
     window_->renderer()->set_font_family(to_wide(theme_.typography.family));
+    apply_capture_exclusion();
 
     island::ui::Window::Callbacks callbacks;
+    callbacks.prepare = [this] { update_backdrop(); };
     callbacks.paint = [this](island::ui::Renderer& renderer, float dpi) { render(renderer, dpi); };
     callbacks.key_down = [this](UINT vk) { on_key(vk); };
     callbacks.message = [this](UINT message, WPARAM wparam, LPARAM lparam) {
@@ -358,6 +355,81 @@ void App::refresh_presentation() {
     }
 }
 
+void App::apply_capture_exclusion() {
+    if (hwnd_ == nullptr || gfx_ == nullptr) {
+        return;
+    }
+    const bool want = settings_.glass_mode != island::core::GlassMode::Off;
+    if (!want) {
+        if (capture_excluded_ || desktop_capture_.active()) {
+            SetWindowDisplayAffinity(hwnd_, WDA_NONE);
+            desktop_capture_.stop();
+            capture_excluded_ = false;
+            backdrop_primed_ = false;
+            spdlog::info("window capture exclusion off");
+        }
+        return;
+    }
+    if (!capture_excluded_) {
+        capture_excluded_ = island::platform::exclude_window_from_capture(hwnd_);
+        if (!capture_excluded_) {
+            desktop_capture_.stop();
+            backdrop_primed_ = false;
+            spdlog::warn("window capture exclusion failed; blur and liquid use a flat tint");
+            return;
+        }
+        spdlog::info("window excluded from capture for live glass backdrop");
+    }
+    if (!desktop_capture_.active()) {
+        std::string capture_error;
+        if (desktop_capture_.start(gfx_->d3d_device(),
+                                   MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST),
+                                   capture_error)) {
+            backdrop_primed_ = false;
+            spdlog::info("live glass backdrop capture active");
+        } else {
+            backdrop_primed_ = false;
+            spdlog::warn("live glass backdrop unavailable ({}); blur and liquid use a flat tint",
+                         capture_error);
+        }
+    }
+}
+
+void App::update_backdrop() {
+    if (window_ == nullptr || window_->renderer() == nullptr || window_->surface() == nullptr) {
+        return;
+    }
+    if (settings_.glass_mode == island::core::GlassMode::Off) {
+        return;
+    }
+    if (!capture_excluded_ || !desktop_capture_.active()) {
+        window_->renderer()->clear_backdrop();
+        return;
+    }
+    const island::platform::CompositionSurface* surface = window_->surface();
+    const RECT rect{window_x_, window_y_, window_x_ + surface->width_px(),
+                    window_y_ + surface->height_px()};
+    island::platform::ScreenCapture frame;
+    if (desktop_capture_.capture_rect(rect, frame) && frame.valid()) {
+        if (window_->renderer()->set_backdrop(frame, dpi_)) {
+            backdrop_primed_ = true;
+        }
+        return;
+    }
+    if (!desktop_capture_.active()) {
+        window_->renderer()->clear_backdrop();
+        return;
+    }
+    // No new desktop frame yet (static desktop): take one GDI snapshot to prime the backdrop.
+    if (!backdrop_primed_) {
+        const island::platform::ScreenCapture snapshot =
+            island::platform::capture_screen_rect(rect);
+        if (snapshot.valid() && window_->renderer()->set_backdrop(snapshot, dpi_)) {
+            backdrop_primed_ = true;
+        }
+    }
+}
+
 void App::update_geometry() {
     const float scale = dpi_ / 96.0f;
     window_width_px_ = static_cast<int>(std::lround(kPillWidth * scale));
@@ -387,6 +459,9 @@ void App::apply_overlay_state() {
     const bool show = settings_.performance_overlay;
     if (window_ != nullptr && hwnd_ != nullptr) {
         const int height = show ? max_height_px_ : pill_height_px_;
+        if (window_->surface() != nullptr && window_->surface()->height_px() != height) {
+            backdrop_primed_ = false;
+        }
         SetWindowPos(hwnd_, nullptr, window_x_, window_y_, window_width_px_, height,
                      SWP_NOZORDER | SWP_NOACTIVATE);
         window_->configure_surface(window_width_px_, height, dpi_);
@@ -496,6 +571,8 @@ void App::on_key(UINT vk) {
         if (settings_.glass_mode != mode) {
             settings_.glass_mode = mode;
             save_settings();
+            backdrop_primed_ = false;
+            apply_capture_exclusion();
             spdlog::info("glass mode -> {}", island::core::to_string(mode));
             window_->request_redraw();
         }
@@ -562,18 +639,23 @@ void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
             dpi_ = static_cast<float>(dpi);
         }
         if (window_ != nullptr && window_->renderer() != nullptr) {
-            // The pre-show snapshot has the old DPI. Drop it; blur and liquid fall back to a flat
-            // tint until a live capture path lands in M2.
+            // The old backdrop has the old DPI. Drop it; the next frame captures at the new DPI.
             window_->renderer()->clear_backdrop();
             window_->renderer()->invalidate_text_cache();
         }
-        spdlog::info("dpi changed to {:.0f}; glass backdrop cleared", dpi_);
+        backdrop_primed_ = false;
+        spdlog::info("dpi changed to {:.0f}", dpi_);
         update_geometry();
+        desktop_capture_.stop();
+        apply_capture_exclusion();
         apply_overlay_state();
         return;
     }
     if (message == WM_DISPLAYCHANGE) {
         update_geometry();
+        desktop_capture_.stop();
+        backdrop_primed_ = false;
+        apply_capture_exclusion();
         if (window_ != nullptr) {
             window_->request_redraw();
         }
@@ -614,6 +696,7 @@ void App::reload_from_disk() {
         spdlog::error("theme reload failed, keeping last good theme: {}", error);
     }
 
+    apply_capture_exclusion();
     if (window_ != nullptr) {
         apply_overlay_state();
     }

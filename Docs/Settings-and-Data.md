@@ -21,7 +21,7 @@ Settings window panes:
 1. **Components** - enable/disable built-in components and open each component's options. The notification consent status is shown here.
 2. **Accounts** - Google OAuth client, IMAP/Gmail, ICS link, to-do, RSS, other online services. Setup steps live in `Docs/Setup-Accounts.md`.
 3. **Shortcuts** - launcher trigger key/combo, shortcuts for components and actions.
-4. **Appearance** - glass mode (`off`, `blur`, `liquid`), theme, dark/light, multi-monitor placement, primary monitor.
+4. **Appearance** - glass mode (`off`, `blur`, `liquid`), glass strength slider, theme, dark/light, multi-monitor placement, primary monitor.
 5. **Extensions** - extension manager: install, enable/disable, permissions, remove, errors.
 6. **Updates** - version, latest release notes and the Update button.
 7. **About** - version, license, links, performance overlay toggle, safe mode status.
