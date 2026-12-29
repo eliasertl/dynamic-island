@@ -298,3 +298,13 @@ Format: id, date (YYYY-MM-DD), status, decision, why.
   - UI: the scope label (`All`, `Apps`, `Files`, `Settings`, `Actions`, or a joined label) sits at the right of the search field; empty query shows recent searches (up to 8) with a clickable `Clear` that clears recent searches and usage (shown whenever history has entries); rows show type labels; errors draw at the bottom of the card. History saves to `%APPDATA%\dynamic-island\launcher.json` (version 1); entries are recorded only after an action succeeds. File entries use the resolved target path as id, so a file in Recent and in Desktop appears once.
   - Local smoke flags `--launcher` and `--launcher-query <text>` open the card (with a query) for checks.
 - Why: the launcher is the main keyboard entry point. A separate `island_launcher` target keeps the trigger, search and action logic testable without UI, and keeps the component folder free of launcher infrastructure. The card below the line keeps the existing one-line surface design unchanged. Own recent-file plus bounded folder scan avoids a Windows Search index dependency and stays fast and permission-free.
+
+## D-036 Launcher trigger never swallows keys
+
+- Date: 2026-12-29
+- Status: accepted (owner bug report after M3; supersedes the key-up suppression part of D-035)
+- Decision:
+  - The keyboard hook never swallows a key, including the key-up of a pure Win tap. Suppressing the Win key-up kept the Start menu closed, but Windows then kept the Win modifier held, so every next key became a Win+key shortcut (pressing `E` opened Explorer).
+  - A Win tap now reaches Windows fully, so the modifier state is always correct. If the Start menu opens, the launcher window takes focus back: a 60 ms one-shot timer runs for up to 6 checks (about 360 ms) after the launcher opens and refocuses the launcher when the foreground window belongs to `StartMenuExperienceHost.exe`.
+  - `TapDecision` loses the `suppress` field; the hook always calls the next hook.
+- Why: the Windows keyboard state must stay correct after a tap. Dismissing the Start menu by focus keeps the tap working without breaking the next key press or Win+key shortcuts.

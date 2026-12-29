@@ -38,7 +38,7 @@ Research notes for M3. Reference mod: see AGENTS.local.md.
 
 ## Resolved in M3 (D-035)
 
-- Suppressing the Win key-up of a pure tap keeps the Start menu closed; combinations are never swallowed (state machine covered by tests; manual check on the reference machine is part of the M3 manual checklist).
+- The hook never swallows a key. Suppressing the Win key-up for a tap keeps the Start menu closed but leaves the Windows keyboard state with the Win modifier still held, so the next key becomes a Win+key shortcut (for example `E` opens Explorer). The fix is to pass the key-up through and have the launcher take focus back from the Start menu if it appears (D-036).
 - Hook callbacks only run the tap state machine under a short lock and post a window message; no blocking work runs in the hook.
 - The app runs at normal integrity; an elevated foreground window covers the tap key on the secure desktop as usual (test when an elevated window has focus).
 - File search uses the Windows Recent folder plus a bounded folder scan of Desktop, Documents and Downloads (depth 2, up to 300 files); no Windows Search index or admin rights are needed.

@@ -31,11 +31,10 @@ std::wstring format_trigger(const TriggerCombo& combo);
 /// Result of a key event from the tap state machine.
 struct TapDecision {
     bool open = false;
-    bool suppress = false; // swallow this key-up so the Start menu does not open
 };
 
-/// Detects a tap of the trigger key/combo. Win+key combinations never trigger and are never
-/// swallowed; only the key-up of a pure Win tap is suppressed.
+/// Detects a tap of the trigger key/combo. Win+key combinations never trigger. The hook
+/// never swallows a key, so Windows keyboard state (including the Win modifier) stays correct.
 class TapDetector {
 public:
     explicit TapDetector(TriggerCombo combo = default_trigger());

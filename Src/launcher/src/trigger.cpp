@@ -338,9 +338,6 @@ TapDecision TapDetector::on_key_up(std::uint32_t vk, std::uint64_t time_ms) {
 
     if (was_candidate && !was_interrupted && within) {
         decision.open = true;
-        // A pure Windows-key tap suppresses only the Win key-up so the Start menu stays closed.
-        // Combinations are only observed and never swallowed.
-        decision.suppress = combo_.key == 0;
     }
     return decision;
 }

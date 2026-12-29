@@ -10,8 +10,7 @@
 namespace island::launcher {
 
 /// Low-level keyboard hook that watches for a tap of the trigger and calls on_open.
-/// It never swallows Win+key combinations. Only the key-up of a pure Win tap is suppressed
-/// so the Start menu does not open on top of the launcher.
+/// It never swallows keys, so Windows keyboard state and Win+key combinations stay intact.
 class KeyTriggerHook {
 public:
     using OpenCallback = std::function<void()>;

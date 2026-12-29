@@ -122,17 +122,14 @@ TapDecision KeyTriggerHook::handle_key(unsigned int message, unsigned int vk,
 }
 
 void* KeyTriggerHook::hook_proc(int code, unsigned long long wparam, long long lparam) {
-    bool suppress = false;
     if (code == HC_ACTION && t_hook != nullptr && lparam != 0) {
         const auto* key = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lparam);
         if ((key->flags & LLKHF_INJECTED) == 0) {
-            const TapDecision decision = t_hook->handle_key(static_cast<unsigned int>(wparam),
-                                                            key->vkCode, GetTickCount64());
-            suppress = decision.suppress;
+            // The hook never swallows keys. Suppressing the Win key-up leaves Windows thinking the
+            // Win modifier is still held, so the next key becomes a Win+key shortcut.
+            (void)t_hook->handle_key(static_cast<unsigned int>(wparam), key->vkCode,
+                                     GetTickCount64());
         }
-    }
-    if (suppress) {
-        return reinterpret_cast<void*>(static_cast<INT_PTR>(1));
     }
     return reinterpret_cast<void*>(
         CallNextHookEx(nullptr, code, static_cast<WPARAM>(wparam), static_cast<LPARAM>(lparam)));

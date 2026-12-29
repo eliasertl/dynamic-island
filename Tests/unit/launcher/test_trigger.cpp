@@ -41,12 +41,11 @@ TEST_CASE("trigger text parses and formats canonically", "[launcher][trigger]") 
 }
 
 TEST_CASE("tap of Win opens the launcher and combinations pass through", "[launcher][trigger]") {
-    // A pure tap opens on key-up and suppresses only that key-up.
+    // A pure tap opens on key-up; the hook never swallows a key.
     TapDetector tap;
     tap.on_key_down(kLWin, 100);
     const TapDecision opened = tap.on_key_up(kLWin, 220);
     REQUIRE(opened.open);
-    REQUIRE(opened.suppress);
 
     // Right Win works too.
     TapDetector right;
@@ -60,10 +59,8 @@ TEST_CASE("tap of Win opens the launcher and combinations pass through", "[launc
     combo.on_key_down('E', 30);
     const TapDecision e_up = combo.on_key_up('E', 60);
     REQUIRE_FALSE(e_up.open);
-    REQUIRE_FALSE(e_up.suppress);
     const TapDecision win_up = combo.on_key_up(kLWin, 90);
     REQUIRE_FALSE(win_up.open);
-    REQUIRE_FALSE(win_up.suppress);
 
     // Ctrl+Win is a combination too.
     TapDetector ctrl_win;
@@ -77,7 +74,6 @@ TEST_CASE("tap of Win opens the launcher and combinations pass through", "[launc
     slow.on_key_down(kLWin, 0);
     const TapDecision late = slow.on_key_up(kLWin, 700);
     REQUIRE_FALSE(late.open);
-    REQUIRE_FALSE(late.suppress);
 
     // Key repeat while Win is held does not reset the tap.
     TapDetector repeat;
@@ -94,7 +90,6 @@ TEST_CASE("rebound combos open only with their exact modifiers", "[launcher][tri
     detector.on_key_down(VK_SPACE, 20);
     const TapDecision opened = detector.on_key_up(VK_SPACE, 80);
     REQUIRE(opened.open);
-    REQUIRE_FALSE(opened.suppress); // combinations are observed, never swallowed
     detector.on_key_up(VK_LCONTROL, 90);
 
     // An extra modifier blocks the combo.
@@ -123,6 +118,5 @@ TEST_CASE("rebound combos open only with their exact modifiers", "[launcher][tri
     detector.on_key_down('K', 110);
     const TapDecision rebound = detector.on_key_up('K', 150);
     REQUIRE(rebound.open);
-    REQUIRE_FALSE(rebound.suppress);
     detector.on_key_up(VK_LMENU, 160);
 }
