@@ -36,11 +36,12 @@ One setting, `glass mode`, in Settings > Appearance, with three values. Every su
 | --- | --- | --- |
 | `off` | Flat theme fill. No blur, no refraction. | No GPU effect. Always available. |
 | `blur` | Basic frosted blur plus tint. | Blur only. |
-| `liquid` | Blur + refraction + edge highlights. Two variants: `regular` for text-heavy surfaces, `clear` only over rich media. | Blur + refraction. |
+| `liquid` | Blur + lens refraction near the rim + directional edge highlight and inner shadow. Two variants: `regular` for text-heavy surfaces, `clear` only over rich media. | Blur + one refraction shader pass. |
 
 - Glass sits only on the functional layer: island, bar, dock, the Control Panel flyout, menus, notifications and widget containers. Glass never sits inside content (no glass cards inside a glass panel).
 - `off` is the forced fallback. It must meet the performance budget in `Docs/Performance.md` while animating.
 - `blur` and `liquid` must stay at 60 FPS minimum while animating and inside the idle budgets. While idle, glass follows desktop changes at 30 FPS or more and slows to a 2 s check when the desktop is static (D-024).
+- `liquid` bends the backdrop smoothly in a band along the squircle rim (strongest at the edge, zero toward the center), with a thin bright rim on the light side and a subtle dark edge on the far side. If the `liquid` shader cannot be loaded, `liquid` falls back to the `blur` look (blur plus tint) and logs the reason once.
 - Glass strength and tint are theme tokens.
 - The `clear` variant of `liquid` is allowed only over media (for example the media player area). Text-heavy surfaces always use `regular` or `off`.
 

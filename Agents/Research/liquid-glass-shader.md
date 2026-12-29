@@ -31,10 +31,18 @@ Common shader practice in open-source imitations (inference, not Apple's disclos
 - `glassBlurRadius` still sets the Gaussian blur; `glassRefraction` scales the lens displacement.
 - If the shader effect cannot be registered, created or set up, `liquid` uses the `blur` look (blur plus tint) and logs the reason once.
 
+## Implementation notes (built on `experimental/liquid-glass`)
+
+- The shader is `Src/ui/shaders/liquid_glass.hlsl` (`ps_4_0`, built by `fxc` into embedded bytecode); the effect is `LiquidGlassEffect` in `Src/ui/src/liquid_glass.cpp` (constants blob passed through a `D2D1_BLOB_TYPE_BINDING` property).
+- Direct2D facts confirmed while building it: `D2DGetInputCoordinate(0).xy` is opaque texel space, so sampling offsets are `pixel_offset * coord.zw` (texel step) while geometry comes from `D2DGetScenePosition().xy` (`D2D_REQUIRES_SCENE_POSITION`, in backdrop pixels). Direct2D crops the effect input to the requested output rect, so `MapOutputRectToInputRects` expands the input by the max displacement (plus dispersion margin) as the Ripple sample does; without it, rim samples hit the empty border.
+- Constants: `max_disp = min(refraction * radius * 0.85, pad * 0.6)`, bend band `max(radius * 1.15, 4 DIP)`, falloff `(1 - depth / band)^2`, dispersion 10 % in the band, saturation 1.10. The blob is cached in the renderer and only re-uploaded when shape, DPI, theme or backdrop size changes.
+- Local release measurements (AMD Radeon 860M, 2880x1800 150 % DPI, test animation + animated background, overlay on): `liquid` 65.4 FPS, 0.96 % GPU, 85 MB; old `main` displacement liquid 65.5 FPS, 2.38 % GPU, 91 MB; `blur` 64.9 FPS, 0.76 % GPU; `off` 65.2 FPS, 0.38 % GPU. Idle redraw loop with overlay: `liquid` 0.35 % GPU vs 0.85 % on `main`.
+- Fallback tested by forcing effect creation to fail: one warning, then the `blur` draw. Visual before/after screenshots were taken locally with a temporary capture patch and kept out of the repo.
+
 ## What to verify
 
-- Visual strength of the bend, rim highlight and dispersion on the pill and the overlay panel over colorful and moving backgrounds, at 100 % and 150 % DPI.
-- 60 FPS while animating and the idle glass budget (D-024) on integrated graphics, including the oldest supported Intel iGPU.
+- Visual strength of the bend, rim highlight and dispersion on the pill and the overlay panel over colorful and moving backgrounds, at 100 % DPI and on the oldest supported Intel iGPU.
+- 60 FPS while animating and the idle glass budget (D-024) on the oldest supported Intel iGPU.
 - That the custom effect works on the WARP fallback device and after theme hot reload, DPI change and overlay height change.
 
 ## Constraints

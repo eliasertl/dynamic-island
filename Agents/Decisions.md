@@ -161,7 +161,7 @@ Format: id, date (YYYY-MM-DD), status, decision, why.
 ## D-022 Live glass backdrop and tint
 
 - Date: 2026-12-29
-- Status: accepted
+- Status: accepted (displacement-map cache superseded by D-025)
 - Decision: `blur` and `liquid` capture the desktop behind the surface live with DXGI Desktop Duplication on the device adapter's output. Each frame takes the next desktop frame (no wait), copies only the surface rectangle to a staging texture and updates the cached backdrop bitmap; a static desktop is primed once with a GDI BitBlt snapshot. The window is hidden from screen capture APIs with `WDA_EXCLUDEFROMCAPTURE` while glass is `blur` or `liquid`, so the capture never includes the surface itself; with glass `off` the window is capturable again and no capture runs. Displacement maps are cached per surface rectangle (pill and overlay panel each keep their own), so no map is rebuilt per frame. If capture, duplication or exclusion fails, glass falls back to a flat fill plus tint. The tint color is the theme tint token multiplied by the active color variant's surface color, and inner edge highlight alpha is lower, so dark mode glass stays dark instead of turning milky white. The glass strength slider in Settings > Appearance is planned for M4.
 - Why: a static pre-show snapshot left the glass stale whenever content behind it changed, and per-frame GDI BitBlt on the UI thread broke the 60 FPS budget. Desktop Duplication copies only the small padded surface region on the render path and gives 60 FPS or more in `blur` and `liquid`. Known limit: while live capture is active, screenshots and screen recordings do not show the island; the window is capturable again when capture fails, and Windows Graphics Capture with a per-session display exclusion list (build 26100+) is the planned replacement in M2.
 
@@ -171,3 +171,10 @@ Format: id, date (YYYY-MM-DD), status, decision, why.
 - Status: accepted
 - Decision: The agent never creates a release, tag or push on its own. It prepares the release (version bump, build, tests, artifact) and asks the user in the chat. Tag, push and GitHub release happen only after the user confirms.
 - Why: the owner wants control over when a release is published.
+
+## D-025 Shader-based liquid glass
+
+- Date: 2026-12-29
+- Status: accepted on `experimental/liquid-glass` (merge needs owner confirmation)
+- Decision: `liquid` is drawn by a custom Direct2D effect (`LiquidGlassEffect`, `ID2D1EffectImpl` + `ID2D1DrawTransform`) that runs one HLSL `ps_4_0` pixel shader compiled at build time by `fxc` and embedded as bytecode in `island_ui`. Input 0 is the blurred padded backdrop. The shader bends the backdrop near the squircle rim from the squircle distance field (displacement capped to the padded ring), adds a small red/blue chromatic split in the bend band, a saturation lift, the theme tint (`glassTint` x variant `surface`, alpha `glassStrength`), a directional rim highlight (`glassEdgeHighlight`, `glassEdgeWidth`) and a thin inner shadow. `glassRefraction` scales the lens displacement; `glassBlurRadius` still sets the Gaussian blur. The Direct2D DisplacementMap effect, the CPU displacement-map cache and the inner edge stroke are removed. If the effect or shader cannot be registered, created or set up, `liquid` falls back to the `blur` look (blur plus tint) and logs the reason once. The shader constant blob is cached and only re-uploaded when shape, DPI, theme or backdrop size changes. Live capture, padding, D-022 and D-024 are unchanged.
+- Why: the displacement map was a texture offset with a hard band and read like a blurry rectangle. Lensing from the squircle SDF with a directional rim looks closer to Apple's Liquid Glass and costs about 2.5x less GPU than the old displacement path in local release measurements.

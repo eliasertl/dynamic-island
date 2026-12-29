@@ -4,21 +4,21 @@ Current state and working memory for dynamic-island. Update this file in every s
 
 ## Current state
 
-**M1 complete, M2 next.** Version `0.1.1`, with post-M1 glass fixes on `main` (not released).
+**M1 complete, M2 next.** Version `0.1.1`, with post-M1 glass fixes on `main` (not released). Experimental branch `experimental/liquid-glass` (not merged) replaces the `liquid` displacement map with a build-time compiled HLSL shader effect (D-025).
 
 The repo builds locally with CMake presets and vcpkg. `dynamic-island.exe` is the first runnable app: a single-instance top-centre transparent `island_ui` window (Direct2D 1.3 + DirectComposition) with a squircle pill, three glass modes (`off`, `blur`, `liquid`), config and theme hot reload, autostart registration, a performance overlay and a CLI skeleton that prints the version. The island and bar surfaces, components and the dock are still planned.
 
 ## What exists
 
-- Build: `CMakeLists.txt`, `CMakePresets.json` (`x64-debug`, `x64-release`, Ninja Multi-Config), `vcpkg.json` (baseline `e456309491fd875487bf02b8a0dca76c1b1b00cc`; nlohmann-json, spdlog, Catch2), `CMake/triplets/x64-windows-island.cmake` (v143 toolset), `CMake/version_generated.hpp.in`, `Tools/bump-version.py`, `Tools/format.sh`.
+- Build: `CMakeLists.txt`, `CMakePresets.json` (`x64-debug`, `x64-release`, Ninja Multi-Config), `vcpkg.json` (baseline `e456309491fd875487bf02b8a0dca76c1b1b00cc`; nlohmann-json, spdlog, Catch2), `CMake/triplets/x64-windows-island.cmake` (v143 toolset), `CMake/version_generated.hpp.in`, `Tools/bump-version.py`, `Tools/format.sh`. On `experimental/liquid-glass` CMake also finds `fxc.exe` in the Windows SDK and compiles `Src/ui/shaders/liquid_glass.hlsl` to an embedded bytecode header at build time (target `island_liquid_glass_shader`).
 - `island_core` (`Src/core/`): version from `VERSION`, paths (`ISLAND_DATA_DIR`/`ISLAND_LOG_DIR` overrides), spdlog rolling file log, settings parse/load/save with defaults and validation, theme token model with defaults matching `Assets/themes/default.json`, strict theme parsing and validation.
 - `island_platform` (`Src/platform/`): system theme/animations/high contrast, autostart (HKCU Run value `dynamic-island`), single instance (per-session mutex + focus existing window), event-driven directory watcher (`ReadDirectoryChangesW`), D3D11/D2D/DComp/DirectWrite device and per-window composition surface, live desktop capture (DXGI Desktop Duplication rectangle copy + one GDI BitBlt snapshot to prime) with window capture exclusion (`WDA_EXCLUDEFROMCAPTURE`), resource sampler (CPU, RAM, PDH GPU Engine counters).
-- `island_ui` (`Src/ui/`): squircle SDF/gradient, concentric radius, harmonic scale, cell grid snapping, superellipse path geometry, D2D renderer (squircle fill, cached blur/displacement effects, per-rect cached displacement maps, variant-aware tint, edge highlight, live-updated backdrop bitmap, cached text layouts), `FrameScheduler` (idle = no timer, no redraws), transparent composition window with animation timer and a pre-frame callback for backdrop capture.
+- `island_ui` (`Src/ui/`): squircle SDF/gradient, concentric radius, harmonic scale, cell grid snapping, superellipse path geometry, D2D renderer (squircle fill, cached blur effect, build-time compiled HLSL liquid glass custom effect with cached constants, variant-aware tint, live-updated backdrop bitmap, cached text layouts), `FrameScheduler` (idle = no timer, no redraws), transparent composition window with animation timer and a pre-frame callback for backdrop capture.
 - App (`Src/app/`): startup order (single instance, settings, theme seed/load, autostart, device, window, capture exclusion, watchers), test pill window, keyboard controls (`1`/`2`/`3` glass modes, `Space` animation, `O` overlay, `Esc` close), live backdrop capture before each frame in `blur`/`liquid`, config/theme hot reload, performance overlay, `PerfOverlay` state unit, local flags `--glass`, `--animate`, `--overlay`, `--no-autostart`, `--exit-after-ms`.
 - CLI (`Cli/`): `dynamic-island-cli.exe` prints `dynamic-island 0.1.1` (also `--version`, `--help`).
 - Assets: `Assets/themes/default.json` (copied next to the exe and seeded to `%APPDATA%\dynamic-island\themes\default.json`).
 - Tests: `Tests/unit/` Catch2 suite `island_tests` (config parse + file round trip, theme validation and default match, version file check, squircle/shapes, grid, `FrameScheduler` performance gate). Fixtures in `Tests/fixtures/`.
-- Docs: all `Docs/*.md` refined for M1 where affected; `Agents/Decisions.md` has D-001 to D-021.
+- Docs: all `Docs/*.md` refined for M1 where affected; `Agents/Decisions.md` has D-001 to D-025.
 - Git: local commits on `main`; M1 release tag `v0.1.1` and GitHub release with `dynamic-island-0.1.1-win-x64.zip`.
 
 ## Milestones
@@ -53,12 +53,22 @@ The repo builds locally with CMake presets and vcpkg. `dynamic-island.exe` is th
 - Screenshot check: with glass on, the surface is not in GDI screen captures (expected, `WDA_EXCLUDEFROMCAPTURE`); with glass off it is visible.
 - Caveat: these numbers were taken before the padded capture (`27f986a`) and the idle glass timer. The padded blur, the idle 30 FPS glass rate and the oldest supported Intel iGPU are not measured yet.
 
+## Experimental liquid glass shader (`experimental/liquid-glass`, release build, local machine)
+
+- `Src/ui/shaders/liquid_glass.hlsl` (HLSL `ps_4_0`, compiled at build time with SDK `fxc`, embedded header); `Src/ui/src/liquid_glass.cpp` (custom D2D effect, `ID2D1EffectImpl` + `ID2D1DrawTransform`); `Renderer::draw_squircle_glass` feeds it the blurred padded backdrop and falls back to the `blur` draw with one warning if the effect or shader cannot be used. Old DisplacementMap path removed.
+- Shader: squircle SDF and gradient in backdrop pixels from `D2DGetScenePosition`; displacement `min(refraction * radius * 0.85, pad * 0.6)` falling as `(1 - depth / band)^2`, band `max(radius * 1.15, 4 DIP)`; R/B chromatic split 10 % in the bend band; saturation 1.10; theme tint; directional top-left rim highlight (`rim_line` using `glassEdgeWidth`) plus broad sheen; thin shadow line and faint shading on the bottom-right side. `MapOutputRectToInputRects` expands the input by the max displacement so D2D does not crop the blur to the shape bounds.
+- Animating (test animation + animated fullscreen background, overlay on, 17 samples): `liquid` 65.4 FPS avg, 0.96 % GPU, 1.1 % CPU, 85 MB; `blur` 64.9 FPS, 0.76 % GPU, 77 MB; `off` 65.2 FPS, 0.38 % GPU, 61 MB. Same run on `main` (old displacement liquid): 65.5 FPS, 2.38 % GPU, 91 MB. Idle redraw loop with overlay on: `liquid` 22 FPS (33 ms desktop check, same as `main`), 0.33-0.35 % GPU vs 0.85 % on `main`; `blur` 22 FPS, 0.29 %; `off` 0.01 % GPU and no glass timer.
+- Fallback verified by forcing `create_liquid_glass_effect` to fail in a temporary build: one warning `liquid glass shader unavailable (...); liquid falls back to blur`, app keeps running. Temp build change reverted.
+- Visual check (temp visual patch, reverted; screenshots only in the temp folder): pill and overlay over a bold colour-bar background and a moving mosaic, before (`main`) and after, at 150 % DPI. New look bends the background at the edges, has a thin bright top-left rim and a dark bottom-right edge; `blur` and `off` are unchanged. The old look had no visible bending and a uniform pale inner stroke.
+- Limitation seen in the local harness: with live DXGI capture the glass timer stays at 33 ms even on a static background (`main` shows the same) because the excluded window's own presents keep producing desktop frames; the 2 s D-024 slow path was not triggered in the test setup. Idle timer code is unchanged.
+- Not verified yet: oldest Intel iGPU, WARP device, 100 % DPI, owner visual review.
+
 ## Open questions
 
 | # | Question | Owner | Status |
 | --- | --- | --- | --- |
 | 1 | Hook injection method into `explorer.exe` with no admin rights | M5 | open |
-| 2 | Replace capture exclusion with Windows Graphics Capture per-session display exclusion (build 26100+) so screenshots show the island; cheaper `liquid` graph | M2 | live DXGI capture done (D-022); WGC exclusion open |
+| 2 | Replace capture exclusion with Windows Graphics Capture per-session display exclusion (build 26100+) so screenshots show the island; cheaper `liquid` graph | M2 | live DXGI capture done (D-022); shader `liquid` done on `experimental/liquid-glass` (D-025); WGC exclusion open |
 | 3 | How `island-hook.dll` draws the dock without `island_ui` | M5 | open |
 | 4 | Tray icon ownership between hook and app | M5 | open |
 | 5 | Sparse MSIX registration and removal before M8 has an installer | M6 | open (plan: D-018) |
@@ -77,6 +87,8 @@ The repo builds locally with CMake presets and vcpkg. `dynamic-island.exe` is th
 - The test window stays at the top centre of the primary monitor.
 
 ## Recent changes
+
+- 2026-12-29: Experimental branch `experimental/liquid-glass` (not merged). `main` got one commit adding the branch rule to `AGENTS.md` (`96c02e8`). On the branch: research notes `Agents/Research/liquid-glass-shader.md` (`f88d8aa`); then the shader-based `liquid` mode (D-025) with build-time `fxc` compilation into embedded bytecode, custom Direct2D effect, SDF lens refraction with dispersion and directional rim, removed DisplacementMap/CPU map, blur fallback with one warning, cached shader constants, docs updates. Release numbers and fallback test are in the experimental section above. Not merged, pushed or tagged; merge waits for owner confirmation.
 
 - 2026-12-29: Glass review fixes. The glass timer now runs with 1 ms timer resolution so 33 ms gives 30 FPS or more (it ran at ~21 FPS on the default 15.6 ms tick). Capture loss is retried on the slow tick; exclusion is reverted when live capture is not active so screenshots show the flat-tint island; the idle tick skips the second capture on redraw; a theme blur-radius change resets the backdrop and re-primes; display/DPI restart forces the fast timer; `expand_screen_capture` copies rows and repeats edge pixels instead of a per-pixel loop (unit test added). Docs updated for D-022/D-024.
 

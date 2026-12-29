@@ -51,6 +51,8 @@ Run before a milestone release (the milestone's checklist in `Agents/Roadmap.md`
 
 M1 test window controls: `1`/`2`/`3` switch glass mode off/blur/liquid, `Space` toggles the test animation, `O` toggles the performance overlay, `Esc` closes.
 
+Glass checks: the shader is compiled at build time, so a build failure catches HLSL errors. With `--glass liquid`, the log must not contain `liquid glass shader unavailable`; if the effect or shader cannot be used, `liquid` logs that warning once and draws the `blur` look (blur plus tint).
+
 ## Review agent
 
 - After every large feature (a new surface, a new subsystem, or a set of related components) and after every finished milestone, start a fresh reviewer agent with no context of the implementation.

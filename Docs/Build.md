@@ -38,6 +38,13 @@ The app is `build/<preset>/<Config>/dynamic-island.exe`. The build copies `Asset
 
 Local run overrides: `ISLAND_DATA_DIR` and `ISLAND_LOG_DIR` replace the data and log folders. M1 test flags: `--glass off|blur|liquid`, `--animate`, `--overlay`, `--no-autostart`, `--exit-after-ms <n>`.
 
+## Shader compilation
+
+- `Src/ui/shaders/liquid_glass.hlsl` is the pixel shader (`ps_4_0`) for the `liquid` glass mode (D-025). It is compiled at build time, never loaded or compiled at runtime.
+- CMake finds `fxc.exe` in the Windows SDK (`%WindowsSdkVerBinPath%x64`, or next to `mt.exe`) and derives the SDK `Include/<version>/um` folder for `d2d1effecthelpers.hlsli`. Configure fails with a clear error if either is missing.
+- A custom command compiles the shader with `/nologo /O3 /T ps_4_0 /E main /D D2D_ENTRY=main` into `build/<preset>/generated/shaders/liquid_glass_shader.hpp` (byte array `island_liquid_glass_ps`) and `.cso`; target `island_liquid_glass_shader` runs before `island_ui` builds.
+- The generated header is private to `island_ui` and embedded in the static library, so the exe needs no `.cso` or `.hlsl` file at runtime.
+
 ## Targets
 
 See `Docs/Architecture.md` for the target table. From M1 on, the build produces:
