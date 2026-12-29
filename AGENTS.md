@@ -18,6 +18,7 @@ The user opens a session with `Implement Milestone Mx: <title>`. `<title>` is th
 
 ## Hard rules
 
+- Always work on `main`. Create an experimental branch (for example `experimental/liquid-glass`) only for experimental work, and merge it back only after the owner confirms in the chat.
 - The inspiration link lives only in `AGENTS.local.md`. It must never appear in a committed file. Write "reference mod: see AGENTS.local.md" instead.
 - Windows 11 22H2+ only (build 22621+), Windows SDK 10.0.26100+.
 - Root namespace `island::`; sub-namespaces `island::core`, `island::platform`, `island::ui`, `island::shell`, `island::components`, `island::widgets`, `island::notifications`, `island::launcher`, `island::ipc`, `island::hook`.
