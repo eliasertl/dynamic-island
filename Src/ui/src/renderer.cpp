@@ -233,6 +233,23 @@ void Renderer::draw_text(const std::wstring& text, const RectF& layout_rect, flo
     context->DrawTextLayout(D2D1::Point2F(layout_rect.left, layout_rect.top), layout, brush_.Get());
 }
 
+float Renderer::measure_text(const std::wstring& text, float size, int weight,
+                             const std::wstring& family) {
+    if (text.empty()) {
+        return 0.0f;
+    }
+    IDWriteTextLayout* layout = get_text_layout(text, RectF{0.0f, 0.0f, 4096.0f, 100.0f}, size,
+                                                weight, TextAlign::Left, family);
+    if (layout == nullptr) {
+        return 0.0f;
+    }
+    DWRITE_TEXT_METRICS metrics{};
+    if (FAILED(layout->GetMetrics(&metrics))) {
+        return 0.0f;
+    }
+    return metrics.widthIncludingTrailingWhitespace;
+}
+
 void Renderer::draw_symbol(const std::wstring& glyph, const RectF& layout_rect, float size,
                            const core::Color& color, TextAlign align) {
     draw_text(glyph, layout_rect, size, 400, color, align, L"Segoe Fluent Icons");

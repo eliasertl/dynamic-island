@@ -47,6 +47,9 @@ public:
     void draw_text(const std::wstring& text, const RectF& layout_rect, float size, int weight,
                    const core::Color& color, TextAlign align = TextAlign::Left,
                    const std::wstring& family = {});
+    /// Width in DIPs of a single line of text at this size and weight.
+    float measure_text(const std::wstring& text, float size, int weight,
+                       const std::wstring& family = {});
     /// Draw an icon glyph from Segoe Fluent Icons (falls back to Segoe MDL2 Assets).
     void draw_symbol(const std::wstring& glyph, const RectF& layout_rect, float size,
                      const core::Color& color, TextAlign align = TextAlign::Center);

@@ -230,3 +230,14 @@ Format: id, date (YYYY-MM-DD), status, decision, why.
   - All three modes use the same `apps` (launcher) slot in the line, and all M2 components are in the line by default. Pill/island row: clock 60, weather 46, media 160, notes 58, Apps 58, timers 60, layout 64, volume 50, battery 128, sysmon 132, worldclock 84 DIP with 4 DIP gaps at x 8; row width 956 DIP including 8 DIP padding. Bar: same widths, left group from the left edge (clock, weather, media, notes, Apps), status group right-anchored. Layout version 3.
   - A notification or the launcher drops below the line as a 360 DIP card in every mode: below the bar at centre/left/right as chosen, centered under the pill otherwise; for the pill the window widens to fit the card and the pill and window stay centered, so the pill never expands into a second row.
 - Why: the owner wants the reference mod's behavior: one line in all modes, with the modes differing only in the width and look of the line and in whether they reserve space above windows.
+
+## D-030 Notes flyout, focused text fields and content-packed one-line row
+
+- Date: 2026-12-29
+- Status: accepted (owner feedback on D-029)
+- Decision:
+  - Notes does nothing inline. Clicking the `notes` slot opens a notes flyout card below the line (360x148 DIP, panel radius, same card slot as the launcher) with a focused text field: accent caret after the text, accent underline and placeholder `Type a note…` when empty. Clicking the slot again, clicking `Apps`, a notification or `Esc` closes it. Keys go to the notes component while the flyout is open; `Enter` adds a new line; the note is saved as you type and the row width updates.
+  - All text inputs look focused: the launcher search field draws an accent caret after the query (or at the start when empty) and a 2 DIP accent underline. Text width comes from a new `Renderer::measure_text()` (DirectWrite layout metrics).
+  - Normal display packs the one-line row to content: each enabled item's width is measured (padding 4, icon 18, text, padding 4, 1 DIP slack) and items are laid out with equal 4 DIP gaps, 8 DIP side padding. Pill width is the sum of item widths plus gaps and padding; bar left group packs from the left edge and the status group (timers, Layout, volume, battery, sysmon, worldclock) packs from the right edge with the same gap. `layouts\<mode>.json` slot positions apply to edit mode only (`E`); edit mode, the slot handle test and the slot-anchor helper still use the layout rects.
+  - Rendering and click hit-testing share one helper (`App::row_slots`) so items and gaps match in every mode. The pill width is recomputed from the row when a component's compact text changes (for example media title, note preview, battery time).
+- Why: the owner wants widgets to open a flyout instead of reacting inline, text inputs to look focused, and the spacing between items to be the same everywhere.

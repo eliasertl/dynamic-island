@@ -52,6 +52,15 @@ TEST_CASE("island and pill are the same one-line pill sized to content", "[shell
         REQUIRE(launcher.notification.bottom ==
                 Catch::Approx(kIslandCompactHeight + kBarNotificationGap + kBarLauncherHeight));
         REQUIRE(launcher.notification_radius == Catch::Approx(20.0f));
+
+        // The notes flyout uses the same card slot with the notes card height.
+        input.launcher = false;
+        input.notes = true;
+        SurfaceLayout notes = compute_surface(input);
+        REQUIRE(notes.show_notification);
+        REQUIRE(notes.notification.height() == Catch::Approx(kBarNotesHeight));
+        REQUIRE(notes.notification_radius == Catch::Approx(20.0f));
+        REQUIRE(notes.height == Catch::Approx(notes.notification.bottom + kBarNotificationGap));
     }
 }
 

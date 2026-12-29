@@ -11,6 +11,25 @@ inline bool is_compact(const ui::RectF& rect) {
     return rect.height() < 34.0f;
 }
 
+/// Text a chip shows in compact (one line) form.
+inline std::wstring chip_label(const Snapshot& snapshot, bool compact) {
+    return compact && !snapshot.compact.empty() ? snapshot.compact : snapshot.value;
+}
+
+/// Natural width of a compact chip: padding, icon slot, text, padding and 1 DIP slack for the
+/// text layout. Used to pack the one-line row so every gap between items is the same.
+inline float chip_width(ui::Renderer& renderer, const Snapshot& snapshot, bool compact,
+                        const ViewStyle& style) {
+    const core::Theme& theme = style.theme;
+    const float icon_width = compact ? 18.0f : 20.0f;
+    const float pad = ui::harmonic_scaled(theme.spacing.xs, style.dpi / 96.0f);
+    const float value_size = compact ? theme.typography.caption_size : theme.typography.body_size;
+    const int weight = compact ? theme.typography.weight : theme.typography.title_weight;
+    const std::wstring text = chip_label(snapshot, compact);
+    const float text_width = renderer.measure_text(text, value_size, weight);
+    return pad + icon_width + text_width + pad + 1.0f;
+}
+
 /// Shared compact chip rendering: icon first, value next, muted detail, optional progress bar.
 /// Used by components so status items look the same in both modes.
 inline void render_chip(ui::Renderer& renderer, const ui::RectF& rect, const ViewStyle& style,
@@ -46,8 +65,7 @@ inline void render_chip(ui::Renderer& renderer, const ui::RectF& rect, const Vie
                                theme.typography.caption_size, theme.typography.weight,
                                colors.text_muted);
         } else {
-            const std::wstring& text =
-                compact && !snapshot.compact.empty() ? snapshot.compact : snapshot.value;
+            const std::wstring text = chip_label(snapshot, compact);
             renderer.draw_text(
                 text, ui::RectF{text_left, rect.top, content_right, bottom}, value_size,
                 compact ? theme.typography.weight : theme.typography.title_weight, colors.text);

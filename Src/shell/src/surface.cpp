@@ -22,9 +22,13 @@ ui::RectF bar_notification_rect(float monitor_width, core::BarNotificationPositi
 
 SurfaceLayout compute_surface(const SurfaceInput& input) {
     SurfaceLayout layout;
-    const bool card = input.notification || input.launcher;
-    const bool launcher_only = input.launcher && !input.notification;
-    const float card_height = launcher_only ? kBarLauncherHeight : kBarNotificationHeight;
+    const bool card = input.notification || input.launcher || input.notes;
+    // Panel-style cards (launcher, notes) use the panel radius; a notification uses the card
+    // radius.
+    const bool panel_card = (input.launcher || input.notes) && !input.notification;
+    const float card_height = input.launcher
+                                  ? kBarLauncherHeight
+                                  : (input.notes ? kBarNotesHeight : kBarNotificationHeight);
     if (input.mode == core::AppMode::Bar) {
         const float width =
             std::max(kBarNotificationWidth + 2.0f * kBarSideMargin, input.monitor_width);
@@ -33,7 +37,7 @@ SurfaceLayout compute_surface(const SurfaceInput& input) {
         layout.main_radius = 0.0f; // solid full-width bar, no corners
         layout.show_notification = card;
         if (card) {
-            layout.notification_radius = launcher_only ? input.panel_radius : input.card_radius;
+            layout.notification_radius = panel_card ? input.panel_radius : input.card_radius;
             layout.notification = bar_notification_rect(width, input.bar_position);
             layout.notification.bottom = layout.notification.top + card_height;
             layout.height = layout.notification.bottom + kBarNotificationGap;
@@ -57,7 +61,7 @@ SurfaceLayout compute_surface(const SurfaceInput& input) {
         const float left = (width - kBarNotificationWidth) * 0.5f;
         const float top = kIslandCompactHeight + kBarNotificationGap;
         layout.notification = ui::RectF{left, top, left + kBarNotificationWidth, top + card_height};
-        layout.notification_radius = launcher_only ? input.panel_radius : input.card_radius;
+        layout.notification_radius = panel_card ? input.panel_radius : input.card_radius;
         layout.height = top + card_height + kBarNotificationGap;
     } else {
         layout.notification = layout.main;

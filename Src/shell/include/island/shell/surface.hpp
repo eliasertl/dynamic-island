@@ -19,6 +19,7 @@ inline constexpr float kBarNotificationHeight = 74.0f;
 inline constexpr float kBarNotificationGap = 8.0f;
 inline constexpr float kBarSideMargin = 12.0f;
 inline constexpr float kBarLauncherHeight = 220.0f;
+inline constexpr float kBarNotesHeight = 148.0f;
 
 struct SurfaceInput {
     core::AppMode mode = core::AppMode::Island;
@@ -28,6 +29,7 @@ struct SurfaceInput {
     float monitor_width = 1920.0f; // DIPs, for bar mode
     float content_width = 0.0f;    // width of the one-line pill row from the layout, DIPs
     bool launcher = false;         // basic launcher panel open
+    bool notes = false;            // notes flyout open
     float island_radius = 16.0f;
     float bar_radius = 0.0f;
     float card_radius = 12.0f;

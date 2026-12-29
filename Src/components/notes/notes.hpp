@@ -13,6 +13,9 @@ public:
     void start(ComponentServices services) override;
     Snapshot snapshot() const override;
     bool handle_key(wchar_t ch) override;
+    const std::wstring& text() const {
+        return text_;
+    }
     void render(ui::Renderer& renderer, const ui::RectF& rect, const ViewStyle& style) override;
 
 private:
