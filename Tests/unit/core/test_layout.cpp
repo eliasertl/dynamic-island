@@ -53,7 +53,7 @@ TEST_CASE("layout file round trip and validation", "[core][layout]") {
 
     // A partial layout gets missing defaults added.
     const LayoutResult partial = parse_layout(
-        R"({"version":1,"mode":"island","components":[{"id":"clock","x":8,"y":8,"width":100,"height":36}]})",
+        R"({"version":2,"mode":"island","components":[{"id":"clock","x":8,"y":8,"width":100,"height":36}]})",
         AppMode::Island);
     REQUIRE(partial.ok);
     REQUIRE(find_slot(partial.layout, "clock")->width == Catch::Approx(100.0f));
@@ -61,7 +61,7 @@ TEST_CASE("layout file round trip and validation", "[core][layout]") {
 
     // Duplicate ids are rejected.
     const LayoutResult duplicate = parse_layout(
-        R"({"version":1,"mode":"bar","components":[{"id":"clock","x":0,"y":0,"width":48,"height":24},{"id":"clock","x":56,"y":0,"width":48,"height":24}]})",
+        R"({"version":2,"mode":"bar","components":[{"id":"clock","x":0,"y":0,"width":48,"height":24},{"id":"clock","x":56,"y":0,"width":48,"height":24}]})",
         AppMode::Bar);
     REQUIRE_FALSE(duplicate.ok);
 
@@ -69,7 +69,7 @@ TEST_CASE("layout file round trip and validation", "[core][layout]") {
     REQUIRE_FALSE(parse_layout(R"({"version":99,"mode":"bar","components":[]})", AppMode::Bar).ok);
     REQUIRE_FALSE(
         parse_layout(
-            R"({"version":1,"mode":"bar","components":[{"id":"clock","x":-1,"y":0,"width":48,"height":24}]})",
+            R"({"version":2,"mode":"bar","components":[{"id":"clock","x":-1,"y":0,"width":48,"height":24}]})",
             AppMode::Bar)
             .ok);
 }

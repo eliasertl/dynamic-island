@@ -1,4 +1,5 @@
 {
+  "version": 2,
   "name": "Default",
   "color": {
     "dark": {
@@ -44,9 +45,9 @@
   },
   "typography": {
     "family": "Segoe UI Variable Text",
-    "bodySize": 12,
-    "captionSize": 11,
-    "titleSize": 13,
+    "bodySize": 13,
+    "captionSize": 12,
+    "titleSize": 14,
     "weight": 400,
     "titleWeight": 600
   },

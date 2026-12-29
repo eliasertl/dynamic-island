@@ -35,7 +35,7 @@ TEST_CASE("shipped default theme matches the built-in fallback", "[core][theme]"
     REQUIRE(island::core::themes_equal(result.theme, island::core::default_theme()));
     REQUIRE(result.theme.radius.island == Catch::Approx(16.0f));
     REQUIRE(result.theme.radius.bar == Catch::Approx(0.0f));
-    REQUIRE(result.theme.typography.title_size == Catch::Approx(13.0f));
+    REQUIRE(result.theme.typography.title_size == Catch::Approx(14.0f));
     REQUIRE(result.theme.squircle_exponent == Catch::Approx(4.0f));
     REQUIRE(result.theme.glass.strength == Catch::Approx(0.35f));
     REQUIRE(result.theme.spacing.xxl == Catch::Approx(32.0f));
@@ -78,7 +78,7 @@ TEST_CASE("bad themes are rejected", "[core][theme]") {
     }
     SECTION("text below 11 px") {
         const std::string broken =
-            replace_once(valid, R"("captionSize": 11)", R"("captionSize": 9)");
+            replace_once(valid, R"("captionSize": 12)", R"("captionSize": 9)");
         REQUIRE_FALSE(island::core::parse_theme(broken).ok);
     }
 }

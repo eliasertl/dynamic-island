@@ -8,14 +8,14 @@
 
 namespace island::shell {
 
-// Island and pill geometry in DIPs (compact pill 30 high, 6 from the top edge).
-inline constexpr float kIslandCompactWidth = 120.0f;
+// Island and pill geometry in DIPs (compact pill 30 high, flush with the top edge).
+inline constexpr float kIslandCompactWidth = 128.0f;
 inline constexpr float kIslandCompactHeight = 30.0f;
-inline constexpr float kIslandTopMargin = 6.0f;
+inline constexpr float kIslandTopMargin = 0.0f;
 inline constexpr float kIslandExpandedWidth = 440.0f;
 inline constexpr float kIslandActivityHeight = 64.0f;
 inline constexpr float kIslandNotificationHeight = 76.0f;
-inline constexpr float kIslandEditMinHeight = 248.0f;
+inline constexpr float kIslandEditMinHeight = 232.0f;
 inline constexpr float kActivityShapeSize = 24.0f;
 inline constexpr float kActivityShapeGap = 6.0f;
 inline constexpr float kIslandContentInset = 8.0f;

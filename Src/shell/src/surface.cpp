@@ -34,7 +34,7 @@ SurfaceLayout compute_surface(const SurfaceInput& input) {
         const float width =
             std::max(kBarNotificationWidth + 2.0f * kBarSideMargin, input.monitor_width);
         layout.width = width;
-        layout.main_radius = input.bar_radius;
+        layout.main_radius = 0.0f; // solid full-width bar, no corners
         layout.show_notification = input.notification || input.launcher;
         if (layout.show_notification) {
             layout.notification_radius =

@@ -12,7 +12,7 @@
 namespace island::core {
 namespace {
 
-constexpr int kLayoutVersion = 1;
+constexpr int kLayoutVersion = 2;
 using json = nlohmann::json;
 
 LayoutSlot slot(std::string id, float x, float y, float width, float height, bool right = false) {
@@ -26,12 +26,12 @@ Layout default_layout(AppMode mode) {
     layout.version = kLayoutVersion;
     layout.mode = mode;
     if (mode != AppMode::Bar) {
-        // Island and pill expanded content area (panel and edit mode), 2 columns of 208 DIP.
+        // Island and pill expanded content area (panel and edit mode), 2 columns of 210 DIP.
         constexpr float kLeft = 8.0f;
-        constexpr float kRight = 212.0f;
-        constexpr float kWidth = 208.0f;
+        constexpr float kRight = 222.0f;
+        constexpr float kWidth = 210.0f;
         constexpr float kHeight = 40.0f;
-        constexpr float kStep = 48.0f;
+        constexpr float kStep = 44.0f;
         layout.slots = {
             slot("clock", kLeft, 8.0f, kWidth, kHeight),
             slot("media", kRight, 8.0f, kWidth, kHeight),
@@ -45,18 +45,18 @@ Layout default_layout(AppMode mode) {
             slot("layout", kRight, 8.0f + kStep * 4, kWidth, kHeight),
         };
     } else {
-        // Top bar (28 DIP): left group flows from the left edge, status items anchor to the right.
+        // Top bar (28 DIP): content-fitted slots with 4 DIP gaps, left group from the left edge.
         layout.slots = {
-            slot("clock", 12.0f, 3.0f, 64.0f, 22.0f),
-            slot("weather", 82.0f, 3.0f, 56.0f, 22.0f),
-            slot("media", 144.0f, 3.0f, 190.0f, 22.0f),
-            slot("notes", 340.0f, 3.0f, 64.0f, 22.0f),
-            slot("timers", 12.0f, 3.0f, 64.0f, 22.0f, true),
-            slot("layout", 82.0f, 3.0f, 72.0f, 22.0f, true),
-            slot("volume", 160.0f, 3.0f, 56.0f, 22.0f, true),
-            slot("battery", 222.0f, 3.0f, 64.0f, 22.0f, true),
-            slot("sysmon", 292.0f, 3.0f, 132.0f, 22.0f, true),
-            slot("worldclock", 430.0f, 3.0f, 88.0f, 22.0f, true),
+            slot("clock", 8.0f, 3.0f, 60.0f, 22.0f),
+            slot("weather", 72.0f, 3.0f, 46.0f, 22.0f),
+            slot("media", 122.0f, 3.0f, 160.0f, 22.0f),
+            slot("notes", 286.0f, 3.0f, 58.0f, 22.0f),
+            slot("timers", 8.0f, 3.0f, 60.0f, 22.0f, true),
+            slot("layout", 72.0f, 3.0f, 64.0f, 22.0f, true),
+            slot("volume", 140.0f, 3.0f, 50.0f, 22.0f, true),
+            slot("battery", 194.0f, 3.0f, 128.0f, 22.0f, true),
+            slot("sysmon", 326.0f, 3.0f, 132.0f, 22.0f, true),
+            slot("worldclock", 462.0f, 3.0f, 84.0f, 22.0f, true),
         };
     }
     return layout;

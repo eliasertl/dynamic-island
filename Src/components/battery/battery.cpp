@@ -39,7 +39,6 @@ void BatteryComponent::update() const {
     wchar_t value[16]{};
     if (percent <= 100) {
         swprintf_s(value, L"%d%%", percent);
-        s.progress = static_cast<float>(percent) / 100.0f;
     } else {
         wcscpy_s(value, L"\u2014");
     }
@@ -55,7 +54,8 @@ void BatteryComponent::update() const {
         s.detail = L"On battery";
     }
     s.value = value;
-    s.compact = value;
+    // Battery reads as one inline line: percent and remaining time or state.
+    s.compact = std::wstring(value) + L"  " + s.detail;
     cached_ = s;
     valid_ = true;
 }
@@ -79,8 +79,8 @@ Snapshot BatteryComponent::snapshot() const {
 
 void BatteryComponent::render(ui::Renderer& renderer, const ui::RectF& rect,
                               const ViewStyle& style) {
-    const Snapshot s = snapshot();
-    render_chip(renderer, rect, style, s, is_compact(rect));
+    // Always one inline line (icon, percent, state); no progress bar below it.
+    render_chip(renderer, rect, style, snapshot(), true);
 }
 
 } // namespace island::components

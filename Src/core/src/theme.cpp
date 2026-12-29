@@ -14,6 +14,8 @@ namespace {
 
 using json = nlohmann::json;
 
+constexpr int kThemeConfigVersion = 2;
+
 Color rgb(float r, float g, float b, float a = 1.0f) {
     return Color{r, g, b, a};
 }
@@ -175,7 +177,7 @@ const Theme& default_theme() {
         t.radius = RadiusTokens{16.0f, 0.0f, 16.0f, 16.0f, 12.0f, 8.0f, 6.0f};
         t.squircle_exponent = 4.0f;
         t.spacing = SpacingTokens{4.0f, 8.0f, 12.0f, 16.0f, 24.0f, 32.0f};
-        t.typography = TypographyTokens{"Segoe UI Variable Text", 12.0f, 11.0f, 13.0f, 400, 600};
+        t.typography = TypographyTokens{"Segoe UI Variable Text", 13.0f, 12.0f, 14.0f, 400, 600};
         t.glass = GlassTokens{rgb(1.0f, 1.0f, 1.0f, 1.0f), 0.35f, 20.0f, 0.6f,
                               rgb(1.0f, 1.0f, 1.0f, 1.0f), 1.0f};
         t.motion = MotionTokens{120, 200, 320, "easeOut"};
@@ -410,6 +412,24 @@ bool themes_equal(const Theme& a, const Theme& b) {
         return false;
     }
     return true;
+}
+
+bool theme_needs_upgrade(const std::filesystem::path& file) {
+    std::ifstream stream(file, std::ios::binary);
+    if (!stream) {
+        return true;
+    }
+    std::ostringstream buffer;
+    buffer << stream.rdbuf();
+    const json root = json::parse(buffer.str(), nullptr, false);
+    if (root.is_discarded() || !root.is_object()) {
+        return false; // let the normal load report the bad file
+    }
+    const auto it = root.find("version");
+    if (it == root.end() || !it->is_number_integer()) {
+        return true;
+    }
+    return it->get<int>() < kThemeConfigVersion;
 }
 
 } // namespace island::core

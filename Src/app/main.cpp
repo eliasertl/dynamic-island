@@ -271,7 +271,6 @@ private:
     void rebuild_launcher_actions();
     void update_launcher_matches();
     void run_launcher_selected();
-    void cycle_focus();
     void save_layout(island::core::AppMode mode);
     void apply_settings_changes(const island::core::Settings& previous);
 
@@ -397,10 +396,11 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
     const std::filesystem::path default_user_theme = paths_.themes_dir / "default.json";
     const std::filesystem::path default_asset_theme = paths_.assets_dir / "themes" / "default.json";
     std::error_code ec;
-    if (!std::filesystem::exists(default_user_theme, ec) &&
-        std::filesystem::exists(default_asset_theme, ec)) {
+    const bool seed_theme = !std::filesystem::exists(default_user_theme, ec) ||
+                            island::core::theme_needs_upgrade(default_user_theme);
+    if (seed_theme && std::filesystem::exists(default_asset_theme, ec)) {
         std::filesystem::copy_file(default_asset_theme, default_user_theme,
-                                   std::filesystem::copy_options::skip_existing, ec);
+                                   std::filesystem::copy_options::overwrite_existing, ec);
         if (ec) {
             spdlog::warn("could not seed default theme: {}", ec.message());
         }
@@ -438,9 +438,10 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
         island::core::Layout& target = layout_for(mode);
         if (std::filesystem::exists(file, ec)) {
             if (!island::core::load_layout_file(file, mode, target, error)) {
-                spdlog::error("layout load failed for {}: {}; using defaults",
-                              island::core::to_string(mode), error);
+                spdlog::warn("layout load failed for {}: {}; writing defaults",
+                             island::core::to_string(mode), error);
                 target = island::core::default_layout(mode);
+                save_layout(mode);
             }
         } else {
             target = island::core::default_layout(mode);
@@ -1178,10 +1179,9 @@ void App::update_app_bar() {
     // Bar and pill modes reserve their strip at the top edge like the taskbar does,
     // so maximized windows stop beside the surface. The pill keeps its own height plus
     // the margin above and below it; the bar keeps its full height.
-    const float strip_dip =
-        settings_.mode == island::core::AppMode::Bar
-            ? island::shell::kBarHeight
-            : island::shell::kIslandCompactHeight + 2.0f * island::shell::kIslandTopMargin;
+    const float strip_dip = settings_.mode == island::core::AppMode::Bar
+                                ? island::shell::kBarHeight
+                                : island::shell::kIslandCompactHeight;
     const int thickness_px = std::max(1, static_cast<int>(std::lround(strip_dip * dpi_ / 96.0f)));
     if (!app_bar_registered_) {
         APPBARDATA data{};
@@ -1319,23 +1319,6 @@ void App::run_launcher_selected() {
     }
 }
 
-void App::cycle_focus() {
-    const std::vector<std::string> ids = visible_component_ids();
-    if (ids.empty()) {
-        focused_id_.clear();
-        return;
-    }
-    auto it = std::find(ids.begin(), ids.end(), focused_id_);
-    if (it == ids.end() || std::next(it) == ids.end()) {
-        focused_id_ = ids.front();
-    } else {
-        focused_id_ = *std::next(it);
-    }
-    if (window_ != nullptr) {
-        window_->request_redraw();
-    }
-}
-
 void App::render_edit_slots(island::ui::Renderer& renderer,
                             const island::shell::SurfaceLayout& surface,
                             const island::components::ViewStyle& style) {
@@ -1349,10 +1332,9 @@ void App::render_edit_slots(island::ui::Renderer& renderer,
         }
         const island::ui::RectF rect =
             island::shell::slot_rect(slot, surface.width, in_island, surface.main);
-        const bool focused = slot.id == focused_id_;
-        renderer.fill_squircle(
-            rect, effective_theme_.radius.control, effective_theme_.squircle_exponent,
-            with_alpha(focused ? colors.accent : colors.separator, focused ? 0.30f : 0.22f));
+        renderer.fill_squircle(rect, effective_theme_.radius.control,
+                               effective_theme_.squircle_exponent,
+                               with_alpha(colors.separator, 0.18f));
         c->render(renderer, rect, style);
         if (edit_mode_) {
             const float handle = 8.0f;
@@ -1459,7 +1441,14 @@ void App::render(island::ui::Renderer& renderer, float dpi) {
     const float exponent = effective_theme_.squircle_exponent;
     const bool island_mode = is_island_like(settings_.mode);
 
-    renderer.draw_squircle_glass(surface.main, surface.main_radius, exponent, effective_theme_,
+    // Island and pill hang from the top edge: the shape starts one radius above the window
+    // top, so its top corners are clipped by the window and only the bottom corners stay round.
+    auto top_attached = [](const island::ui::RectF& rect, float radius) {
+        return island::ui::RectF{rect.left, rect.top - radius, rect.right, rect.bottom};
+    };
+    const island::ui::RectF main_shape =
+        island_mode ? top_attached(surface.main, surface.main_radius) : surface.main;
+    renderer.draw_squircle_glass(main_shape, surface.main_radius, exponent, effective_theme_,
                                  dark_variant_, settings_.glass_mode);
     if (!island_mode && surface.show_notification) {
         renderer.draw_squircle_glass(surface.notification, surface.notification_radius, exponent,
@@ -1468,8 +1457,10 @@ void App::render(island::ui::Renderer& renderer, float dpi) {
 
     const std::vector<island::components::Snapshot> activities = live_activities();
     for (const island::ui::RectF& shape : surface.detached) {
-        renderer.draw_squircle_glass(shape, shape.width() * 0.5f, exponent, effective_theme_,
-                                     dark_variant_, settings_.glass_mode);
+        const float radius = shape.width() * 0.5f;
+        renderer.draw_squircle_glass(island_mode ? top_attached(shape, radius) : shape, radius,
+                                     exponent, effective_theme_, dark_variant_,
+                                     settings_.glass_mode);
     }
     for (std::size_t i = 0; i < surface.detached.size(); ++i) {
         const std::size_t activity_index = i + 1;
@@ -1519,10 +1510,6 @@ void App::render(island::ui::Renderer& renderer, float dpi) {
                 }
                 const island::ui::RectF rect =
                     island::shell::slot_rect(slot, surface.width, false, surface.main);
-                if (slot.id == focused_id_) {
-                    renderer.fill_squircle(rect, effective_theme_.radius.control, exponent,
-                                           with_alpha(colors.accent, 0.20f));
-                }
                 c->render(renderer, rect, style);
             }
         }
@@ -1581,37 +1568,14 @@ void App::on_key(UINT vk) {
     }
 
     if (!focused_id_.empty()) {
-        island::components::Component* c = component(focused_id_);
-        if (c == nullptr) {
+        // Components are mouse only. A clicked component keeps key input (notes typing, timer
+        // keys) until focus is cleared; no keyboard activation or focus cycling.
+        if (vk == VK_ESCAPE) {
             focused_id_.clear();
-        } else {
-            switch (vk) {
-            case VK_TAB:
-                cycle_focus();
-                return;
-            case VK_RETURN:
-                if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) {
-                    c->secondary();
-                } else {
-                    c->activate();
-                }
-                for (ComponentEntry& entry : components_) {
-                    if (entry.id == focused_id_) {
-                        update_due(entry);
-                    }
-                }
-                refresh_surface(true);
-                return;
-            case VK_ESCAPE:
-                focused_id_.clear();
-                window_->request_redraw();
-                return;
-            case VK_SHIFT:
-                return;
-            default:
-                return; // other keys go to the focused component through WM_CHAR
-            }
+            window_->request_redraw();
+            return;
         }
+        return;
     }
 
     switch (vk) {
@@ -1626,9 +1590,6 @@ void App::on_key(UINT vk) {
         } else {
             window_->quit();
         }
-        break;
-    case VK_TAB:
-        cycle_focus();
         break;
     case 'M':
         toggle_mode();

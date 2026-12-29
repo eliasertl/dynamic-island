@@ -205,3 +205,16 @@ Format: id, date (YYYY-MM-DD), status, decision, why.
   - Typography defaults: body 12 DIP, caption 11 DIP, title 13 DIP (was 13/11/15). Compact chips use caption; two-line slots use body + caption. Icon size 14/15 DIP in an 18/20 DIP slot; horizontal padding 4 DIP; progress bar 2 DIP high.
   - Keys: global keys are `M` (cycle mode island -> pill -> bar), `E` (edit mode), `Tab` (focus next component), `Enter` (activate), `Shift+Enter` (secondary), `Esc` (close launcher/panel/edit/notification, then quit). Removed the development shortcuts `1`/`2`/`3` (glass), `C` (bar notification position), `F` (sample notification), `K` (launcher), `O` (overlay) and `P` (media play/pause). Media play/pause and the launcher run from clicking their components; the launcher panel opens from the launcher component in the panel. Component keys apply only while that component is focused (timers: `Space`, `1`/`2`/`3`, `r`; notes: typing).
 - Why: the owner wants the three top styles of the reference mod (island, bar, pill that keeps its room), smaller type and tighter spacing, and no hidden keyboard shortcuts that duplicate normal clicks.
+
+## D-028 Mouse-only components, top-flush shapes and inline battery
+
+- Date: 2026-12-29
+- Status: accepted (owner feedback on D-027)
+- Decision:
+  - Components are mouse only. No `Tab` focus cycle, no `Enter`/`Shift+Enter` keyboard activation and no focus highlight on slots (bar or panel). Clicking a component still sets internal focus so typing (notes) and component keys (timers) work, and `Esc` clears it. Global keys stay `M` and `E`.
+  - Shapes: `bar` is a solid full-width strip with no corner radius (always 0, not a theme value). `island` and `pill` sit flush with the top edge (`kIslandTopMargin = 0`) and have square top corners with round bottom corners: the squircle is drawn one radius above the window top, so the window clips the top corners. Detached activity shapes follow the same rule. Pill's reserved strip is now the compact pill height (30 DIP).
+  - Spacing: island/pill panel slots are two 210 DIP columns at x 8 and x 222 with 4 DIP gaps, rows 40 DIP high with 4 DIP gap (edit min height 232). Bar slots stay 22 DIP high at y 3, 4 DIP between slots; the slot widths fit content (clock 60, weather 46, media 160, notes 58; right group: timers 60, layout 64, volume 50, battery 128, sysmon 132, worldclock 84 DIP).
+  - Typography defaults: body 13, caption 12, title 14 DIP (a little larger than D-027; caption went from 11 to 12).
+  - Battery: no progress bar; one inline line with percent and remaining time or state (`61%  2h 09m left`) in bar and panel. Media still shows its progress bar when playing.
+  - Theme upgrade: `Assets/themes/default.json` carries `"version": 2`; on start the seeded `themes/default.json` is replaced by the shipped default when it has no version or an older one, so updated defaults reach existing data folders. Layouts moved to version 2; a layout file that fails to load is rewritten with the new defaults.
+- Why: the owner wants a cleaner top surface without keyboard focus states, a solid bar, a top-attached island, tighter element spacing, slightly larger text and a plain inline battery readout.

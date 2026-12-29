@@ -70,7 +70,7 @@ TEST_CASE("surface radii come from theme tokens", "[shell][surface]") {
     input.launcher = true;
     input.panel_radius = 20.0f;
     SurfaceLayout bar_launcher = compute_surface(input);
-    REQUIRE(bar_launcher.main_radius == Catch::Approx(8.0f));
+    REQUIRE(bar_launcher.main_radius == Catch::Approx(0.0f));
     REQUIRE(bar_launcher.notification_radius == Catch::Approx(20.0f));
     input.launcher = false;
     input.notification = true;

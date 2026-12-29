@@ -49,9 +49,9 @@ struct SpacingTokens {
 
 struct TypographyTokens {
     std::string family = "Segoe UI Variable Text";
-    float body_size = 12.0f;
-    float caption_size = 11.0f;
-    float title_size = 13.0f;
+    float body_size = 13.0f;
+    float caption_size = 12.0f;
+    float title_size = 14.0f;
     int weight = 400;
     int title_weight = 600;
 };
@@ -119,5 +119,8 @@ bool is_harmonic_value(float value);
 
 /// Compare two themes token by token (with a small float tolerance).
 bool themes_equal(const Theme& a, const Theme& b);
+
+/// True when a shipped default theme file has no config version or an older one.
+bool theme_needs_upgrade(const std::filesystem::path& file);
 
 } // namespace island::core
