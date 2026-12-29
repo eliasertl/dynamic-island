@@ -39,7 +39,7 @@ Rules:
 
 | Path | Content |
 | --- | --- |
-| `settings.json` | App settings: mode (island/bar), glass mode, theme, bar notification position, launcher trigger, monitor settings, enabled components. |
+| `settings.json` | App settings: mode (island/pill/bar), glass mode, theme, bar notification position, launcher trigger, monitor settings, enabled components. |
 | `layouts\` | Layouts for island, bar, dock and Control Panel flyout. M2 writes `layouts\island.json` and `layouts\bar.json`: each component slot has `id`, `x`, `y`, `width`, `height` in DIPs and an optional `anchor` (`left` or `right`). |
 | `themes\` | User theme JSON files. |
 | `profiles\` | Saved profiles. |
@@ -50,7 +50,7 @@ Rules:
 | `launcher.json` | Launcher usage history and recent searches (clearable in the launcher UI). |
 | `accounts.json` | Account metadata only (no secrets: provider, account label, scopes, token reference). |
 
-`settings.json` holds: `version` (1), `mode` (`island`/`bar`), `glassMode` (`off`/`blur`/`liquid`), `theme` (theme name), `autostart` (default true), `performanceOverlay` (default false), `barNotificationPosition` (`center`/`left`/`right`, default `center`) and `components` (object of component id to on/off; a missing component is on). Missing fields fall back to defaults. An unknown version or bad JSON is rejected; the app logs the error and keeps the last good settings (defaults on start). Changes to the file, to `themes\<name>.json` and to `layouts\<mode>.json` hot-reload without restart; a broken theme or layout keeps the last good one. M2 has no Settings window yet, so the values are changed with keys (`M` mode, `C` bar notification position, `E` edit mode) or by editing the files.
+`settings.json` holds: `version` (1), `mode` (`island`/`pill`/`bar`), `glassMode` (`off`/`blur`/`liquid`), `theme` (theme name), `autostart` (default true), `performanceOverlay` (default false), `barNotificationPosition` (`center`/`left`/`right`, default `center`) and `components` (object of component id to on/off; a missing component is on). Missing fields fall back to defaults. An unknown version or bad JSON is rejected; the app logs the error and keeps the last good settings (defaults on start). Changes to the file, to `themes\<name>.json` and to `layouts\<mode>.json` hot-reload without restart; a broken theme or layout keeps the last good one. M2 has no Settings window yet, so the values are changed with keys (`M` cycles mode island -> pill -> bar, `E` edit mode), local flags (`--mode`, `--glass`), or by editing the files. `pill` and `bar` reserve a strip at the top edge through the Windows app bar API; `island` reserves nothing.
 
 `%LOCALAPPDATA%\dynamic-island\`
 

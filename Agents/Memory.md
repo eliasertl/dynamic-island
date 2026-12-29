@@ -19,7 +19,7 @@ Current state and working memory for dynamic-island. Update this file in every s
 - App (`Src/app/`): startup order, single instance, settings/theme/layout load and seeding, component registry with enable/disable sync, one component timer for earliest due time, hover-free render of island/bar surfaces with glass, edit mode drag/resize with save and hot reload, sample notification (`F`), basic launcher (`K`), focus/keys, overlay, live glass capture, `PerfOverlay`. Local flags: `--glass`, `--mode`, `--notification`, `--edit`, `--animate` (starts timer activity), `--overlay`, `--no-autostart`, `--exit-after-ms`.
 - CLI (`Cli/`): `dynamic-island-cli.exe` prints `dynamic-island 0.1.2`.
 - Assets: `Assets/themes/default.json`.
-- Tests: Catch2 suite `island_tests` (28 test cases): config (+ bar position/components), layout (+ defaults, round trip, validation, bounds-aware snapping), theme, version, squircle/shapes, grid, `FrameScheduler`, screen capture expand, shell surfaces/animator (+ theme radii, panel), timers component, basic launcher Start Menu scan and layout helper actions.
+- Tests: Catch2 suite `island_tests` (30 test cases): config (+ bar position/components, pill mode), layout (+ defaults for island/pill/bar, round trip, validation, bounds-aware snapping), theme, version, squircle/shapes, grid, `FrameScheduler`, screen capture expand, shell surfaces/animator (+ theme radii, panel, pill geometry), timers component, basic launcher Start Menu scan and layout helper actions.
 - Docs: `Docs/*.md` refined for M2 where affected (Design, Architecture, Components, Settings-and-Data, Build, Testing, Repo-Layout, Performance); `Agents/Decisions.md` has D-001 to D-026.
 - Git: local `main` commits; M1 release tag `v0.1.1`. M2 release not tagged yet (needs owner confirmation, D-023).
 
@@ -29,7 +29,7 @@ Current state and working memory for dynamic-island. Update this file in every s
 | --- | --- | --- | --- |
 | M0 | Repo basis and agent docs | 0.1.0 | done |
 | M1 | Core shell and renderer | 0.1.1 | done |
-| M2 | Island and bar modes + base components | 0.1.2 | done (review/release pending) |
+| M2 | Island and bar modes + base components (incl. pill mode, D-027) | 0.1.2 | done (owner feedback applied; release needs confirmation) |
 | M3 | Launcher and Windows key | 0.1.3 | next |
 | M4 | Flyout, Settings window, widget runtime | 0.1.4 | planned |
 | M5 | Dock | 0.2.0 | planned |
@@ -72,18 +72,21 @@ Current state and working memory for dynamic-island. Update this file in every s
 | 13 | Settings file reload logs "settings reloaded" on any data-dir change (noisy but harmless) | M4 | open |
 | 14 | Split `Src/app/main.cpp` (component registry, surface painting, edit drag) into smaller owners | M3 | open |
 | 15 | Move the Core Audio callback listener into `island_platform` so the volume component uses a platform API | M4 | open |
+| 16 | Top app bar reservation uses the primary/nearest monitor only; multi-monitor strips come with per-monitor placement (M4/M5) | M4/M5 | open |
 
 ## Known M2 limitations
 
 - Island and bar run on the primary monitor only; the window is positioned from the monitor nearest its current window.
 - While glass is `blur` or `liquid`, the surface is excluded from screen capture tools (`WDA_EXCLUDEFROMCAPTURE`), so screenshots and recordings do not show it. Glass `off` is capturable. WGC display exclusion is still open (question 2).
-- The basic launcher lists Start Menu shortcuts only (no files/settings/actions ranking); the Windows key trigger is M3.
+- The basic launcher lists Start Menu shortcuts first and then enabled component actions (no files/settings search, ranking or quick actions); the Windows key trigger is M3.
 - No Settings window or Control Panel flyout yet: mode, bar notification position, glass and component toggles are changed by keys or by editing `settings.json`.
 - Notes edit by focusing the slot (click or Tab) and typing; there is no caret or multi-line editor.
 - Weather needs internet; offline it shows cached data marked "(stale)" or a clear error, retrying with backoff.
 - Motion is a single layout lerp (size and shape); no per-element crossfade.
 
 ## Recent changes
+
+- 2026-12-29: Owner feedback after M2 review (D-027). Added third mode `pill` (same compact pill as island, reserves its strip at the top edge with a top app bar like `bar`; `M` cycles island -> pill -> bar, `--mode pill`, own `layouts\pill.json`). Matched the reference mod metrics: compact pill 120x30 DIP, 6 DIP top margin, radius 16; expanded island 440 wide (activity 64, notification 76, panel 248, launcher 220), content inset 8; bar 28 high, radius 0, flush top, card 360x74; default layouts re-fitted (panel two 208 DIP columns with 8 DIP gaps, bar slots content-fitted with 6 DIP gaps, no overlap); typography defaults body 12 / caption 11 / title 13; chip icon 14/15 in 18/20 slot, 4 DIP padding, 2 DIP progress bar. Removed development shortcuts `1`/`2`/`3`, `C`, `F`, `K`, `O`, `P`; global keys are now `M`, `E`, `Tab`, `Enter`, `Shift+Enter`, `Esc`. Edit handles only draw in edit mode. Verified visually with window captures in bar, pill activity, island edit panel and compact island; `pill` reserved 42 DIP (63 px at 144 dpi) in the work area. Debug and release builds and `ctest` pass (30 test cases).
 
 - 2026-12-29: M2 review fixes on `main` (see review log): launcher app list and query typing fixed, layout helper tracks the last foreground window, surface radii from theme tokens, island component panel on click, edit slot bounds and right-anchor resize, duplicate surface resize removed, sysmon n/a for missing PDH counters, weather daily fields removed, secondary action wired, UTF-8 helpers in core, `is_compact` helper. Added shell radius/panel tests and launcher/layout tests. Debug and release build and `ctest` pass; release smoke runs clean.
 
@@ -92,6 +95,8 @@ Current state and working memory for dynamic-island. Update this file in every s
 - 2026-12-29: Earlier M1 and liquid glass work (D-022 to D-025) as recorded below.
 
 ## Review log
+
+- 2026-12-29, owner feedback on M2 look and keys. Fixed: three top styles (island, pill, bar) with app bar reservation for pill/bar; smaller type and tighter layout matching the reference mod; panel and bar default layouts re-fitted to content so items no longer overlap or leave large gaps; removed global development shortcuts (`1`/`2`/`3`, `C`, `F`, `K`, `O`, `P`), kept `M` and `E`; edit corner handles hidden outside edit mode. See D-027 and Recent changes. Re-checked: debug and release build with `/W4 /WX`, `ctest` in both presets (30 test cases), release smoke runs in island, pill and bar, work area reservation checked for pill, window captures of bar, pill expanded activity, island panel and compact island.
 
 - 2026-12-29, M2 review (fresh reviewer agent, no implementation context; uncommitted M2 working tree). Findings and fixes:
   1. Basic launcher had no apps and typing triggered app shortcuts: `rebuild_launcher_actions` only collected actions of layout slots, and `default_layout` has no launcher slot; `on_key` fell through to app shortcuts while the launcher was open. Fixed: collect the launcher component's Start Menu apps first, then actions of all enabled components; while the launcher is open all other keys return and reach the query through WM_CHAR. Added `Tests/unit/components/test_launcher.cpp` (Start Menu scan + run actions, layout helper zone actions).

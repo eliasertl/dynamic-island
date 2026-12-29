@@ -14,7 +14,7 @@ TEST_CASE("island surface expands for activity and keeps detached shapes", "[she
     REQUIRE_FALSE(compact.expanded);
     REQUIRE(compact.width == Catch::Approx(kIslandCompactWidth));
     REQUIRE(compact.height == Catch::Approx(kIslandCompactHeight));
-    REQUIRE(compact.main_radius == Catch::Approx(22.0f));
+    REQUIRE(compact.main_radius == Catch::Approx(16.0f));
     REQUIRE(compact.detached.empty());
 
     input.live_activities = 1;
@@ -60,8 +60,8 @@ TEST_CASE("surface radii come from theme tokens", "[shell][surface]") {
     input.notification = true;
     SurfaceLayout island = compute_surface(input);
     REQUIRE(island.main_radius == Catch::Approx(18.0f));
-    // Concentric inner radius: outer radius minus the 12 DIP padding.
-    REQUIRE(island.notification_radius == Catch::Approx(6.0f));
+    // Concentric inner radius: outer radius minus the content inset.
+    REQUIRE(island.notification_radius == Catch::Approx(10.0f));
 
     input.mode = AppMode::Bar;
     input.bar_radius = 8.0f;
@@ -103,6 +103,20 @@ TEST_CASE("bar notification drops below the bar at the chosen position", "[shell
     REQUIRE(layout.notification.right == Catch::Approx(width - kBarSideMargin));
     REQUIRE(layout.height > layout.main.bottom);
     REQUIRE(layout.height == Catch::Approx(layout.notification.bottom + kBarNotificationGap));
+}
+
+TEST_CASE("pill mode uses the island geometry", "[shell][surface]") {
+    SurfaceInput input;
+    input.mode = AppMode::Pill;
+    SurfaceLayout compact = compute_surface(input);
+    REQUIRE_FALSE(compact.expanded);
+    REQUIRE(compact.width == Catch::Approx(kIslandCompactWidth));
+    REQUIRE(compact.height == Catch::Approx(kIslandCompactHeight));
+    input.live_activities = 1;
+    SurfaceLayout activity = compute_surface(input);
+    REQUIRE(activity.expanded);
+    REQUIRE(activity.width == Catch::Approx(kIslandExpandedWidth));
+    REQUIRE(activity.height == Catch::Approx(kIslandActivityHeight));
 }
 
 TEST_CASE("slots follow left and right anchors", "[shell][surface]") {

@@ -9,7 +9,7 @@
 using namespace island::core;
 
 TEST_CASE("default layouts place every M2 component", "[core][layout]") {
-    for (const AppMode mode : {AppMode::Island, AppMode::Bar}) {
+    for (const AppMode mode : {AppMode::Island, AppMode::Pill, AppMode::Bar}) {
         const Layout layout = default_layout(mode);
         REQUIRE(layout.mode == mode);
         for (const char* id : {"clock", "media", "sysmon", "volume", "battery", "notes", "timers",

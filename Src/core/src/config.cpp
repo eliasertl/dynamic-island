@@ -57,6 +57,8 @@ std::string_view to_string(AppMode mode) {
     switch (mode) {
     case AppMode::Island:
         return "island";
+    case AppMode::Pill:
+        return "pill";
     case AppMode::Bar:
         return "bar";
     }
@@ -91,6 +93,9 @@ std::string_view to_string(BarNotificationPosition position) {
 std::optional<AppMode> app_mode_from_string(std::string_view text) {
     if (text == "island") {
         return AppMode::Island;
+    }
+    if (text == "pill") {
+        return AppMode::Pill;
     }
     if (text == "bar") {
         return AppMode::Bar;

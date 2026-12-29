@@ -72,9 +72,9 @@ SurfaceLayout compute_surface(const SurfaceInput& input) {
     }
     layout.main = ui::RectF{0.0f, 0.0f, main_width, main_height};
     layout.main_radius = input.island_radius;
-    layout.notification = layout.main.inset(12.0f);
-    // Concentric inner radius: outer radius minus the 12 DIP padding.
-    layout.notification_radius = std::max(0.0f, input.island_radius - 12.0f);
+    layout.notification = layout.main.inset(kIslandContentInset);
+    // Concentric inner radius: outer radius minus the content padding.
+    layout.notification_radius = std::max(0.0f, input.island_radius - kIslandContentInset);
     layout.height = main_height;
     layout.width = main_width;
 

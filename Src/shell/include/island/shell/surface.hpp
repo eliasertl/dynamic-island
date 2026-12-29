@@ -8,25 +8,26 @@
 
 namespace island::shell {
 
-// Island geometry in DIPs.
-inline constexpr float kIslandCompactWidth = 220.0f;
-inline constexpr float kIslandCompactHeight = 36.0f;
-inline constexpr float kIslandTopMargin = 8.0f;
+// Island and pill geometry in DIPs (compact pill 30 high, 6 from the top edge).
+inline constexpr float kIslandCompactWidth = 120.0f;
+inline constexpr float kIslandCompactHeight = 30.0f;
+inline constexpr float kIslandTopMargin = 6.0f;
 inline constexpr float kIslandExpandedWidth = 440.0f;
-inline constexpr float kIslandActivityHeight = 72.0f;
-inline constexpr float kIslandNotificationHeight = 88.0f;
-inline constexpr float kIslandEditMinHeight = 196.0f;
-inline constexpr float kActivityShapeSize = 28.0f;
-inline constexpr float kActivityShapeGap = 8.0f;
+inline constexpr float kIslandActivityHeight = 64.0f;
+inline constexpr float kIslandNotificationHeight = 76.0f;
+inline constexpr float kIslandEditMinHeight = 248.0f;
+inline constexpr float kActivityShapeSize = 24.0f;
+inline constexpr float kActivityShapeGap = 6.0f;
+inline constexpr float kIslandContentInset = 8.0f;
 
-// Bar geometry in DIPs.
-inline constexpr float kBarHeight = 32.0f;
+// Bar geometry in DIPs (full width, 28 high, flush with the top edge).
+inline constexpr float kBarHeight = 28.0f;
 inline constexpr float kBarNotificationWidth = 360.0f;
-inline constexpr float kBarNotificationHeight = 64.0f;
+inline constexpr float kBarNotificationHeight = 74.0f;
 inline constexpr float kBarNotificationGap = 8.0f;
-inline constexpr float kBarSideMargin = 16.0f;
+inline constexpr float kBarSideMargin = 12.0f;
 inline constexpr float kBarLauncherHeight = 220.0f;
-inline constexpr float kIslandLauncherHeight = 240.0f;
+inline constexpr float kIslandLauncherHeight = 220.0f;
 
 struct SurfaceInput {
     core::AppMode mode = core::AppMode::Island;
@@ -38,10 +39,10 @@ struct SurfaceInput {
     float island_edit_height = kIslandEditMinHeight;
     bool launcher = false; // basic launcher panel open
     bool panel = false;    // island component panel open outside edit mode
-    float island_radius = 22.0f;
-    float bar_radius = 12.0f;
+    float island_radius = 16.0f;
+    float bar_radius = 0.0f;
     float card_radius = 12.0f;
-    float panel_radius = 20.0f;
+    float panel_radius = 16.0f;
 };
 
 /// Window size and shape rectangles for the top surface in DIPs, relative to the window.

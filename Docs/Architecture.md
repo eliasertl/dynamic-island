@@ -24,14 +24,14 @@ The hook is injected into `explorer.exe` of the same user with no admin rights. 
 
 ## Targets and dependency rule
 
-M1 builds `island_core`, `island_platform`, `island_ui`, `dynamic-island.exe`, `dynamic-island-cli.exe` and `island_tests`. M2 adds `island_shell` (island and bar surface geometry, slot placement, layout animation) and `island_components` (built-in M2 components). The other targets are added with their milestone.
+M1 builds `island_core`, `island_platform`, `island_ui`, `dynamic-island.exe`, `dynamic-island-cli.exe` and `island_tests`. M2 adds `island_shell` (island, pill and bar surface geometry, slot placement, layout animation) and `island_components` (built-in M2 components). The other targets are added with their milestone.
 
 | Target | Kind | Owns |
 | --- | --- | --- |
 | `island_core` | static lib | Config, paths, logging, JSON helpers, events, version, profiles, theme token model. Depends on no internal target. |
 | `island_platform` | static lib | Win32/COM wrappers: D2D/DComp devices, DWM, shell, WinHTTP, Credential Manager, WinEvent hooks, tray. Depends on `island_core`. |
 | `island_ui` | static lib | `island_ui` toolkit: window, renderer, layout, animation, controls, effects (squircle, blur, refraction). Depends on `island_core` and `island_platform`. |
-| `island_shell` | static lib | Surface geometry for island and bar modes, component slot placement, notification card placement, surface layout animation. Depends on `island_core`, `island_platform`, `island_ui`. |
+| `island_shell` | static lib | Surface geometry for island, pill and bar modes, component slot placement, notification card placement, surface layout animation. Depends on `island_core`, `island_platform`, `island_ui`. |
 | `island_components` | static lib | Built-in components from `Src/components/<name>/` (M2: clock, media, sysmon, volume, battery, notes, timers, worldclock, weather, layout, launcher). Depends on `island_core`, `island_platform`, `island_ui`. |
 | `island_ipc` | static lib | Protocol, named-pipe transport, shared memory. Depends on `island_core`. |
 | `island_widgets` | static lib | Manifest, data sources (HTTP/CLI), Lua host, native plugin host, actions, permissions. Depends on `island_core`, `island_platform`, `island_ui`. |

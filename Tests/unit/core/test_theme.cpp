@@ -33,7 +33,9 @@ TEST_CASE("shipped default theme matches the built-in fallback", "[core][theme]"
     const island::core::ThemeResult result = island::core::parse_theme(text);
     REQUIRE(result.ok);
     REQUIRE(island::core::themes_equal(result.theme, island::core::default_theme()));
-    REQUIRE(result.theme.radius.island == Catch::Approx(22.0f));
+    REQUIRE(result.theme.radius.island == Catch::Approx(16.0f));
+    REQUIRE(result.theme.radius.bar == Catch::Approx(0.0f));
+    REQUIRE(result.theme.typography.title_size == Catch::Approx(13.0f));
     REQUIRE(result.theme.squircle_exponent == Catch::Approx(4.0f));
     REQUIRE(result.theme.glass.strength == Catch::Approx(0.35f));
     REQUIRE(result.theme.spacing.xxl == Catch::Approx(32.0f));
@@ -61,7 +63,7 @@ TEST_CASE("bad themes are rejected", "[core][theme]") {
         REQUIRE_FALSE(island::core::parse_theme("{ broken").ok);
     }
     SECTION("missing token") {
-        const std::string broken = replace_once(valid, R"("radiusIsland": 22,)", "");
+        const std::string broken = replace_once(valid, R"("radiusIsland": 16,)", "");
         const island::core::ThemeResult result = island::core::parse_theme(broken);
         REQUIRE_FALSE(result.ok);
         REQUIRE(result.error.find("radiusIsland") != std::string::npos);

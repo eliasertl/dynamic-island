@@ -28,10 +28,10 @@ struct ColorSet {
 };
 
 struct RadiusTokens {
-    float island = 22.0f;
-    float bar = 12.0f;
+    float island = 16.0f;
+    float bar = 0.0f;
     float dock = 16.0f;
-    float panel = 20.0f;
+    float panel = 16.0f;
     float card = 12.0f;
     float control = 8.0f;
     float badge = 6.0f;
@@ -49,9 +49,9 @@ struct SpacingTokens {
 
 struct TypographyTokens {
     std::string family = "Segoe UI Variable Text";
-    float body_size = 13.0f;
+    float body_size = 12.0f;
     float caption_size = 11.0f;
-    float title_size = 15.0f;
+    float title_size = 13.0f;
     int weight = 400;
     int title_weight = 600;
 };

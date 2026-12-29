@@ -17,13 +17,13 @@ inline void render_chip(ui::Renderer& renderer, const ui::RectF& rect, const Vie
                         const Snapshot& snapshot, bool compact) {
     const core::Theme& theme = style.theme;
     const core::ColorSet& colors = theme.colors(style.dark_variant);
-    const float icon_size = compact ? 14.0f : 16.0f;
-    const float icon_width = compact ? 20.0f : 24.0f;
+    const float icon_size = compact ? 14.0f : 15.0f;
+    const float icon_width = compact ? 18.0f : 20.0f;
     const float pad = ui::harmonic_scaled(theme.spacing.xs, style.dpi / 96.0f);
     const float x = rect.left + pad;
     float content_right = rect.right - pad;
     const bool show_progress = snapshot.progress >= 0.0f;
-    const float bottom = show_progress ? rect.bottom - 4.0f * (style.dpi / 96.0f) : rect.bottom;
+    const float bottom = show_progress ? rect.bottom - 6.0f * (style.dpi / 96.0f) : rect.bottom;
 
     if (!snapshot.symbol.empty()) {
         renderer.draw_symbol(snapshot.symbol, ui::RectF{x, rect.top, x + icon_width, bottom},
@@ -55,8 +55,8 @@ inline void render_chip(ui::Renderer& renderer, const ui::RectF& rect, const Vie
     }
 
     if (show_progress) {
-        const float bar_height = 3.0f * (style.dpi / 96.0f);
-        const float track_top = rect.bottom - bar_height - 1.0f * (style.dpi / 96.0f);
+        const float bar_height = 2.0f * (style.dpi / 96.0f);
+        const float track_top = rect.bottom - bar_height - 2.0f * (style.dpi / 96.0f);
         const float radius = bar_height * 0.5f;
         renderer.fill_squircle(ui::RectF{x, track_top, rect.right - pad, track_top + bar_height},
                                radius, theme.squircle_exponent, colors.separator);

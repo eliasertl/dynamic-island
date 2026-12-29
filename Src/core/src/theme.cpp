@@ -172,10 +172,10 @@ const Theme& default_theme() {
             hex(0x6E, 0x6E, 0x73), hex(0x00, 0x7A, 0xFF), hex(0xFF, 0x3B, 0x30),
             hex(0xFF, 0xFF, 0xFF), hex(0xD1, 0xD1, 0xD6),
         };
-        t.radius = RadiusTokens{22.0f, 12.0f, 16.0f, 20.0f, 12.0f, 8.0f, 6.0f};
+        t.radius = RadiusTokens{16.0f, 0.0f, 16.0f, 16.0f, 12.0f, 8.0f, 6.0f};
         t.squircle_exponent = 4.0f;
         t.spacing = SpacingTokens{4.0f, 8.0f, 12.0f, 16.0f, 24.0f, 32.0f};
-        t.typography = TypographyTokens{"Segoe UI Variable Text", 13.0f, 11.0f, 15.0f, 400, 600};
+        t.typography = TypographyTokens{"Segoe UI Variable Text", 12.0f, 11.0f, 13.0f, 400, 600};
         t.glass = GlassTokens{rgb(1.0f, 1.0f, 1.0f, 1.0f), 0.35f, 20.0f, 0.6f,
                               rgb(1.0f, 1.0f, 1.0f, 1.0f), 1.0f};
         t.motion = MotionTokens{120, 200, 320, "easeOut"};

@@ -132,16 +132,18 @@ bool parse_options(int argc, wchar_t** argv, AppOptions& options, std::wstring& 
             }
         } else if (arg == L"--mode") {
             if (i + 1 >= argc) {
-                error = L"--mode needs island or bar";
+                error = L"--mode needs island, pill or bar";
                 return false;
             }
             const std::wstring_view value(argv[++i]);
             if (value == L"island") {
                 options.mode = island::core::AppMode::Island;
+            } else if (value == L"pill") {
+                options.mode = island::core::AppMode::Pill;
             } else if (value == L"bar") {
                 options.mode = island::core::AppMode::Bar;
             } else {
-                error = L"unknown mode (use island or bar)";
+                error = L"unknown mode (use island, pill or bar)";
                 return false;
             }
         } else if (arg == L"--exit-after-ms") {
@@ -184,6 +186,10 @@ std::filesystem::path layout_file(const island::core::Paths& paths, island::core
     return paths.layouts_dir / (std::string(island::core::to_string(mode)) + ".json");
 }
 
+bool is_island_like(island::core::AppMode mode) {
+    return mode != island::core::AppMode::Bar;
+}
+
 bool surface_equal(const island::shell::SurfaceLayout& a, const island::shell::SurfaceLayout& b) {
     auto rects_differ = [](const island::ui::RectF& x, const island::ui::RectF& y) {
         return std::fabs(x.left - y.left) > 0.01f || std::fabs(x.top - y.top) > 0.01f ||
@@ -210,7 +216,15 @@ private:
     };
 
     island::core::Layout& layout_for(island::core::AppMode mode) {
-        return mode == island::core::AppMode::Island ? layout_island_ : layout_bar_;
+        switch (mode) {
+        case island::core::AppMode::Island:
+            return layout_island_;
+        case island::core::AppMode::Pill:
+            return layout_pill_;
+        case island::core::AppMode::Bar:
+        default:
+            return layout_bar_;
+        }
     }
 
     void refresh_presentation();
@@ -248,7 +262,8 @@ private:
 
     void set_edit_mode(bool edit);
     void toggle_mode();
-    void cycle_bar_position();
+    void update_app_bar();
+    void remove_app_bar();
     void show_notification(const std::wstring& title, const std::wstring& body, int duration_ms);
     void hide_notification();
     void open_launcher();
@@ -275,7 +290,11 @@ private:
     island::core::Theme theme_ = island::core::default_theme();
     island::core::Theme effective_theme_ = island::core::default_theme();
     island::core::Layout layout_island_;
+    island::core::Layout layout_pill_;
     island::core::Layout layout_bar_;
+    bool app_bar_registered_ = false;
+    bool app_bar_ok_ = true;
+    int app_bar_thickness_ = -1;
     bool dark_variant_ = false;
     bool animations_on_ = true;
     bool capture_excluded_ = false;
@@ -412,9 +431,9 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
     }
     refresh_presentation();
 
-    // Load or seed the layouts for both modes.
+    // Load or seed the layouts for all modes.
     for (const island::core::AppMode mode :
-         {island::core::AppMode::Island, island::core::AppMode::Bar}) {
+         {island::core::AppMode::Island, island::core::AppMode::Pill, island::core::AppMode::Bar}) {
         const std::filesystem::path file = layout_file(paths_, mode);
         island::core::Layout& target = layout_for(mode);
         if (std::filesystem::exists(file, ec)) {
@@ -488,6 +507,7 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
     refresh_surface(false);
     window_->show(window_x_, window_y_, window_width_px_, window_height_px_);
     window_shown_ = true;
+    update_app_bar();
     apply_capture_exclusion();
     if (settings_.performance_overlay) {
         apply_overlay_state();
@@ -549,6 +569,7 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
         entry.started = false;
     }
     components_.clear();
+    remove_app_bar();
     window_.reset();
     hwnd_ = nullptr;
     gfx_.reset();
@@ -729,8 +750,8 @@ island::shell::SurfaceInput App::make_surface_input() {
     input.bar_position = settings_.bar_notification_position;
     input.live_activities = static_cast<int>(live_activities().size());
     input.monitor_width = monitor_width_dip();
-    input.island_edit_height =
-        island::shell::island_edit_height(layout_for(island::core::AppMode::Island));
+    input.island_edit_height = island::shell::island_edit_height(layout_for(
+        is_island_like(settings_.mode) ? settings_.mode : island::core::AppMode::Island));
     input.launcher = launcher_open_;
     input.panel = island_panel_open_;
     input.island_radius = effective_theme_.radius.island;
@@ -806,7 +827,7 @@ void App::update_window_geometry(const island::shell::SurfaceLayout& surface) {
     }
     int x = monitor_rect.left;
     int y = monitor_rect.top;
-    if (settings_.mode == island::core::AppMode::Island) {
+    if (is_island_like(settings_.mode)) {
         const float monitor_width = static_cast<float>(monitor_rect.right - monitor_rect.left);
         x = monitor_rect.left +
             static_cast<int>(std::lround((monitor_width - surface.main.width() * scale) * 0.5f -
@@ -1110,34 +1131,93 @@ void App::set_edit_mode(bool edit) {
 }
 
 void App::toggle_mode() {
-    settings_.mode = settings_.mode == island::core::AppMode::Island
-                         ? island::core::AppMode::Bar
-                         : island::core::AppMode::Island;
+    switch (settings_.mode) {
+    case island::core::AppMode::Island:
+        settings_.mode = island::core::AppMode::Pill;
+        break;
+    case island::core::AppMode::Pill:
+        settings_.mode = island::core::AppMode::Bar;
+        break;
+    case island::core::AppMode::Bar:
+    default:
+        settings_.mode = island::core::AppMode::Island;
+        break;
+    }
     edit_mode_ = false;
     island_panel_open_ = false;
     drag_mode_ = DragMode::None;
     focused_id_.clear();
     save_settings();
+    update_app_bar();
     refresh_surface(false);
     spdlog::info("mode -> {}", island::core::to_string(settings_.mode));
 }
 
-void App::cycle_bar_position() {
-    switch (settings_.bar_notification_position) {
-    case island::core::BarNotificationPosition::Center:
-        settings_.bar_notification_position = island::core::BarNotificationPosition::Left;
-        break;
-    case island::core::BarNotificationPosition::Left:
-        settings_.bar_notification_position = island::core::BarNotificationPosition::Right;
-        break;
-    case island::core::BarNotificationPosition::Right:
-        settings_.bar_notification_position = island::core::BarNotificationPosition::Center;
-        break;
+void App::remove_app_bar() {
+    if (!app_bar_registered_ || hwnd_ == nullptr) {
+        app_bar_registered_ = false;
+        app_bar_thickness_ = -1;
+        return;
     }
-    save_settings();
-    refresh_surface(true);
-    spdlog::info("bar notification position -> {}",
-                 island::core::to_string(settings_.bar_notification_position));
+    APPBARDATA data{};
+    data.cbSize = sizeof(data);
+    data.hWnd = hwnd_;
+    SHAppBarMessage(ABM_REMOVE, &data);
+    app_bar_registered_ = false;
+    app_bar_thickness_ = -1;
+}
+
+void App::update_app_bar() {
+    if (hwnd_ == nullptr) {
+        return;
+    }
+    if (settings_.mode == island::core::AppMode::Island) {
+        remove_app_bar();
+        return;
+    }
+    // Bar and pill modes reserve their strip at the top edge like the taskbar does,
+    // so maximized windows stop beside the surface. The pill keeps its own height plus
+    // the margin above and below it; the bar keeps its full height.
+    const float strip_dip =
+        settings_.mode == island::core::AppMode::Bar
+            ? island::shell::kBarHeight
+            : island::shell::kIslandCompactHeight + 2.0f * island::shell::kIslandTopMargin;
+    const int thickness_px = std::max(1, static_cast<int>(std::lround(strip_dip * dpi_ / 96.0f)));
+    if (!app_bar_registered_) {
+        APPBARDATA data{};
+        data.cbSize = sizeof(data);
+        data.hWnd = hwnd_;
+        data.uCallbackMessage = WM_APP + 6;
+        if (!SHAppBarMessage(ABM_NEW, &data)) {
+            if (app_bar_ok_) {
+                spdlog::warn("could not register the top app bar; work area unchanged");
+                app_bar_ok_ = false;
+            }
+            return;
+        }
+        app_bar_registered_ = true;
+        app_bar_thickness_ = -1;
+    }
+    if (app_bar_thickness_ == thickness_px) {
+        return;
+    }
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        return;
+    }
+    APPBARDATA data{};
+    data.cbSize = sizeof(data);
+    data.hWnd = hwnd_;
+    data.uEdge = ABE_TOP;
+    data.rc = monitor.rcMonitor;
+    data.rc.bottom = data.rc.top + thickness_px;
+    SHAppBarMessage(ABM_QUERYPOS, &data);
+    data.rc.bottom = data.rc.top + thickness_px;
+    SHAppBarMessage(ABM_SETPOS, &data);
+    app_bar_thickness_ = thickness_px;
+    spdlog::info("top app bar reserves {} px for mode {}", thickness_px,
+                 island::core::to_string(settings_.mode));
 }
 
 void App::show_notification(const std::wstring& title, const std::wstring& body, int duration_ms) {
@@ -1260,7 +1340,7 @@ void App::render_edit_slots(island::ui::Renderer& renderer,
                             const island::shell::SurfaceLayout& surface,
                             const island::components::ViewStyle& style) {
     const island::core::Layout& layout = layout_for(settings_.mode);
-    const bool in_island = settings_.mode == island::core::AppMode::Island;
+    const bool in_island = is_island_like(settings_.mode);
     const island::core::ColorSet& colors = effective_theme_.colors(dark_variant_);
     for (const island::core::LayoutSlot& slot : layout.slots) {
         island::components::Component* c = component(slot.id);
@@ -1274,10 +1354,12 @@ void App::render_edit_slots(island::ui::Renderer& renderer,
             rect, effective_theme_.radius.control, effective_theme_.squircle_exponent,
             with_alpha(focused ? colors.accent : colors.separator, focused ? 0.30f : 0.22f));
         c->render(renderer, rect, style);
-        const float handle = 8.0f;
-        const island::ui::RectF corner{rect.right - handle - 2.0f, rect.bottom - handle - 2.0f,
-                                       rect.right - 2.0f, rect.bottom - 2.0f};
-        renderer.fill_squircle(corner, 2.0f, effective_theme_.squircle_exponent, colors.accent);
+        if (edit_mode_) {
+            const float handle = 8.0f;
+            const island::ui::RectF corner{rect.right - handle - 2.0f, rect.bottom - handle - 2.0f,
+                                           rect.right - 2.0f, rect.bottom - 2.0f};
+            renderer.fill_squircle(corner, 2.0f, effective_theme_.squircle_exponent, colors.accent);
+        }
     }
 }
 
@@ -1285,12 +1367,12 @@ void App::render_notification(island::ui::Renderer& renderer, const island::ui::
                               const island::components::ViewStyle& style) {
     const island::core::ColorSet& colors = effective_theme_.colors(dark_variant_);
     const float pad = effective_theme_.spacing.sm;
-    const float icon_size = 20.0f;
+    const float icon_size = 18.0f;
     const island::ui::RectF icon_rect{content.left + pad, content.top + pad,
                                       content.left + pad + icon_size,
                                       content.top + pad + icon_size};
-    renderer.draw_symbol(L"\uEA8F", icon_rect, 16.0f, colors.accent);
-    const float text_left = icon_rect.right + pad;
+    renderer.draw_symbol(L"\uEA8F", icon_rect, 15.0f, colors.accent);
+    const float text_left = icon_rect.right + effective_theme_.spacing.xs;
     const bool two_lines = content.height() >= 56.0f;
     if (two_lines) {
         const float half = content.height() * 0.5f;
@@ -1375,7 +1457,7 @@ void App::render(island::ui::Renderer& renderer, float dpi) {
     const island::shell::SurfaceLayout& surface = animator_.current();
     const island::core::ColorSet& colors = effective_theme_.colors(dark_variant_);
     const float exponent = effective_theme_.squircle_exponent;
-    const bool island_mode = settings_.mode == island::core::AppMode::Island;
+    const bool island_mode = is_island_like(settings_.mode);
 
     renderer.draw_squircle_glass(surface.main, surface.main_radius, exponent, effective_theme_,
                                  dark_variant_, settings_.glass_mode);
@@ -1548,61 +1630,12 @@ void App::on_key(UINT vk) {
     case VK_TAB:
         cycle_focus();
         break;
-    case VK_RETURN:
-        break;
-    case '1':
-    case '2':
-    case '3': {
-        const island::core::GlassMode mode = vk == '1'   ? island::core::GlassMode::Off
-                                             : vk == '2' ? island::core::GlassMode::Blur
-                                                         : island::core::GlassMode::Liquid;
-        if (settings_.glass_mode != mode) {
-            settings_.glass_mode = mode;
-            save_settings();
-            backdrop_primed_ = false;
-            backdrop_fresh_ = false;
-            apply_capture_exclusion();
-            spdlog::info("glass mode -> {}", island::core::to_string(mode));
-            window_->request_redraw();
-        }
-        break;
-    }
-    case 'O': {
-        settings_.performance_overlay = !settings_.performance_overlay;
-        save_settings();
-        spdlog::info("performance overlay -> {}", settings_.performance_overlay ? "on" : "off");
-        apply_overlay_state();
-        break;
-    }
     case 'M':
         toggle_mode();
         break;
     case 'E':
         set_edit_mode(!edit_mode_);
         break;
-    case 'C':
-        cycle_bar_position();
-        break;
-    case 'F':
-        if (notification_active_) {
-            hide_notification();
-        } else {
-            show_notification(L"dynamic-island", L"Sample notification from dynamic-island", 5000);
-        }
-        break;
-    case 'K':
-        if (launcher_open_) {
-            close_launcher();
-        } else {
-            open_launcher();
-        }
-        break;
-    case 'P': {
-        if (island::components::Component* media = component("media")) {
-            media->activate();
-        }
-        break;
-    }
     default:
         break;
     }
@@ -1641,7 +1674,7 @@ void App::on_mouse_down(float x, float y) {
         return;
     }
     const island::shell::SurfaceLayout& surface = animator_.current();
-    const bool island_mode = settings_.mode == island::core::AppMode::Island;
+    const bool island_mode = is_island_like(settings_.mode);
     const bool slots_visible = edit_mode_ || !island_mode ||
                                (island_panel_open_ && !launcher_open_ && !notification_active_);
     if (slots_visible) {
@@ -1709,7 +1742,7 @@ void App::on_mouse_move(float x, float y) {
         return;
     }
     const island::shell::SurfaceLayout& surface = animator_.current();
-    const bool island_mode = settings_.mode == island::core::AppMode::Island;
+    const bool island_mode = is_island_like(settings_.mode);
     const float dx = x - drag_start_.x;
     const float dy = y - drag_start_.y;
     island::core::LayoutSlot updated = drag_initial_;
@@ -1842,7 +1875,9 @@ void App::apply_settings_changes(const island::core::Settings& previous) {
     }
     if (settings_.mode != previous.mode) {
         edit_mode_ = false;
+        island_panel_open_ = false;
         focused_id_.clear();
+        update_app_bar();
         refresh_surface(false);
         spdlog::info("mode -> {}", island::core::to_string(settings_.mode));
     } else if (settings_.bar_notification_position != previous.bar_notification_position) {
@@ -1888,7 +1923,7 @@ void App::reload_from_disk() {
     }
 
     for (const island::core::AppMode mode :
-         {island::core::AppMode::Island, island::core::AppMode::Bar}) {
+         {island::core::AppMode::Island, island::core::AppMode::Pill, island::core::AppMode::Bar}) {
         const std::filesystem::path file = layout_file(paths_, mode);
         if (!std::filesystem::exists(file, ec)) {
             continue;

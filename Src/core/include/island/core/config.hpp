@@ -17,8 +17,9 @@ enum class GlassMode {
 
 /// Top surface mode.
 enum class AppMode {
-    Island,
-    Bar,
+    Island, // Dynamic Island pill, floats over windows
+    Pill,   // compact pill that reserves its strip at the top edge
+    Bar,    // full-width top bar that reserves its strip
 };
 
 /// Where a notification drops below the bar in bar mode.

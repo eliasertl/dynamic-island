@@ -123,7 +123,10 @@ TEST_CASE("glass mode strings round trip", "[core][config]") {
     REQUIRE(glass_mode_from_string("liquid") == GlassMode::Liquid);
     REQUIRE_FALSE(glass_mode_from_string("glass").has_value());
     REQUIRE(to_string(AppMode::Island) == "island");
+    REQUIRE(to_string(AppMode::Pill) == "pill");
     REQUIRE(to_string(AppMode::Bar) == "bar");
+    REQUIRE(app_mode_from_string("pill") == AppMode::Pill);
+    REQUIRE(app_mode_from_string("island") == AppMode::Island);
     REQUIRE(app_mode_from_string("bar") == AppMode::Bar);
     REQUIRE_FALSE(app_mode_from_string("dock").has_value());
 }

@@ -25,33 +25,38 @@ Layout default_layout(AppMode mode) {
     Layout layout;
     layout.version = kLayoutVersion;
     layout.mode = mode;
-    if (mode == AppMode::Island) {
-        // Island expanded content area (edit mode and activity panel), 2 columns.
+    if (mode != AppMode::Bar) {
+        // Island and pill expanded content area (panel and edit mode), 2 columns of 208 DIP.
+        constexpr float kLeft = 8.0f;
+        constexpr float kRight = 212.0f;
+        constexpr float kWidth = 208.0f;
+        constexpr float kHeight = 40.0f;
+        constexpr float kStep = 48.0f;
         layout.slots = {
-            slot("clock", 8.0f, 8.0f, 120.0f, 36.0f),
-            slot("media", 136.0f, 8.0f, 148.0f, 36.0f),
-            slot("weather", 8.0f, 48.0f, 120.0f, 36.0f),
-            slot("notes", 136.0f, 48.0f, 148.0f, 36.0f),
-            slot("sysmon", 8.0f, 88.0f, 120.0f, 36.0f),
-            slot("timers", 136.0f, 88.0f, 148.0f, 36.0f),
-            slot("worldclock", 8.0f, 128.0f, 120.0f, 36.0f),
-            slot("volume", 136.0f, 128.0f, 148.0f, 36.0f),
-            slot("battery", 8.0f, 168.0f, 120.0f, 36.0f),
-            slot("layout", 136.0f, 168.0f, 148.0f, 36.0f),
+            slot("clock", kLeft, 8.0f, kWidth, kHeight),
+            slot("media", kRight, 8.0f, kWidth, kHeight),
+            slot("weather", kLeft, 8.0f + kStep, kWidth, kHeight),
+            slot("notes", kRight, 8.0f + kStep, kWidth, kHeight),
+            slot("sysmon", kLeft, 8.0f + kStep * 2, kWidth, kHeight),
+            slot("timers", kRight, 8.0f + kStep * 2, kWidth, kHeight),
+            slot("worldclock", kLeft, 8.0f + kStep * 3, kWidth, kHeight),
+            slot("volume", kRight, 8.0f + kStep * 3, kWidth, kHeight),
+            slot("battery", kLeft, 8.0f + kStep * 4, kWidth, kHeight),
+            slot("layout", kRight, 8.0f + kStep * 4, kWidth, kHeight),
         };
     } else {
-        // Top bar: left group flows from the left edge, status items anchor to the right.
+        // Top bar (28 DIP): left group flows from the left edge, status items anchor to the right.
         layout.slots = {
-            slot("clock", 8.0f, 4.0f, 72.0f, 24.0f),
-            slot("weather", 88.0f, 4.0f, 150.0f, 24.0f),
-            slot("media", 246.0f, 4.0f, 200.0f, 24.0f),
-            slot("notes", 454.0f, 4.0f, 120.0f, 24.0f),
-            slot("timers", 12.0f, 4.0f, 96.0f, 24.0f, true),
-            slot("layout", 116.0f, 4.0f, 36.0f, 24.0f, true),
-            slot("volume", 160.0f, 4.0f, 100.0f, 24.0f, true),
-            slot("battery", 268.0f, 4.0f, 84.0f, 24.0f, true),
-            slot("sysmon", 360.0f, 4.0f, 168.0f, 24.0f, true),
-            slot("worldclock", 540.0f, 4.0f, 140.0f, 24.0f, true),
+            slot("clock", 12.0f, 3.0f, 64.0f, 22.0f),
+            slot("weather", 82.0f, 3.0f, 56.0f, 22.0f),
+            slot("media", 144.0f, 3.0f, 190.0f, 22.0f),
+            slot("notes", 340.0f, 3.0f, 64.0f, 22.0f),
+            slot("timers", 12.0f, 3.0f, 64.0f, 22.0f, true),
+            slot("layout", 82.0f, 3.0f, 72.0f, 22.0f, true),
+            slot("volume", 160.0f, 3.0f, 56.0f, 22.0f, true),
+            slot("battery", 222.0f, 3.0f, 64.0f, 22.0f, true),
+            slot("sysmon", 292.0f, 3.0f, 132.0f, 22.0f, true),
+            slot("worldclock", 430.0f, 3.0f, 88.0f, 22.0f, true),
         };
     }
     return layout;

@@ -23,10 +23,10 @@
     }
   },
   "radius": {
-    "radiusIsland": 22,
-    "radiusBar": 12,
+    "radiusIsland": 16,
+    "radiusBar": 0,
     "radiusDock": 16,
-    "radiusPanel": 20,
+    "radiusPanel": 16,
     "radiusCard": 12,
     "radiusControl": 8,
     "radiusBadge": 6
@@ -44,9 +44,9 @@
   },
   "typography": {
     "family": "Segoe UI Variable Text",
-    "bodySize": 13,
+    "bodySize": 12,
     "captionSize": 11,
-    "titleSize": 15,
+    "titleSize": 13,
     "weight": 400,
     "titleWeight": 600
   },
