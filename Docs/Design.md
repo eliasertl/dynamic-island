@@ -40,7 +40,7 @@ One setting, `glass mode`, in Settings > Appearance, with three values. Every su
 
 - Glass sits only on the functional layer: island, bar, dock, the Control Panel flyout, menus, notifications and widget containers. Glass never sits inside content (no glass cards inside a glass panel).
 - `off` is the forced fallback. It must meet the performance budget in `Docs/Performance.md` while animating.
-- `blur` and `liquid` must stay at 60 FPS minimum and inside the idle budgets.
+- `blur` and `liquid` must stay at 60 FPS minimum while animating and inside the idle budgets. While idle, glass follows desktop changes at 30 FPS or more and slows to a 2 s check when the desktop is static (D-024).
 - Glass strength and tint are theme tokens.
 - The `clear` variant of `liquid` is allowed only over media (for example the media player area). Text-heavy surfaces always use `regular` or `off`.
 

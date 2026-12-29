@@ -36,8 +36,9 @@ ScreenCapture expand_screen_capture(const ScreenCapture& source, int left_pad, i
 bool exclude_window_from_capture(HWND hwnd);
 
 /// Live desktop capture for the glass backdrop via DXGI Desktop Duplication.
-/// Frames come from the DXGI output, so the cost stays off the UI thread path and the capture
-/// follows content that moves behind the surface. One instance can own one output at a time.
+/// capture_rect runs on the UI thread render path but copies only the small padded surface region,
+/// with no full-screen readback, so it follows content that moves behind the surface. One instance
+/// can own one output at a time.
 class DesktopCapture {
 public:
     DesktopCapture() = default;

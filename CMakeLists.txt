@@ -103,6 +103,7 @@ if(BUILD_TESTING)
         Tests/unit/core/test_config.cpp
         Tests/unit/core/test_theme.cpp
         Tests/unit/core/test_version.cpp
+        Tests/unit/platform/test_screen_capture.cpp
         Tests/unit/ui/test_frame_scheduler.cpp
         Tests/unit/ui/test_layout.cpp
         Tests/unit/ui/test_shapes.cpp)

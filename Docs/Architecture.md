@@ -61,7 +61,7 @@ All UI uses the same rendering stack: Direct2D 1.3, DirectWrite, WIC and DirectC
 - Animations run on a frame clock. The clock stops when nothing visible moves. Hidden or idle surfaces schedule no redraws.
 - Only dirty regions are redrawn.
 - Glass is one setting with three modes: `off`, `blur`, `liquid`. `off` draws a flat theme fill and needs no GPU effect. See `Docs/Design.md` and `Agents/Research/rendering-and-glass.md`.
-- M1 glass implementation (D-019): the backdrop is a desktop snapshot of the surface rectangle captured before the window is shown. `blur` draws a cached D2D Gaussian blur effect graph over the snapshot with the theme tint. `liquid` adds a refraction displacement map built from the squircle distance field and an inner edge highlight. If no snapshot is available, `blur` and `liquid` fall back to a flat fill plus tint. Live per-frame backdrop capture is evaluated in M2.
+- Live glass backdrop (D-022, D-024): `blur` and `liquid` capture the desktop behind the surface with DXGI Desktop Duplication. The capture adds a padding ring so the blur is uniform at the edges, and the window is excluded from captures while live capture is active. `blur` draws a Direct2D Gaussian blur over the backdrop with the theme tint. `liquid` adds a refraction displacement map built from the squircle distance field and a lower inner edge highlight. If capture or exclusion fails, glass falls back to a flat fill plus tint. While idle, a 30 FPS check follows desktop changes and slows to every 2 s when the desktop is static.
 
 See `Docs/Performance.md` for the binding budget.
 
@@ -153,7 +153,7 @@ The hook writes the crash flag before attaching detours and clears it on clean e
 Recorded here so the milestone that owns them resolves or cites them:
 
 1. Injection method into `explorer.exe` with no admin rights (AppInit, SetWindowsHookEx, thread creation with `CreateRemoteThread` + `LoadLibrary`, or a shell extension). Owner: M5.
-2. Live backdrop capture and cheaper `liquid` effect graph for `blur` and `liquid` (DWM system backdrop where it applies, Windows Graphics Capture, downscaled blur, custom shaders for the island and bar). M1 uses a pre-show desktop snapshot and a D2D effect graph (D-019). Owner: M2.
+2. Cheaper `liquid` effect graph and screenshot-friendly capture for `blur` and `liquid` (downscaled blur, custom shaders for the island and bar, Windows Graphics Capture with a per-session display exclusion list on build 26100+). Live DXGI capture is in place (D-022). Owner: M2.
 3. How `island-hook.dll` draws the dock without `island_ui` (own compact D2D/DComp code that shares only the squircle math and theme tokens). Owner: M5.
 4. Tray icon ownership between the hook and the app. Owner: M5.
 5. Sparse MSIX identity and how it is registered before M8 has an installer. Owner: M6.

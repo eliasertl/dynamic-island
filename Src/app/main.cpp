@@ -19,6 +19,7 @@
 #include <shellapi.h>
 #include <spdlog/spdlog.h>
 #include <windows.h>
+#include <timeapi.h>
 
 #include <cmath>
 #include <filesystem>
@@ -143,14 +144,17 @@ bool load_active_theme(const island::core::Paths& paths, const std::string& name
 
 class App {
 public:
+    ~App();
     int run(HINSTANCE instance, const AppOptions& options);
 
 private:
     void refresh_presentation();
     void apply_capture_exclusion();
-    void update_glass_timer();
+    void set_glass_timer_interval(UINT interval_ms);
+    void update_glass_timer(bool restart_fast = false);
     void on_glass_tick();
     bool update_backdrop();
+    int glass_pad_px(const island::core::Theme& theme) const;
     void on_key(UINT vk);
     void on_message(UINT message, WPARAM wparam, LPARAM lparam);
     void reload_from_disk();
@@ -170,6 +174,8 @@ private:
     bool animations_on_ = true;
     bool capture_excluded_ = false;
     bool backdrop_primed_ = false;
+    bool backdrop_fresh_ = false;
+    bool timer_resolution_active_ = false;
     int glass_timer_ms_ = 0;
     double last_glass_frame_seconds_ = 0.0;
     island::platform::DesktopCapture desktop_capture_;
@@ -195,6 +201,13 @@ private:
     island::app::PerfOverlay overlay_;
     bool overlay_active_ = false;
 };
+
+App::~App() {
+    if (timer_resolution_active_) {
+        timeEndPeriod(1);
+        timer_resolution_active_ = false;
+    }
+}
 
 int App::run(HINSTANCE instance, const AppOptions& options) {
     instance_ = instance;
@@ -284,7 +297,13 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
     apply_capture_exclusion();
 
     island::ui::Window::Callbacks callbacks;
-    callbacks.prepare = [this] { update_backdrop(); };
+    callbacks.prepare = [this] {
+        if (backdrop_fresh_) {
+            backdrop_fresh_ = false;
+            return;
+        }
+        update_backdrop();
+    };
     callbacks.paint = [this](island::ui::Renderer& renderer, float dpi) { render(renderer, dpi); };
     callbacks.key_down = [this](UINT vk) { on_key(vk); };
     callbacks.message = [this](UINT message, WPARAM wparam, LPARAM lparam) {
@@ -368,18 +387,19 @@ void App::apply_capture_exclusion() {
     if (hwnd_ == nullptr || gfx_ == nullptr) {
         return;
     }
-    const bool want = settings_.glass_mode != island::core::GlassMode::Off;
-    if (!want) {
+    if (settings_.glass_mode == island::core::GlassMode::Off) {
         if (capture_excluded_ || desktop_capture_.active()) {
             SetWindowDisplayAffinity(hwnd_, WDA_NONE);
             desktop_capture_.stop();
             capture_excluded_ = false;
             backdrop_primed_ = false;
+            backdrop_fresh_ = false;
             spdlog::info("window capture exclusion off");
         }
         update_glass_timer();
         return;
     }
+    bool started = false;
     if (!capture_excluded_) {
         capture_excluded_ = island::platform::exclude_window_from_capture(hwnd_);
         if (!capture_excluded_) {
@@ -397,53 +417,94 @@ void App::apply_capture_exclusion() {
                                    MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST),
                                    capture_error)) {
             backdrop_primed_ = false;
+            started = true;
             spdlog::info("live glass backdrop capture active");
         } else {
+            // Keep the window visible to screenshots while only a flat tint is shown.
+            SetWindowDisplayAffinity(hwnd_, WDA_NONE);
+            capture_excluded_ = false;
             backdrop_primed_ = false;
             spdlog::warn("live glass backdrop unavailable ({}); blur and liquid use a flat tint",
                          capture_error);
         }
     }
-    update_glass_timer();
+    update_glass_timer(started);
 }
 
-void App::update_glass_timer() {
+void App::set_glass_timer_interval(UINT interval_ms) {
+    if (hwnd_ == nullptr || glass_timer_ms_ == static_cast<int>(interval_ms)) {
+        return;
+    }
+    const bool need_resolution = interval_ms < 1000;
+    if (need_resolution && !timer_resolution_active_) {
+        // 1 ms timer resolution keeps the 33 ms glass check at 30 FPS or more.
+        timeBeginPeriod(1);
+        timer_resolution_active_ = true;
+    } else if (!need_resolution && timer_resolution_active_) {
+        timeEndPeriod(1);
+        timer_resolution_active_ = false;
+    }
+    SetTimer(hwnd_, kGlassTimerId, interval_ms, nullptr);
+    glass_timer_ms_ = static_cast<int>(interval_ms);
+}
+
+void App::update_glass_timer(bool restart_fast) {
     if (hwnd_ == nullptr) {
         return;
     }
-    const bool active = settings_.glass_mode != island::core::GlassMode::Off &&
-                        capture_excluded_ && desktop_capture_.active();
-    if (!active) {
+    if (settings_.glass_mode == island::core::GlassMode::Off) {
         if (glass_timer_ms_ != 0) {
             KillTimer(hwnd_, kGlassTimerId);
             glass_timer_ms_ = 0;
         }
+        if (timer_resolution_active_) {
+            timeEndPeriod(1);
+            timer_resolution_active_ = false;
+        }
         return;
+    }
+    if (restart_fast) {
+        last_glass_frame_seconds_ = now_seconds();
+        if (glass_timer_ms_ != 0) {
+            set_glass_timer_interval(kGlassFastTimerMs);
+        }
     }
     if (glass_timer_ms_ == 0) {
         last_glass_frame_seconds_ = now_seconds();
-        SetTimer(hwnd_, kGlassTimerId, kGlassFastTimerMs, nullptr);
-        glass_timer_ms_ = static_cast<int>(kGlassFastTimerMs);
+        set_glass_timer_interval(desktop_capture_.active() ? kGlassFastTimerMs
+                                                           : kGlassSlowTimerMs);
     }
+}
+
+int App::glass_pad_px(const island::core::Theme& theme) const {
+    return static_cast<int>(std::ceil(theme.glass.blur_radius * 1.5f * dpi_ / 96.0f));
 }
 
 void App::on_glass_tick() {
     if (window_ == nullptr || hwnd_ == nullptr) {
         return;
     }
+    if (settings_.glass_mode == island::core::GlassMode::Off) {
+        return;
+    }
+    if (!desktop_capture_.active()) {
+        // Capture was lost (lock screen, display change, driver reset): try again on the slow tick.
+        apply_capture_exclusion();
+        if (!desktop_capture_.active()) {
+            set_glass_timer_interval(kGlassSlowTimerMs);
+            return;
+        }
+    }
     // While the island animates, the frame timer already updates the backdrop every frame.
     if (!window_->animating()) {
         if (update_backdrop()) {
+            backdrop_fresh_ = true;
             window_->request_redraw();
         }
     }
     const double now = now_seconds();
     const bool desktop_static = now - last_glass_frame_seconds_ > kGlassStaticSeconds;
-    const UINT interval = desktop_static ? kGlassSlowTimerMs : kGlassFastTimerMs;
-    if (static_cast<int>(interval) != glass_timer_ms_) {
-        SetTimer(hwnd_, kGlassTimerId, interval, nullptr);
-        glass_timer_ms_ = static_cast<int>(interval);
-    }
+    set_glass_timer_interval(desktop_static ? kGlassSlowTimerMs : kGlassFastTimerMs);
 }
 
 bool App::update_backdrop() {
@@ -462,8 +523,7 @@ bool App::update_backdrop() {
                     window_y_ + surface->height_px()};
     // Pad the capture so the blur has real pixels beyond every surface edge. Without it the Gaussian
     // kernel is cut off at the edges and the blur looks weaker there.
-    const int pad = static_cast<int>(
-        std::ceil(effective_theme_.glass.blur_radius * 1.5f * dpi_ / 96.0f));
+    const int pad = glass_pad_px(effective_theme_);
     const RECT padded{rect.left - pad, rect.top - pad, rect.right + pad, rect.bottom + pad};
     RECT capture_rect = padded;
     MONITORINFO monitor{};
@@ -544,6 +604,7 @@ void App::apply_overlay_state() {
         const int height = show ? max_height_px_ : pill_height_px_;
         if (window_->surface() != nullptr && window_->surface()->height_px() != height) {
             backdrop_primed_ = false;
+            backdrop_fresh_ = false;
         }
         SetWindowPos(hwnd_, nullptr, window_x_, window_y_, window_width_px_, height,
                      SWP_NOZORDER | SWP_NOACTIVATE);
@@ -750,6 +811,7 @@ void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
 void App::reload_from_disk() {
     std::string error;
     std::error_code ec;
+    const int old_pad = glass_pad_px(effective_theme_);
 
     if (std::filesystem::exists(paths_.settings_file, ec)) {
         island::core::Settings loaded;
@@ -782,6 +844,14 @@ void App::reload_from_disk() {
     }
 
     apply_capture_exclusion();
+    if (window_ != nullptr && glass_pad_px(effective_theme_) != old_pad) {
+        backdrop_primed_ = false;
+        backdrop_fresh_ = false;
+        if (window_->renderer() != nullptr) {
+            window_->renderer()->clear_backdrop();
+        }
+        window_->request_redraw();
+    }
     if (window_ != nullptr) {
         apply_overlay_state();
     }

@@ -15,8 +15,8 @@ These numbers are binding. A milestone does not pass if a number is not met.
 | Hidden or idle island | Redraws | none with glass `off`; with `blur` or `liquid`, only when the desktop behind changed (checked at 30 FPS or more, then every 2 s when static) |
 | Hidden or idle island | GPU | under 1 % |
 | Glass mode `off`, while animating | GPU | under 1 % on integrated graphics |
-| Glass mode `blur` | Frame rate | 60 FPS minimum; idle budgets of bar and island mode hold |
-| Glass mode `liquid` | Frame rate | 60 FPS minimum; idle budgets of bar and island mode hold |
+| Glass mode `blur` | Frame rate | 60 FPS minimum while animating; idle glass follows D-024; idle budgets of bar and island mode hold |
+| Glass mode `liquid` | Frame rate | 60 FPS minimum while animating; idle glass follows D-024; idle budgets of bar and island mode hold |
 
 "Idle" means no animation runs and no data changes.
 

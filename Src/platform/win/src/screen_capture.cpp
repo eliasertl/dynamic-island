@@ -73,19 +73,23 @@ ScreenCapture expand_screen_capture(const ScreenCapture& source, int left_pad, i
     out.width = source.width + left_pad + right_pad;
     out.height = source.height + top_pad + bottom_pad;
     out.bgra.resize(static_cast<std::size_t>(out.width) * static_cast<std::size_t>(out.height) * 4);
+    const std::size_t src_row = static_cast<std::size_t>(source.width) * 4;
+    const std::size_t dst_row = static_cast<std::size_t>(out.width) * 4;
     for (int y = 0; y < out.height; ++y) {
         const int sy = std::clamp(y - top_pad, 0, source.height - 1);
-        for (int x = 0; x < out.width; ++x) {
-            const int sx = std::clamp(x - left_pad, 0, source.width - 1);
-            const std::size_t src = (static_cast<std::size_t>(sy) *
-                                     static_cast<std::size_t>(source.width) +
-                                     static_cast<std::size_t>(sx)) *
-                                    4;
-            const std::size_t dst = (static_cast<std::size_t>(y) *
-                                     static_cast<std::size_t>(out.width) +
-                                     static_cast<std::size_t>(x)) *
-                                    4;
-            std::memcpy(out.bgra.data() + dst, source.bgra.data() + src, 4);
+        std::uint8_t* dst =
+            out.bgra.data() + static_cast<std::size_t>(y) * dst_row;
+        const std::uint8_t* src =
+            source.bgra.data() + static_cast<std::size_t>(sy) * src_row;
+        const std::uint8_t* first = src;
+        const std::uint8_t* last = src + (static_cast<std::size_t>(source.width) - 1) * 4;
+        for (int x = 0; x < left_pad; ++x) {
+            std::memcpy(dst + static_cast<std::size_t>(x) * 4, first, 4);
+        }
+        std::memcpy(dst + static_cast<std::size_t>(left_pad) * 4, src, src_row);
+        for (int x = 0; x < right_pad; ++x) {
+            std::memcpy(dst + (static_cast<std::size_t>(left_pad) + source.width + x) * 4, last,
+                        4);
         }
     }
     return out;

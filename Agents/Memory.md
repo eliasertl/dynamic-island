@@ -51,13 +51,14 @@ The repo builds locally with CMake presets and vcpkg. `dynamic-island.exe` is th
 - `liquid` + animation + overlay: 60 to 66 FPS, ~4.7 % GPU.
 - Capture + bitmap upload per frame: about 0.6 to 2 ms total.
 - Screenshot check: with glass on, the surface is not in GDI screen captures (expected, `WDA_EXCLUDEFROMCAPTURE`); with glass off it is visible.
+- Caveat: these numbers were taken before the padded capture (`27f986a`) and the idle glass timer. The padded blur, the idle 30 FPS glass rate and the oldest supported Intel iGPU are not measured yet.
 
 ## Open questions
 
 | # | Question | Owner | Status |
 | --- | --- | --- | --- |
 | 1 | Hook injection method into `explorer.exe` with no admin rights | M5 | open |
-| 2 | Replace GDI capture + `WDA_EXCLUDEFROMCAPTURE` with Windows Graphics Capture per-session display exclusion (build 26100+) so screenshots show the island; cheaper `liquid` graph | M2 | live GDI capture done (D-022); WGC exclusion open |
+| 2 | Replace capture exclusion with Windows Graphics Capture per-session display exclusion (build 26100+) so screenshots show the island; cheaper `liquid` graph | M2 | live DXGI capture done (D-022); WGC exclusion open |
 | 3 | How `island-hook.dll` draws the dock without `island_ui` | M5 | open |
 | 4 | Tray icon ownership between hook and app | M5 | open |
 | 5 | Sparse MSIX registration and removal before M8 has an installer | M6 | open (plan: D-018) |
@@ -71,11 +72,13 @@ The repo builds locally with CMake presets and vcpkg. `dynamic-island.exe` is th
 ## Known M1 limitations (owned by M2)
 
 - While glass is `blur` or `liquid`, the surface is excluded from screen capture tools (`WDA_EXCLUDEFROMCAPTURE`), so screenshots and recordings do not show the island. Glass `off` is capturable. Replaced by WGC display exclusion on build 26100+ in M2.
-- Desktop Duplication delivers frames only when the desktop changes; no capture work runs when the surface does not redraw (idle = no redraws). On access loss the capture restarts on the next display change or glass mode change.
+- Desktop Duplication delivers frames only when the desktop changes. While glass is on, an idle 1 ms timer checks at 30 FPS or more and slows to every 2 s when the desktop is static (D-024); capture loss is retried on the slow tick. Glass `off` has no timer and no idle redraws.
 - Only the `off`/`blur`/`liquid` glass modes exist; the `regular`/`clear` liquid variants, live activities and both island/bar surfaces are M2.
 - The test window stays at the top centre of the primary monitor.
 
 ## Recent changes
+
+- 2026-12-29: Glass review fixes. The glass timer now runs with 1 ms timer resolution so 33 ms gives 30 FPS or more (it ran at ~21 FPS on the default 15.6 ms tick). Capture loss is retried on the slow tick; exclusion is reverted when live capture is not active so screenshots show the flat-tint island; the idle tick skips the second capture on redraw; a theme blur-radius change resets the backdrop and re-primes; display/DPI restart forces the fast timer; `expand_screen_capture` copies rows and repeats edge pixels instead of a per-pixel loop (unit test added). Docs updated for D-022/D-024.
 
 - 2026-12-29: Uniform blur at glass edges. The backdrop capture is padded by `ceil(glassBlurRadius * 1.5 * dpi / 96)` px on each side (clamped to the monitor, missing border pixels repeated), and the renderer offsets the blur/liquid image by the padding. The Gaussian kernel is no longer cut off at the surface edges. `expand_screen_capture` added in platform; `Renderer::set_backdrop` takes the padding in pixels.
 
@@ -85,6 +88,15 @@ The repo builds locally with CMake presets and vcpkg. `dynamic-island.exe` is th
 
 ## Review log
 
+- 2026-12-29, glass backdrop review (fresh reviewer agent, no implementation context; last three commits 9985e92, a426318, 27f986a). Findings and fixes:
+  1. 33 ms `WM_TIMER` ran at ~21 FPS on the default 15.6 ms tick. Fixed: `timeBeginPeriod(1)` while the fast glass timer runs (matching `timeEndPeriod` on slow/off/exit).
+  2. Capture loss never recovered. Fixed: `on_glass_tick` calls `apply_capture_exclusion()` when duplication is inactive and stays on the 2 s retry interval until it works.
+  3. Exclusion stayed on while only a flat tint was shown. Fixed: `WDA_NONE` is restored when duplication or exclusion cannot start.
+  4. Static desktop to a moving one waited up to 2 s. Kept: the owner allowed a slow check for a static background; the 1 s static window and 2 s slow interval follow D-024.
+  5. Double capture per shown frame. Fixed: the idle tick marks the backdrop fresh so the redraw's pre-frame callback does not capture again.
+  6. Theme blur radius change kept the old padded backdrop. Fixed: `reload_from_disk` clears the backdrop and re-primes when the pad changes; DPI/display restarts force the fast timer.
+  7. `expand_screen_capture` per-pixel loop. Fixed: row memcpy with edge fills; added `Tests/unit/platform/test_screen_capture.cpp`.
+  8. Stale docs/measurements. Fixed: Architecture, Design, Performance, screen_capture.hpp comment and D-022 wording updated; Memory notes that post-padding and idle glass timings are not measured yet.
 - 2026-12-28, M1 review (fresh reviewer agent, no implementation context). Findings and fixes:
   1. Definition-of-done docs still said M1 next and `VERSION` was 0.1.0. Fixed: bumped to 0.1.1, ticked M1 roadmap boxes, rewrote Memory, refreshed Repo-Layout and Glossary statuses.
   2. Theme typography had one weight while app hard-coded 600/400. Fixed: added `titleWeight` token in the model, default theme, fixture and parser; renderer reads both weights.

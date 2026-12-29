@@ -318,6 +318,9 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
         return;
     }
 
+    const float pad_dip =
+        static_cast<float>(backdrop_pad_px_) * 96.0f / std::max(1.0f, backdrop_dpi_);
+    const D2D1_POINT_2F image_offset = D2D1::Point2F(-pad_dip, -pad_dip);
     const D2D1_LAYER_PARAMETERS1 layer =
         D2D1::LayerParameters1(D2D1::InfiniteRect(), geometry, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                                D2D1::IdentityMatrix(), 1.0f, nullptr, D2D1_LAYER_OPTIONS1_NONE);
@@ -336,9 +339,6 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
         blur_effect_->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
                                D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED);
 
-        const float pad_dip =
-            static_cast<float>(backdrop_pad_px_) * 96.0f / std::max(1.0f, backdrop_dpi_);
-        const D2D1_POINT_2F image_offset = D2D1::Point2F(-pad_dip, -pad_dip);
         ID2D1Bitmap1* displacement = nullptr;
         if (mode == core::GlassMode::Liquid && theme.glass.refraction > 0.0f) {
             displacement =
@@ -365,12 +365,7 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
             context->DrawImage(blur_image_.Get(), image_offset);
         }
     } else {
-        context->DrawImage(backdrop_.Get(),
-                           D2D1::Point2F(
-                               -static_cast<float>(backdrop_pad_px_) * 96.0f /
-                                   std::max(1.0f, backdrop_dpi_),
-                               -static_cast<float>(backdrop_pad_px_) * 96.0f /
-                                   std::max(1.0f, backdrop_dpi_)));
+        context->DrawImage(backdrop_.Get(), image_offset);
     }
 
     // Tint.
