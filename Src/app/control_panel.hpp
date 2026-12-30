@@ -69,8 +69,7 @@ public:
     ControlPanel(const ControlPanel&) = delete;
     ControlPanel& operator=(const ControlPanel&) = delete;
 
-    void init(ControlPanelHost host, float dpi);
-    void set_dpi(float dpi);
+    void init(ControlPanelHost host);
     void set_dark(bool dark) {
         dark_ = dark;
     }
@@ -168,7 +167,6 @@ private:
                       const std::wstring& symbol, const std::wstring& title, bool dim,
                       bool error, bool selected, bool hovered, bool pressed);
     ControlPanelHost host_;
-    float dpi_ = 96.0f;
     bool dark_ = false;
     bool dirty_ = true;
     shell::ControlPanelLayout layout_;

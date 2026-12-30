@@ -481,6 +481,7 @@ private:
     void normalize_layout_order(island::core::Layout& layout) const;
     void settings_after_layout(bool bar_changed);
     PreviewGeom preview_geometry(const island::ui::RectF& rect, island::ui::Renderer& renderer);
+    void ensure_settings_preview_backdrop();
     void render_layout_preview(island::ui::Renderer& renderer, const island::ui::RectF& rect);
     void render_notification(island::ui::Renderer& renderer, const island::ui::RectF& content,
                              const island::components::ViewStyle& style);
@@ -581,9 +582,13 @@ private:
     int settings_y_ = 0;
     int settings_width_px_ = 0;
     int settings_height_px_ = 0;
-    bool settings_capture_excluded_ = false;
-    bool settings_backdrop_primed_ = false;
-    bool settings_backdrop_fresh_ = false;
+    // Synthetic wallpaper-like backdrop for the Settings preview strip. The Settings window is
+    // opaque and not capture-excluded, so its preview does not use the live desktop.
+    island::platform::ScreenCapture settings_preview_backdrop_;
+    int settings_preview_backdrop_width_ = 0;
+    int settings_preview_backdrop_height_ = 0;
+    bool settings_preview_backdrop_dark_ = false;
+    float settings_preview_backdrop_dpi_ = 0.0f;
     island::app::SettingsWindow settings_ui_;
     std::wstring extension_message_;
     std::wstring profile_message_;
@@ -1401,8 +1406,6 @@ void App::apply_capture_exclusion() {
         launcher_backdrop_fresh_ = false;
         control_panel_backdrop_primed_ = false;
         control_panel_backdrop_fresh_ = false;
-        settings_backdrop_primed_ = false;
-        settings_backdrop_fresh_ = false;
         island::ui::Window* windows[] = {window_.get(), launcher_window_.get(),
                                          control_panel_window_.get(), settings_window_.get()};
         for (island::ui::Window* w : windows) {
@@ -1413,8 +1416,8 @@ void App::apply_capture_exclusion() {
     };
     if (settings_.glass_mode == island::core::GlassMode::Off) {
         if (capture_excluded_ || launcher_capture_excluded_ || control_panel_capture_excluded_ ||
-            settings_capture_excluded_ || desktop_capture_.active()) {
-            for (HWND handle : {hwnd_, launcher_hwnd_, control_panel_hwnd_, settings_hwnd_}) {
+            desktop_capture_.active()) {
+            for (HWND handle : {hwnd_, launcher_hwnd_, control_panel_hwnd_}) {
                 if (handle != nullptr) {
                     SetWindowDisplayAffinity(handle, WDA_NONE);
                 }
@@ -1423,7 +1426,6 @@ void App::apply_capture_exclusion() {
             capture_excluded_ = false;
             launcher_capture_excluded_ = false;
             control_panel_capture_excluded_ = false;
-            settings_capture_excluded_ = false;
             reset_backdrops();
             spdlog::info("window capture exclusion off");
         }
@@ -1453,7 +1455,6 @@ void App::apply_capture_exclusion() {
     };
     exclude_extra(launcher_hwnd_, launcher_capture_excluded_, "launcher");
     exclude_extra(control_panel_hwnd_, control_panel_capture_excluded_, "control panel");
-    exclude_extra(settings_hwnd_, settings_capture_excluded_, "settings");
     if (!desktop_capture_.active()) {
         std::string capture_error;
         if (desktop_capture_.start(gfx_->d3d_device(),
@@ -1462,11 +1463,10 @@ void App::apply_capture_exclusion() {
             backdrop_primed_ = false;
             launcher_backdrop_primed_ = false;
             control_panel_backdrop_primed_ = false;
-            settings_backdrop_primed_ = false;
             started = true;
             spdlog::info("live glass backdrop capture active");
         } else {
-            for (HWND handle : {hwnd_, launcher_hwnd_, control_panel_hwnd_, settings_hwnd_}) {
+            for (HWND handle : {hwnd_, launcher_hwnd_, control_panel_hwnd_}) {
                 if (handle != nullptr) {
                     SetWindowDisplayAffinity(handle, WDA_NONE);
                 }
@@ -1474,7 +1474,6 @@ void App::apply_capture_exclusion() {
             capture_excluded_ = false;
             launcher_capture_excluded_ = false;
             control_panel_capture_excluded_ = false;
-            settings_capture_excluded_ = false;
             reset_backdrops();
             spdlog::warn("live glass backdrop unavailable ({}); blur and liquid use a flat tint",
                          capture_error);
@@ -1598,13 +1597,6 @@ std::vector<App::BackdropTarget> App::backdrop_targets() {
                            control_panel_y_, control_panel_dpi_, &control_panel_backdrop_primed_,
                            &control_panel_backdrop_fresh_, &control_panel_capture_excluded_,
                            control_panel_shown_});
-    }
-    if (settings_window_ != nullptr && settings_hwnd_ != nullptr) {
-        RECT rect{};
-        GetWindowRect(settings_hwnd_, &rect);
-        targets.push_back({settings_window_.get(), settings_hwnd_, rect.left, rect.top,
-                           settings_dpi_, &settings_backdrop_primed_, &settings_backdrop_fresh_,
-                           &settings_capture_excluded_, settings_shown_});
     }
     return targets;
 }
@@ -2981,8 +2973,81 @@ PreviewGeom App::preview_geometry(const island::ui::RectF& rect, island::ui::Ren
     return geom;
 }
 
+void App::ensure_settings_preview_backdrop() {
+    const int width = std::max(1, settings_width_px_);
+    const int height = std::max(1, settings_height_px_);
+    const bool dark = dark_variant_;
+    const float dpi = settings_dpi_ > 0.0f ? settings_dpi_ : 96.0f;
+    if (settings_preview_backdrop_.valid() && settings_preview_backdrop_width_ == width &&
+        settings_preview_backdrop_height_ == height && settings_preview_backdrop_dark_ == dark &&
+        settings_preview_backdrop_dpi_ == dpi) {
+        return;
+    }
+    island::platform::ScreenCapture capture;
+    capture.width = width;
+    capture.height = height;
+    capture.bgra.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4);
+    const float inv_w = 1.0f / static_cast<float>(std::max(1, width - 1));
+    const float inv_h = 1.0f / static_cast<float>(std::max(1, height - 1));
+    for (int y = 0; y < height; ++y) {
+        const float v = static_cast<float>(y) * inv_h;
+        for (int x = 0; x < width; ++x) {
+            const float u = static_cast<float>(x) * inv_w;
+            // Diagonal colour sweep plus two soft glows and a bright band, so blur and the
+            // liquid bevel have real structure to sample.
+            const float sweep = std::clamp(0.55f * u + 0.45f * v, 0.0f, 1.0f);
+            float r = 0.0f;
+            float g = 0.0f;
+            float b = 0.0f;
+            if (dark) {
+                r = 0.05f + 0.24f * sweep;
+                g = 0.10f + 0.10f * sweep;
+                b = 0.28f + 0.22f * sweep;
+            } else {
+                r = 0.66f + 0.30f * sweep;
+                g = 0.80f + 0.08f * sweep;
+                b = 0.98f - 0.16f * sweep;
+            }
+            const float d1 = (u - 0.24f) * (u - 0.24f) + (v - 0.32f) * (v - 0.32f);
+            const float glow1 = std::exp(-d1 * 18.0f);
+            const float d2 = (u - 0.78f) * (u - 0.78f) + (v - 0.70f) * (v - 0.70f);
+            const float glow2 = std::exp(-d2 * 16.0f);
+            const float band = std::exp(-std::pow((u * 1.6f + v * 0.9f - 0.85f) * 4.0f, 2.0f));
+            if (dark) {
+                r += 0.10f * glow1 + 0.34f * glow2 + 0.16f * band;
+                g += 0.32f * glow1 + 0.14f * glow2 + 0.18f * band;
+                b += 0.55f * glow1 + 0.30f * glow2 + 0.22f * band;
+            } else {
+                r += 0.10f * glow1 - 0.10f * glow2 + 0.08f * band;
+                g += 0.14f * glow1 - 0.18f * glow2 + 0.08f * band;
+                b += 0.04f * glow1 - 0.24f * glow2 + 0.04f * band;
+            }
+            const std::size_t i = (static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
+                                   static_cast<std::size_t>(x)) *
+                                  4;
+            capture.bgra[i + 0] =
+                static_cast<std::uint8_t>(std::lround(std::clamp(b, 0.0f, 1.0f) * 255.0f));
+            capture.bgra[i + 1] =
+                static_cast<std::uint8_t>(std::lround(std::clamp(g, 0.0f, 1.0f) * 255.0f));
+            capture.bgra[i + 2] =
+                static_cast<std::uint8_t>(std::lround(std::clamp(r, 0.0f, 1.0f) * 255.0f));
+            capture.bgra[i + 3] = 255;
+        }
+    }
+    settings_preview_backdrop_ = std::move(capture);
+    settings_preview_backdrop_width_ = width;
+    settings_preview_backdrop_height_ = height;
+    settings_preview_backdrop_dark_ = dark;
+    settings_preview_backdrop_dpi_ = dpi;
+}
+
 void App::render_layout_preview(island::ui::Renderer& renderer, const island::ui::RectF& rect) {
     PreviewGeom geom = preview_geometry(rect, renderer);
+    if (settings_.glass_mode != island::core::GlassMode::Off) {
+        ensure_settings_preview_backdrop();
+        renderer.set_backdrop(settings_preview_backdrop_,
+                              settings_dpi_ > 0.0f ? settings_dpi_ : 96.0f, 0);
+    }
     const bool scaled = std::fabs(geom.scale - 1.0f) > 0.001f;
     if (scaled) {
         renderer.push_frame_effect(geom.scale, rect.center().x, rect.center().y, 1.0f);
@@ -4504,8 +4569,6 @@ bool App::load_theme_by_name(const std::string& name) {
     launcher_backdrop_fresh_ = false;
     control_panel_backdrop_primed_ = false;
     control_panel_backdrop_fresh_ = false;
-    settings_backdrop_primed_ = false;
-    settings_backdrop_fresh_ = false;
     island::ui::Window* windows[] = {window_.get(), launcher_window_.get(),
                                      control_panel_window_.get(), settings_window_.get()};
     for (island::ui::Window* w : windows) {
@@ -4701,12 +4764,9 @@ void App::layout_control_panel_window() {
         return;
     }
     control_panel_dpi_ = dpi_;
-    control_panel_.set_dpi(control_panel_dpi_);
     const float scale = control_panel_dpi_ / 96.0f;
-    const int width_px =
-        std::max(1, static_cast<int>(std::lround(control_panel_.width_dip() * scale)));
-    const int height_px =
-        std::max(1, static_cast<int>(std::lround(control_panel_.height_dip() * scale)));
+    int width_px = std::max(1, static_cast<int>(std::lround(control_panel_.width_dip() * scale)));
+    int height_px = std::max(1, static_cast<int>(std::lround(control_panel_.height_dip() * scale)));
 
     // Anchor under the Control Panel line slot, then clamp inside the monitor.
     island::shell::SurfaceLayout base;
@@ -4733,6 +4793,12 @@ void App::layout_control_panel_window() {
     if (GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &monitor)) {
         const RECT& area = monitor.rcMonitor;
         const int gap_px = static_cast<int>(std::lround(8.0f * scale));
+        // Tall layouts (extension rows) clamp to the monitor so the flyout never leaves the
+        // work area; the default 14 tiles fit without clamping.
+        width_px =
+            std::min(width_px, std::max(1, static_cast<int>(area.right - area.left) - gap_px * 2));
+        height_px =
+            std::min(height_px, std::max(1, static_cast<int>(area.bottom - area.top) - gap_px * 2));
         x = std::clamp(x, static_cast<int>(area.left) + gap_px,
                        std::max(static_cast<int>(area.left) + gap_px,
                                 static_cast<int>(area.right) - gap_px - width_px));
@@ -4763,7 +4829,6 @@ void App::open_control_panel() {
         close_launcher();
     }
     control_panel_.reset_transient();
-    control_panel_.set_dpi(dpi_);
     control_panel_.reload();
     layout_control_panel_window();
     if (settings_.glass_mode != island::core::GlassMode::Off && !control_panel_capture_excluded_) {
@@ -4883,8 +4948,6 @@ void App::layout_settings_window(bool initial) {
     SetWindowPos(settings_hwnd_, nullptr, settings_x_, settings_y_, width_px, height_px,
                  SWP_NOZORDER | SWP_NOACTIVATE);
     settings_window_->configure_surface(width_px, height_px, settings_dpi_);
-    settings_backdrop_primed_ = false;
-    settings_backdrop_fresh_ = false;
 }
 
 void App::open_settings_window() {
@@ -4912,11 +4975,6 @@ void App::open_settings_window() {
         settings_dpi_ = settings_window_->dpi();
         settings_window_->configure_surface(settings_width_px_, settings_height_px_, settings_dpi_);
     }
-    if (settings_.glass_mode != island::core::GlassMode::Off && !settings_capture_excluded_) {
-        settings_capture_excluded_ = island::platform::exclude_window_from_capture(settings_hwnd_);
-    }
-    settings_backdrop_primed_ = false;
-    settings_backdrop_fresh_ = false;
     if (settings_window_->renderer() != nullptr) {
         settings_window_->renderer()->clear_backdrop();
     }
@@ -4992,8 +5050,6 @@ void App::on_settings_message(UINT message, WPARAM wparam, LPARAM lparam) {
         settings_height_px_ = height_px;
         this->settings_dpi_ = settings_window_ != nullptr ? settings_window_->dpi() : dpi_;
         if (resized) {
-            settings_backdrop_primed_ = false;
-            settings_backdrop_fresh_ = false;
             if (settings_window_ != nullptr && settings_window_->renderer() != nullptr) {
                 settings_window_->renderer()->clear_backdrop();
             }
@@ -5006,8 +5062,6 @@ void App::on_settings_message(UINT message, WPARAM wparam, LPARAM lparam) {
         if (dpi > 0) {
             settings_dpi_ = static_cast<float>(dpi);
         }
-        settings_backdrop_primed_ = false;
-        settings_backdrop_fresh_ = false;
         if (settings_window_ != nullptr && settings_window_->renderer() != nullptr) {
             settings_window_->renderer()->clear_backdrop();
             settings_window_->renderer()->invalidate_text_cache();
@@ -6079,7 +6133,7 @@ void App::init_m4() {
         control_panel_.mark_dirty();
         request_control_panel_redraw();
     };
-    control_panel_.init(std::move(host), dpi_);
+    control_panel_.init(std::move(host));
 
     settings_window_ = island::ui::Window::create(instance_, kSettingsWindowClass,
                                                   L"dynamic-island settings", *gfx_, error, true);
@@ -6090,18 +6144,6 @@ void App::init_m4() {
         settings_dpi_ = settings_window_->dpi();
         settings_window_->renderer()->set_font_family(to_wide(theme_.typography.family));
         island::ui::Window::Callbacks callbacks;
-        callbacks.prepare = [this] {
-            if (settings_backdrop_fresh_) {
-                settings_backdrop_fresh_ = false;
-                return;
-            }
-            if (settings_window_ != nullptr && settings_hwnd_ != nullptr) {
-                RECT rect{};
-                GetWindowRect(settings_hwnd_, &rect);
-                update_backdrop_for(*settings_window_, settings_hwnd_, rect.left, rect.top,
-                                    settings_backdrop_primed_, settings_dpi_);
-            }
-        };
         callbacks.paint = [this](island::ui::Renderer& renderer, float paint_dpi) {
             render_settings_window(renderer, paint_dpi);
         };
@@ -6147,8 +6189,6 @@ void App::apply_settings_changes(const island::core::Settings& previous) {
         launcher_backdrop_fresh_ = false;
         control_panel_backdrop_primed_ = false;
         control_panel_backdrop_fresh_ = false;
-        settings_backdrop_primed_ = false;
-        settings_backdrop_fresh_ = false;
         island::ui::Window* windows[] = {window_.get(), launcher_window_.get(),
                                          control_panel_window_.get(), settings_window_.get()};
         for (island::ui::Window* w : windows) {
@@ -6285,7 +6325,7 @@ void App::reload_from_disk() {
     }
 
     if (control_panel_shown_) {
-        control_panel_.set_dpi(dpi_);
+
         control_panel_.reload();
         layout_control_panel_window();
         request_control_panel_redraw();
@@ -6302,8 +6342,6 @@ void App::reload_from_disk() {
         launcher_backdrop_fresh_ = false;
         control_panel_backdrop_primed_ = false;
         control_panel_backdrop_fresh_ = false;
-        settings_backdrop_primed_ = false;
-        settings_backdrop_fresh_ = false;
         island::ui::Window* windows[] = {window_.get(), launcher_window_.get(),
                                          control_panel_window_.get(), settings_window_.get()};
         for (island::ui::Window* w : windows) {
