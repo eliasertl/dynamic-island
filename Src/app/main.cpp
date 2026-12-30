@@ -120,12 +120,6 @@ bool rect_contains(const island::ui::RectF& rect, float x, float y) {
     return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
 }
 
-float ease_out_cubic(float t) {
-    const float clamped = std::clamp(t, 0.0f, 1.0f);
-    const float inverse = 1.0f - clamped;
-    return 1.0f - inverse * inverse * inverse;
-}
-
 struct AppOptions {
     bool no_autostart = false;
     bool start_animating = false;
@@ -2229,9 +2223,9 @@ void App::start_launcher_animation(float to) {
         }
         return;
     }
-    // Fade and a slight scale: the theme's short motion with a cap near 120 ms.
+    // Fade and a slight scale: the theme's medium motion, clamped to a visible range.
     const float motion_ms =
-        std::clamp(static_cast<float>(effective_theme_.motion.short_ms), 60.0f, 160.0f);
+        std::clamp(static_cast<float>(effective_theme_.motion.medium_ms), 160.0f, 280.0f);
     launcher_anim_duration_ = static_cast<double>(motion_ms) / 1000.0;
     launcher_anim_start_ = now_seconds();
     launcher_window_->set_animating(true);
@@ -2301,7 +2295,8 @@ void App::on_launcher_frame() {
         request_launcher_redraw();
         return;
     }
-    const float t = ease_out_cubic(progress);
+    // Quadratic ease-out fades the window in gradually instead of flashing it on at once.
+    const float t = 1.0f - (1.0f - progress) * (1.0f - progress);
     launcher_anim_ = launcher_anim_from_ + (launcher_anim_to_ - launcher_anim_from_) * t;
     request_launcher_redraw();
 }
@@ -2777,7 +2772,7 @@ void App::render_launcher_window(island::ui::Renderer& renderer, float paint_dpi
     const bool animating = launcher_anim_ < 0.999f;
     if (animating) {
         const float alpha = std::clamp(launcher_anim_, 0.0f, 1.0f);
-        const float scale = 0.965f + 0.035f * alpha;
+        const float scale = 0.94f + 0.06f * alpha;
         renderer.push_frame_effect(scale, kLauncherWidth * 0.5f, kLauncherHeight * 0.5f, alpha);
     }
 

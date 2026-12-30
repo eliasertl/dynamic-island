@@ -18,7 +18,7 @@ The launcher searches apps, files, settings and component actions, and it shows 
 - It opens from the `Apps` slot, the Win trigger, or the local flags `--launcher` and `--launcher-query <text>`. It takes focus so typing goes to the search field (the window attaches to the foreground thread before it switches the foreground, so this also works from the hook). The query starts empty.
 - `Esc`, a click outside the window (it loses focus), or a successful action closes it. Closing with `Esc` or a successful action returns focus to the window that had focus before, when it still exists. A click outside leaves focus on the clicked window.
 - Surface: always the dark color variant, drawn as a squircle with the theme panel radius. The glass setting applies: `off` is a flat dark fill, `blur` and `liquid` use the live desktop backdrop. On the main window's monitor one captured desktop frame per glass tick feeds both the top line and the launcher; on another monitor the launcher uses a static snapshot. The window is excluded from capture in blur/liquid. If exclusion or capture fails, glass falls back to a flat dark tint.
-- Motion: about 120 ms fade and a slight scale (0.965 to 1) around the center, using the theme's short motion (clamped 60 to 160 ms). It opens and closes instantly when system animations are off.
+- Motion: about 200 ms fade and a slight scale (0.94 to 1) around the center, using the theme's medium motion (clamped 160 to 280 ms) with a quadratic ease-out. It opens and closes instantly when system animations are off.
 
 ## Layout
 
