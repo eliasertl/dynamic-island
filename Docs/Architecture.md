@@ -93,7 +93,7 @@ See `Docs/Performance.md` for the binding budget.
 ## Launcher (M3)
 
 - `island_launcher` owns the low-level keyboard hook (`KeyTriggerHook`, `TapDetector`), the rebindable trigger text (default `Win`, a 400 ms tap window), the action registry, the search providers (Win32 and packaged apps, recent and scanned files, Windows settings pages), ranking and `launcher.json` history.
-- The app opens the launcher card from the `Apps` slot or from the hook (via a posted window message), attaches to the foreground thread to take focus and runs the search. The app scan runs on a worker thread at startup (and when the launcher opens after 60 s); the file scan runs on a worker thread on open. Both post results back to the UI, so a slow provider never delays the others. `Src/app/` owns the card rendering and input.
+- The app opens the launcher card from the `Apps` slot or from the hook (via a posted window message), attaches to the foreground thread to take focus and runs the search. The app scan runs on a worker thread at startup (and when the launcher opens after 60 s); the file scan runs on a worker thread on open. Both post results back to the UI, so a slow provider never delays the others. `Src/app/` owns the card rendering and input. Shell icons load on a separate worker thread (`App` icon loader) and are drawn with `Renderer::draw_icon` (D-039).
 - Provider limits: an app has one main entry plus up to 10 shortcut entries and up to 4 quick actions; caps are enforced while entries are built and by `cap_entry`. File entries use the resolved target path as id so Recent and scanned files dedupe.
 - `launcherTrigger` is stored in `settings.json` and hot-reloads; the app validates it with `parse_trigger` and falls back to `Win` with a warning on bad input.
 

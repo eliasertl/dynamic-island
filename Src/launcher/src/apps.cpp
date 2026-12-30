@@ -159,6 +159,7 @@ void collect_packaged_apps(std::vector<LauncherEntry>& out) {
             entry.title = name;
             entry.subtitle = L"Packaged app";
             entry.symbol = result_type_symbol(ResultType::App);
+            entry.icon_source = L"shell:AppsFolder\\" + std::wstring(aumid);
             entry.type = ResultType::App;
             const std::wstring app_id = aumid;
             entry.run = open_packaged(app_id);
@@ -240,6 +241,7 @@ std::vector<LauncherEntry> make_app_entries(std::vector<RawShortcut> shortcuts) 
         entry.title = main.title;
         entry.subtitle = L"App";
         entry.symbol = result_type_symbol(ResultType::App);
+        entry.icon_source = main.path.wstring();
         entry.type = ResultType::App;
         entry.run = open_path_run(main.path);
         entry.secondary = open_path_run(main.path, L"runas");
@@ -262,6 +264,7 @@ std::vector<LauncherEntry> make_app_entries(std::vector<RawShortcut> shortcuts) 
             other.title = shortcut.title;
             other.subtitle = L"Shortcut";
             other.symbol = result_type_symbol(ResultType::App);
+            other.icon_source = shortcut.path.wstring();
             other.type = ResultType::App;
             other.run = open_path_run(shortcut.path);
             other.secondary = open_path_run(shortcut.path, L"runas");

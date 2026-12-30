@@ -255,6 +255,39 @@ void Renderer::draw_symbol(const std::wstring& glyph, const RectF& layout_rect, 
     draw_text(glyph, layout_rect, size, 400, color, align, L"Segoe Fluent Icons");
 }
 
+void Renderer::draw_icon(const std::wstring& key, const uint8_t* bgra, int width, int height,
+                         const RectF& dest_rect) {
+    ID2D1DeviceContext* context = device_->d2d_context();
+    if (context == nullptr || bgra == nullptr || width <= 0 || height <= 0 || key.empty()) {
+        return;
+    }
+    auto it = icon_cache_.find(key);
+    if (it == icon_cache_.end()) {
+        if (icon_cache_.size() >= 2048) {
+            icon_cache_.clear();
+        }
+        const D2D1_BITMAP_PROPERTIES1 properties = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_NONE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f,
+            96.0f);
+        Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
+        const HRESULT hr = context->CreateBitmap(
+            D2D1::SizeU(static_cast<UINT32>(width), static_cast<UINT32>(height)), bgra,
+            static_cast<UINT32>(width) * 4, &properties, &bitmap);
+        if (FAILED(hr) || bitmap == nullptr) {
+            return;
+        }
+        it = icon_cache_.emplace(key, std::move(bitmap)).first;
+    }
+    if (it->second == nullptr) {
+        return;
+    }
+    context->DrawBitmap(
+        it->second.Get(),
+        D2D1::RectF(dest_rect.left, dest_rect.top, dest_rect.right, dest_rect.bottom), 1.0f,
+        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+}
+
 void Renderer::set_font_family(const std::wstring& family) {
     if (family == font_family_) {
         return;

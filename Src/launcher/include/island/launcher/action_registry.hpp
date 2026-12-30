@@ -35,10 +35,12 @@ inline constexpr std::size_t kMaxShortcuts = 10;
 /// One launcher result: an app, file, setting or component action. App shortcut entries are
 /// separate entries capped by the provider, so this struct only holds quick actions.
 struct LauncherEntry {
-    std::wstring id;       // stable id for usage history
+    std::wstring id; // stable id for usage history
     std::wstring title;
     std::wstring subtitle;
-    std::wstring symbol;   // Segoe Fluent Icons glyph
+    std::wstring symbol;      // Segoe Fluent Icons glyph (fallback when no icon is available)
+    std::wstring icon_source; // shell parsing name for the real icon (file, .lnk, .exe or
+                              // shell:AppsFolder\<AUMID>); empty uses the symbol
     ResultType type = ResultType::Action;
     RunFunction run;
     RunFunction secondary;                  // Ctrl+Enter action (for example run as administrator)

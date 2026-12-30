@@ -66,8 +66,7 @@ std::vector<LauncherEntry> make_file_entries(const std::vector<RecentShortcut>& 
     entries.reserve(files.size());
     for (const RecentShortcut& file : files) {
         std::error_code ec;
-        const bool target_exists =
-            !file.target.empty() && std::filesystem::exists(file.target, ec);
+        const bool target_exists = !file.target.empty() && std::filesystem::exists(file.target, ec);
         const std::filesystem::path open_path =
             target_exists ? std::filesystem::path(file.target) : file.path;
         const std::wstring open_target = open_path.wstring();
@@ -79,6 +78,7 @@ std::vector<LauncherEntry> make_file_entries(const std::vector<RecentShortcut>& 
         entry.title = file.title;
         entry.subtitle = recent ? L"Recent" : L"File";
         entry.symbol = result_type_symbol(ResultType::File);
+        entry.icon_source = open_target;
         entry.type = ResultType::File;
         entry.run = [open_target](std::wstring& error) {
             if (!open_shell_target(open_target)) {
@@ -120,7 +120,8 @@ std::vector<LauncherEntry> scan_recent_files() {
     std::vector<Found> found;
     std::error_code ec;
     for (const auto& entry : std::filesystem::directory_iterator(recent_dir, ec)) {
-        if (!entry.is_regular_file(ec) || lower_text(entry.path().extension().wstring()) != L".lnk") {
+        if (!entry.is_regular_file(ec) ||
+            lower_text(entry.path().extension().wstring()) != L".lnk") {
             continue;
         }
         Found file;

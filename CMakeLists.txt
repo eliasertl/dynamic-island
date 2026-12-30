@@ -141,6 +141,7 @@ add_library(island_launcher STATIC
     Src/launcher/src/apps.cpp
     Src/launcher/src/files.cpp
     Src/launcher/src/history.cpp
+    Src/launcher/src/icons.cpp
     Src/launcher/src/key_hook.cpp
     Src/launcher/src/search.cpp
     Src/launcher/src/settings.cpp
@@ -199,6 +200,7 @@ if(BUILD_TESTING)
         Tests/unit/core/test_layout.cpp
         Tests/unit/core/test_theme.cpp
         Tests/unit/core/test_version.cpp
+        Tests/unit/launcher/test_icons.cpp
         Tests/unit/launcher/test_search.cpp
         Tests/unit/launcher/test_trigger.cpp
         Tests/unit/platform/test_screen_capture.cpp

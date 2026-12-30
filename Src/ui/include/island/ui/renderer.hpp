@@ -53,6 +53,10 @@ public:
     /// Draw an icon glyph from Segoe Fluent Icons (falls back to Segoe MDL2 Assets).
     void draw_symbol(const std::wstring& glyph, const RectF& layout_rect, float size,
                      const core::Color& color, TextAlign align = TextAlign::Center);
+    /// Draw a premultiplied BGRA icon (from `island::launcher::IconImage`) scaled into
+    /// dest_rect. The bitmap is cached by key until the cache is cleared.
+    void draw_icon(const std::wstring& key, const uint8_t* bgra, int width, int height,
+                   const RectF& dest_rect);
 
     void set_font_family(const std::wstring& family);
     void invalidate_text_cache();
@@ -88,6 +92,7 @@ private:
     std::map<std::tuple<int, int, std::wstring>, Microsoft::WRL::ComPtr<IDWriteTextFormat>>
         format_cache_;
     std::map<std::wstring, Microsoft::WRL::ComPtr<IDWriteTextLayout>> layout_cache_;
+    std::map<std::wstring, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> icon_cache_;
 };
 
 } // namespace island::ui

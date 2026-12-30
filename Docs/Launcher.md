@@ -29,6 +29,12 @@ Providers (M3):
 | Settings | Windows settings pages (`ms-settings:` URIs). The app's own Settings panes join with the Settings window in M4. |
 | Actions | The action registry: actions exposed by enabled components and, later, extensions. |
 
+## Icons
+
+- App and file rows show the real shell icon: extracted with `IShellItemImageFactory` from the shortcut (`.lnk`), executable, file path or `shell:AppsFolder\<AUMID>` for packaged apps, decoded to a 32x32 premultiplied BGRA image and drawn in the 16x16 DIP icon slot of the row.
+- Settings and component action rows keep their Segoe Fluent Icons glyph. A row shows its type glyph while its icon loads and keeps it when no icon can be loaded.
+- Icons load on a worker thread (`App` icon loader) with a pending queue, so no shell call runs on the UI thread. The app caches the decoded image by icon source and the renderer caches the Direct2D bitmap (`Renderer::draw_icon`). Icons for the top 40 results are requested when the result list changes; drawn rows request theirs on demand.
+
 Ranking:
 
 - Exact, then prefix name matches, then word-prefix matches, then substring and fuzzy (subsequence) matches.

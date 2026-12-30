@@ -329,3 +329,13 @@ Format: id, date (YYYY-MM-DD), status, decision, why.
   - The region is rebuilt when the surface layout, its animation or the overlay panel size changes (surface refresh, animation frames, overlay tick) and is cached, so `SetWindowRgn` runs only when the rectangles change. When one rectangle covers the full window, the region is removed.
   - `HTTRANSPARENT` from `WM_NCHITTEST` was tried first and rejected: it only forwards to windows in the same thread, so a maximized window in another process still lost the click. A window region works across processes and changes nothing that is drawn, because the area outside the region is transparent.
 - Why: the window is larger than the visible line (extra height for the performance overlay, the pill and card bounding box with a card open, the gaps around them), and it swallowed clicks there. The owner could not click the close button of a maximized window with the overlay on.
+
+## D-039 Real app and file icons in the launcher
+
+- Date: 2026-12-30
+- Status: accepted (owner request)
+- Decision:
+  - `LauncherEntry` gains `icon_source`, a shell parsing name: the `.lnk` or `.exe` path for Win32 apps, `shell:AppsFolder\<AUMID>` for packaged apps and the file path (or Recent target) for files. Settings and component actions keep `symbol` only.
+  - `island_launcher` (`icons.hpp`, `icons.cpp`) loads a 32x32 shell icon with `IShellItemImageFactory::GetImage(SIIGBF_ICONONLY)` and converts it to top-down premultiplied BGRA (`load_shell_icon`).
+  - The app loads icons on a dedicated worker thread with a pending queue and posts `kMessageLauncherIcons`. The UI thread owns the icon cache keyed by `icon_source`; the renderer caches Direct2D bitmaps (`Renderer::draw_icon`). Rows draw the icon in the existing 16x16 DIP icon slot and fall back to the type glyph while loading or when loading fails. Icons for the top 40 results are requested when the list changes; drawn rows request theirs on demand.
+- Why: the launcher showed only type glyphs for every app and file (known M3 limitation). Real shell icons make results recognizable, and worker loading keeps shell calls off the UI thread.

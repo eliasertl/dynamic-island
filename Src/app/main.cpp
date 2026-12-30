@@ -7,6 +7,7 @@
 #include "island/core/version.hpp"
 #include "island/launcher/action_registry.hpp"
 #include "island/launcher/history.hpp"
+#include "island/launcher/icons.hpp"
 #include "island/launcher/key_hook.hpp"
 #include "island/launcher/providers.hpp"
 #include "island/launcher/search.hpp"
@@ -48,9 +49,12 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -69,6 +73,7 @@ constexpr UINT kMessageRedraw = WM_APP + 3;
 constexpr UINT kMessageLauncherOpen = WM_APP + 7;
 constexpr UINT kMessageLauncherFiles = WM_APP + 8;
 constexpr UINT kMessageLauncherApps = WM_APP + 9;
+constexpr UINT kMessageLauncherIcons = WM_APP + 10;
 constexpr UINT_PTR kOverlayTimerId = 2;
 constexpr UINT_PTR kExitTimerId = 3;
 constexpr UINT_PTR kGlassTimerId = 4;
@@ -297,6 +302,10 @@ private:
     void on_launcher_files_ready(uint64_t generation);
     void start_launcher_app_scan();
     void on_launcher_apps_ready();
+    void start_launcher_icon_loader();
+    void stop_launcher_icon_loader();
+    void request_launcher_icon(const std::wstring& key, const std::wstring& source);
+    void on_launcher_icons_ready();
     void update_launcher_matches();
     void run_launcher_row(int row, bool secondary);
     void run_launcher_quick(const island::launcher::QuickAction& action,
@@ -422,6 +431,17 @@ private:
     std::shared_ptr<LauncherAppsState> launcher_apps_state_;
     std::thread launcher_apps_thread_;
     uint64_t launcher_apps_refreshed_ms_ = 0;
+    struct LauncherIconState {
+        std::mutex mutex;
+        std::condition_variable condition;
+        std::deque<std::pair<std::wstring, std::wstring>> pending; // icon key, parsing name
+        std::vector<std::pair<std::wstring, island::launcher::IconImage>> ready;
+        bool stop = false;
+    };
+    std::shared_ptr<LauncherIconState> launcher_icon_state_;
+    std::thread launcher_icon_thread_;
+    std::set<std::wstring> launcher_icons_requested_;
+    std::map<std::wstring, island::launcher::IconImage> launcher_icons_;
     island::launcher::KeyTriggerHook launcher_hook_;
     int launcher_selected_ = 0;
     struct LauncherRowHit {
@@ -467,6 +487,7 @@ App::~App() {
     if (launcher_apps_thread_.joinable()) {
         launcher_apps_thread_.join();
     }
+    stop_launcher_icon_loader();
     for (ComponentEntry& entry : components_) {
         if (entry.started && entry.component) {
             entry.component->stop();
@@ -691,6 +712,7 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
     if (launcher_apps_thread_.joinable()) {
         launcher_apps_thread_.join();
     }
+    stop_launcher_icon_loader();
     for (ComponentEntry& entry : components_) {
         if (entry.started && entry.component) {
             entry.component->stop();
@@ -1408,6 +1430,7 @@ void App::init_launcher() {
         }
     }
     start_launcher_app_scan();
+    start_launcher_icon_loader();
     refresh_launcher_entries();
 }
 
@@ -1530,6 +1553,87 @@ void App::on_launcher_apps_ready() {
     }
 }
 
+void App::start_launcher_icon_loader() {
+    if (launcher_icon_thread_.joinable()) {
+        return;
+    }
+    auto state = std::make_shared<LauncherIconState>();
+    launcher_icon_state_ = state;
+    const HWND hwnd = hwnd_;
+    const auto alive = alive_;
+    launcher_icon_thread_ = std::thread([state, hwnd, alive] {
+        for (;;) {
+            std::pair<std::wstring, std::wstring> job;
+            {
+                std::unique_lock<std::mutex> lock(state->mutex);
+                state->condition.wait(lock, [&] { return state->stop || !state->pending.empty(); });
+                if (state->stop) {
+                    return;
+                }
+                job = std::move(state->pending.front());
+                state->pending.pop_front();
+            }
+            island::launcher::IconImage icon;
+            if (island::launcher::load_shell_icon(job.second, island::launcher::kLauncherIconSize,
+                                                  icon)) {
+                {
+                    std::lock_guard<std::mutex> lock(state->mutex);
+                    state->ready.emplace_back(job.first, std::move(icon));
+                }
+                if (alive && alive->load() && hwnd != nullptr) {
+                    PostMessageW(hwnd, kMessageLauncherIcons, 0, 0);
+                }
+            }
+        }
+    });
+}
+
+void App::stop_launcher_icon_loader() {
+    if (launcher_icon_state_ != nullptr) {
+        {
+            std::lock_guard<std::mutex> lock(launcher_icon_state_->mutex);
+            launcher_icon_state_->stop = true;
+        }
+        launcher_icon_state_->condition.notify_all();
+    }
+    if (launcher_icon_thread_.joinable()) {
+        launcher_icon_thread_.join();
+    }
+    launcher_icon_state_.reset();
+}
+
+void App::request_launcher_icon(const std::wstring& key, const std::wstring& source) {
+    if (key.empty() || source.empty() || launcher_icon_state_ == nullptr ||
+        launcher_icons_.find(key) != launcher_icons_.end()) {
+        return;
+    }
+    if (!launcher_icons_requested_.insert(key).second) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(launcher_icon_state_->mutex);
+        launcher_icon_state_->pending.emplace_back(key, source);
+    }
+    launcher_icon_state_->condition.notify_one();
+}
+
+void App::on_launcher_icons_ready() {
+    if (launcher_icon_state_ == nullptr) {
+        return;
+    }
+    std::vector<std::pair<std::wstring, island::launcher::IconImage>> ready;
+    {
+        std::lock_guard<std::mutex> lock(launcher_icon_state_->mutex);
+        ready.swap(launcher_icon_state_->ready);
+    }
+    for (auto& [key, icon] : ready) {
+        launcher_icons_.insert_or_assign(key, std::move(icon));
+    }
+    if (window_ != nullptr) {
+        window_->request_redraw();
+    }
+}
+
 void App::start_launcher_file_scan() {
     if (launcher_scan_thread_.joinable()) {
         launcher_scan_thread_.join();
@@ -1590,6 +1694,16 @@ void App::update_launcher_matches() {
             row.recent = false;
             row.entry = matches[i];
             launcher_rows_.push_back(row);
+        }
+    }
+    for (std::size_t i = 0; i < launcher_rows_.size() && i < 40; ++i) {
+        const LauncherRow& row = launcher_rows_[i];
+        if (row.recent || row.entry >= launcher_entries_.size()) {
+            continue;
+        }
+        const island::launcher::LauncherEntry& entry = launcher_entries_[row.entry];
+        if (!entry.icon_source.empty()) {
+            request_launcher_icon(entry.icon_source, entry.icon_source);
         }
     }
     if (launcher_selected_ >= static_cast<int>(launcher_rows_.size())) {
@@ -2144,10 +2258,19 @@ void App::render_launcher(island::ui::Renderer& renderer, const island::ui::Rect
                                        with_alpha(colors.accent, 0.28f));
             }
             launcher_row_hits_.push_back({row_rect, i});
-            renderer.draw_symbol(entry.symbol,
-                                 island::ui::RectF{row_rect.left + 8.0f, row_rect.top + 5.0f,
-                                                   row_rect.left + 24.0f, row_rect.top + 21.0f},
-                                 14.0f, colors.text_muted);
+            const island::ui::RectF icon_rect{row_rect.left + 8.0f, row_rect.top + 5.0f,
+                                              row_rect.left + 24.0f, row_rect.top + 21.0f};
+            const auto icon = entry.icon_source.empty() ? launcher_icons_.end()
+                                                        : launcher_icons_.find(entry.icon_source);
+            if (icon != launcher_icons_.end() && icon->second.valid()) {
+                renderer.draw_icon(entry.icon_source, icon->second.bgra.data(), icon->second.width,
+                                   icon->second.height, icon_rect);
+            } else {
+                renderer.draw_symbol(entry.symbol, icon_rect, 14.0f, colors.text_muted);
+                if (!entry.icon_source.empty()) {
+                    request_launcher_icon(entry.icon_source, entry.icon_source);
+                }
+            }
             float title_right = row_rect.right - 8.0f;
             const bool show_quick = selected && !entry.quick_actions.empty();
             if (show_quick) {
@@ -2641,6 +2764,10 @@ void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == kMessageLauncherApps) {
         (void)lparam;
         on_launcher_apps_ready();
+        return;
+    }
+    if (message == kMessageLauncherIcons) {
+        on_launcher_icons_ready();
         return;
     }
     if (message == WM_SETTINGCHANGE) {
