@@ -155,6 +155,11 @@ struct WorkerContext {
                     const std::wstring key = title + L"\x1f" + artist;
                     if (key != properties_key) {
                         properties_key = key;
+                        artwork.reset();
+                    }
+                    // A missing or late thumbnail is retried on the next media event instead of
+                    // staying empty for the whole track.
+                    if (artwork == nullptr) {
                         artwork = read_thumbnail(properties);
                     }
                     track_artwork = artwork;
@@ -315,12 +320,18 @@ Snapshot MediaComponent::snapshot() const {
     return s;
 }
 
-std::shared_ptr<const std::vector<std::uint8_t>> MediaComponent::artwork() const {
+MediaComponent::MediaState MediaComponent::media_state() const {
+    MediaState state;
     if (shared_ == nullptr) {
-        return {};
+        return state;
     }
     std::lock_guard<std::mutex> lock(shared_->mutex);
-    return shared_->artwork;
+    state.has_session = shared_->has_session;
+    state.playing = shared_->playing;
+    state.title = shared_->title;
+    state.artist = shared_->artist;
+    state.artwork = shared_->artwork;
+    return state;
 }
 
 bool MediaComponent::live_activity() const {

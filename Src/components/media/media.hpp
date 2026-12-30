@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -23,8 +24,15 @@ public:
     void start(ComponentServices services) override;
     void stop() override;
     Snapshot snapshot() const override;
-    /// Track artwork bytes from the media session thumbnail; null when unavailable.
-    std::shared_ptr<const std::vector<std::uint8_t>> artwork() const;
+    /// Coherent media state for the Control Panel media tile (title, artist, playing, artwork).
+    struct MediaState {
+        bool has_session = false;
+        bool playing = false;
+        std::wstring title;
+        std::wstring artist;
+        std::shared_ptr<const std::vector<std::uint8_t>> artwork;
+    };
+    MediaState media_state() const;
     bool live_activity() const override;
     bool activate() override;
     bool secondary() override;

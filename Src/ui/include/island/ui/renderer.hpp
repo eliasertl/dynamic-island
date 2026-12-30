@@ -70,6 +70,8 @@ public:
     /// dest_rect. The bitmap is cached by key until the cache is cleared.
     void draw_icon(const std::wstring& key, const uint8_t* bgra, int width, int height,
                    const RectF& dest_rect, float corner_radius = 0.0f, float exponent = 2.0f);
+    /// Remove one cached icon bitmap by key, so the next draw uploads new pixels.
+    void evict_icon(const std::wstring& key);
 
     void set_font_family(const std::wstring& family);
     void invalidate_text_cache();

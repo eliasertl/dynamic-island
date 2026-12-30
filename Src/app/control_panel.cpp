@@ -116,10 +116,6 @@ island::core::Color active_blue(const island::core::Color& accent, bool dark) {
     return mix(accent, black(1.0f), dark ? 0.20f : 0.16f);
 }
 
-std::wstring percent_text(int value) {
-    return std::to_wstring(value) + L"%";
-}
-
 /// Shorten text with an ellipsis when it does not fit the available width.
 std::wstring ellipsize(island::ui::Renderer& renderer, const std::wstring& text, float size,
                        int weight, float max_width) {
@@ -196,8 +192,9 @@ std::array<island::ui::RectF, 3> media_button_rects(const island::ui::RectF& rec
 }
 
 island::ui::RectF sound_mute_rect(const island::ui::RectF& rect) {
+    // Starts past the widest knob position (track ends at right - 88, knob radius 7).
     const float mid = rect.bottom - 24.0f;
-    return island::ui::RectF{rect.right - 84.0f, mid - 15.0f, rect.right - 54.0f, mid + 15.0f};
+    return island::ui::RectF{rect.right - 81.0f, mid - 15.0f, rect.right - 51.0f, mid + 15.0f};
 }
 
 island::ui::RectF sound_output_rect(const island::ui::RectF& rect) {
@@ -1024,11 +1021,11 @@ void ControlPanel::render_slider(island::ui::Renderer& renderer,
                              island::ui::RectF{rect.left + 14.0f, track_mid - 11.0f,
                                                rect.left + 36.0f, track_mid + 11.0f},
                              20.0f, with_alpha(ink, icon_alpha));
-        const island::ui::RectF mute = hits_.mute_button;
+        const island::ui::RectF mute = sound_mute_rect(rect);
         renderer.draw_symbol(
             volume_muted_ ? L"\uE74F" : L"\uE767", mute, 22.0f,
             with_alpha(ink, volume_muted_ ? (available ? 0.98f : 0.45f) : icon_alpha));
-        const island::ui::RectF output = hits_.output_button;
+        const island::ui::RectF output = sound_output_rect(rect);
         draw_tile_surface(renderer, output, output.height() * 0.5f, exponent,
                           with_alpha(ink, hovered ? 0.18f : 0.11f), with_alpha(ink, 0.06f));
         renderer.draw_symbol(L"\uE772", output, 13.0f, with_alpha(ink, 0.85f));
@@ -1071,12 +1068,14 @@ void ControlPanel::render_media(island::ui::Renderer& renderer, const island::ui
     } else if (artwork_source_ != media_.artwork) {
         artwork_source_ = media_.artwork;
         artwork_valid_ = decode_artwork_cover(*artwork_source_, kArtworkPixels, artwork_pixels_);
-        ++artwork_generation_;
+        if (artwork_valid_) {
+            // Replace the single cached artwork bitmap instead of adding a key per track.
+            renderer.evict_icon(L"cp_media_art");
+        }
     }
     if (has_artwork && artwork_valid_) {
-        const std::wstring key = L"cp_media_art_" + std::to_wstring(artwork_generation_);
-        renderer.draw_icon(key, artwork_pixels_.data(), kArtworkPixels, kArtworkPixels, art_rect,
-                           art_radius, exponent);
+        renderer.draw_icon(L"cp_media_art", artwork_pixels_.data(), kArtworkPixels, kArtworkPixels,
+                           art_rect, art_radius, exponent);
     } else {
         renderer.fill_squircle(art_rect, art_radius, exponent,
                                media_.available ? colors.accent

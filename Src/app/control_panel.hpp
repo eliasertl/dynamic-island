@@ -174,7 +174,6 @@ private:
     MediaTileState media_;
     std::shared_ptr<const std::vector<std::uint8_t>> artwork_source_;
     std::vector<std::uint8_t> artwork_pixels_;
-    unsigned int artwork_generation_ = 0;
     bool artwork_valid_ = false;
     std::string pending_; // tile waiting on a worker action (progress indicator)
 

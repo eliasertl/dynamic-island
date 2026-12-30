@@ -353,6 +353,10 @@ void Renderer::draw_icon(const std::wstring& key, const uint8_t* bgra, int width
         D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
 }
 
+void Renderer::evict_icon(const std::wstring& key) {
+    icon_cache_.erase(key);
+}
+
 void Renderer::set_font_family(const std::wstring& family) {
     if (family == font_family_) {
         return;
@@ -609,9 +613,9 @@ void Renderer::draw_blur_shadow(const RectF& rect, float radius, float exponent,
     const float width = rect.width();
     const float height = rect.height();
     const float fade = std::clamp(feather, 0.5f, std::min(width, height) * 0.5f - 0.01f);
-    // One white-to-transparent linear gradient per axis, both mapped from unit space to the
-    // rect and cached by fade fraction. Two nested opacity layers multiply the fades, so all
-    // four edges fade softly.
+    // One white-to-transparent linear gradient per axis, both spanning the panel rect in layer
+    // coordinates and cached by start, end and fade fraction. Two nested opacity layers multiply
+    // the fades, so all four edges fade softly.
     ID2D1LinearGradientBrush* horizontal =
         ensure_blur_shadow_mask(true, rect.left, rect.right, fade / width);
     ID2D1LinearGradientBrush* vertical =

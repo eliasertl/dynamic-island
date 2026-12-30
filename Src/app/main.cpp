@@ -5597,13 +5597,19 @@ void App::init_m4() {
     host.media_state = [this]() -> island::app::MediaTileState {
         island::app::MediaTileState state;
         if (auto* media = component("media")) {
-            const island::components::Snapshot snap = media->snapshot();
-            state.available = snap.detail != L"Nothing playing";
-            state.playing = snap.symbol == L"\uE769";
-            state.title = snap.value;
-            state.detail = state.available ? snap.detail : std::wstring();
             if (auto* track = dynamic_cast<island::components::MediaComponent*>(media)) {
-                state.artwork = track->artwork();
+                const auto info = track->media_state();
+                state.available = info.has_session;
+                state.playing = info.playing;
+                state.title = info.title;
+                state.detail = info.has_session ? info.artist : std::wstring();
+                state.artwork = info.artwork;
+            } else {
+                const island::components::Snapshot snap = media->snapshot();
+                state.available = snap.detail != L"Nothing playing";
+                state.playing = snap.symbol == L"\uE769";
+                state.title = snap.value;
+                state.detail = state.available ? snap.detail : std::wstring();
             }
         }
         return state;
