@@ -1,5 +1,8 @@
 #pragma once
 
+#include "island/core/config.hpp"
+#include "island/core/theme.hpp"
+
 #include <d2d1_1.h>
 
 #include <string>
@@ -10,7 +13,7 @@ namespace island::ui {
 // backdrop padding.
 inline constexpr float kLiquidLensDisplacement = 0.85f;       // of the corner radius
 inline constexpr float kLiquidMaxDisplacementFraction = 0.6f; // of the padded ring
-inline constexpr float kLiquidDispersion = 0.10f;             // red/blue split at the rim
+inline constexpr float kLiquidDispersion = 0.09f;             // red/blue split at the rim
 
 /// Constant buffer for the liquid glass pixel shader. The layout must match
 /// Src/ui/shaders/liquid_glass.hlsl.
@@ -27,6 +30,14 @@ static_assert(sizeof(LiquidGlassParams) == 96, "LiquidGlassParams must match the
 /// Backdrop padding in pixels that the liquid glass lens needs for a shape: enough ring for the
 /// widest refracted sample, so refraction works when the blur radius is small or zero.
 int liquid_glass_pad_px(float radius_dip, float refraction, float dpi);
+
+/// Largest corner radius (DIP) that the theme uses with the glass path.
+float liquid_glass_max_radius_dip(const island::core::Theme& theme);
+
+/// Backdrop padding in pixels for a glass mode: the blur ring (1.5 x blur radius) and, in liquid
+/// mode, at least the widest refracted sample for max_radius_dip. One owner for every surface.
+int glass_backdrop_pad_px(const island::core::Theme& theme, island::core::GlassMode mode,
+                          float max_radius_dip, float dpi);
 
 /// Register the liquid glass custom Direct2D effect on the factory. Does nothing when the factory
 /// already has the effect registered. On failure, error holds the reason.

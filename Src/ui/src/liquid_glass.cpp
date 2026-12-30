@@ -31,8 +31,9 @@ std::string hr_text(const char* what, HRESULT hr) {
     return stream.str();
 }
 
-// Single-pass pixel shader transform for the liquid glass material. D2D feeds it the blurred
-// padded backdrop; it outputs the refracted, tinted and rim-lit glass image.
+// Single-pass pixel shader transform for the liquid glass material. D2D feeds it two inputs: the
+// blurred padded backdrop (frosted center) and the sharp padded backdrop (bevel refraction). It
+// outputs the refracted, tinted and rim-lit glass image.
 class LiquidGlassEffect final : public ID2D1EffectImpl, public ID2D1DrawTransform {
 public:
     static HRESULT CALLBACK CreateInstance(IUnknown** effect) {
@@ -121,6 +122,9 @@ public:
         if (SUCCEEDED(hr)) {
             const D2D1_INPUT_DESCRIPTION description{D2D1_FILTER_MIN_MAG_MIP_LINEAR, 0};
             hr = draw_info_->SetInputDescription(0, description);
+            if (SUCCEEDED(hr)) {
+                hr = draw_info_->SetInputDescription(1, description);
+            }
         }
         return hr;
     }
@@ -129,21 +133,23 @@ public:
     IFACEMETHODIMP MapOutputRectToInputRects(const D2D1_RECT_L* output_rect,
                                              D2D1_RECT_L* input_rects,
                                              UINT32 input_rect_count) const override {
-        if (input_rect_count != 1 || output_rect == nullptr || input_rects == nullptr) {
+        if (input_rect_count != 2 || output_rect == nullptr || input_rects == nullptr) {
             return E_INVALIDARG;
         }
         // The shader samples the backdrop up to the maximum lens displacement (and the slightly
         // wider chromatic samples) outside the rim. Ask Direct2D for that margin around the
-        // output rect, otherwise the input texture is cropped to the shape and the rim samples
-        // hit the empty border.
+        // output rect for both inputs (blurred and sharp backdrop), otherwise the input textures
+        // are cropped to the shape and the rim samples hit the empty border.
         const float px_per_dip = params_.edge_data[1] > 0.001f ? params_.edge_data[1] : 1.0f;
         const float spread =
             std::max(0.0f, params_.edge_data[2]) * (1.0f + std::max(0.0f, params_.edge_data[3]));
         const long expansion = static_cast<long>(std::ceil(spread / px_per_dip)) + 2;
-        input_rects[0].left = output_rect->left - expansion;
-        input_rects[0].top = output_rect->top - expansion;
-        input_rects[0].right = output_rect->right + expansion;
-        input_rects[0].bottom = output_rect->bottom + expansion;
+        for (UINT32 i = 0; i < input_rect_count; ++i) {
+            input_rects[i].left = output_rect->left - expansion;
+            input_rects[i].top = output_rect->top - expansion;
+            input_rects[i].right = output_rect->right + expansion;
+            input_rects[i].bottom = output_rect->bottom + expansion;
+        }
         return S_OK;
     }
     IFACEMETHODIMP MapInputRectsToOutputRect(const D2D1_RECT_L* input_rects,
@@ -151,7 +157,7 @@ public:
                                              UINT32 input_rect_count, D2D1_RECT_L* output_rect,
                                              D2D1_RECT_L* output_opaque_sub_rect) override {
         (void)input_opaque_sub_rects;
-        if (input_rect_count != 1 || input_rects == nullptr || output_rect == nullptr ||
+        if (input_rect_count != 2 || input_rects == nullptr || output_rect == nullptr ||
             output_opaque_sub_rect == nullptr) {
             return E_INVALIDARG;
         }
@@ -173,7 +179,7 @@ public:
 
     // ID2D1TransformNode
     IFACEMETHODIMP_(UINT32) GetInputCount() const override {
-        return 1;
+        return 2;
     }
 
     // "Constants" blob property callbacks.
@@ -216,6 +222,20 @@ int liquid_glass_pad_px(float radius_dip, float refraction, float dpi) {
     return static_cast<int>(std::ceil(ring));
 }
 
+float liquid_glass_max_radius_dip(const island::core::Theme& theme) {
+    return std::max({theme.radius.island, theme.radius.card, theme.radius.panel});
+}
+
+int glass_backdrop_pad_px(const island::core::Theme& theme, island::core::GlassMode mode,
+                          float max_radius_dip, float dpi) {
+    const float to_px = std::max(0.0f, dpi) / 96.0f;
+    int pad = static_cast<int>(std::ceil(std::max(0.0f, theme.glass.blur_radius) * 1.5f * to_px));
+    if (mode == island::core::GlassMode::Liquid) {
+        pad = std::max(pad, liquid_glass_pad_px(max_radius_dip, theme.glass.refraction, dpi));
+    }
+    return pad;
+}
+
 bool register_liquid_glass_effect(ID2D1Factory1* factory, std::string& error) {
     if (factory == nullptr) {
         error = "no Direct2D factory";
@@ -243,6 +263,7 @@ bool register_liquid_glass_effect(ID2D1Factory1* factory, std::string& error) {
     <Property name='Description' type='string' value='Liquid glass refraction for squircles'/>
     <Inputs>
         <Input name='Source'/>
+        <Input name='Backdrop'/>
     </Inputs>
     <Property name='Constants' type='blob'>
         <Property name='DisplayName' type='string' value='Constants'/>

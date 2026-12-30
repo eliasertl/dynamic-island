@@ -216,13 +216,14 @@ island_configure_target(island_components)
 # dynamic-island.exe: app entry.
 add_executable(dynamic-island WIN32
     Src/app/control_panel.cpp
+    Src/app/glass_lab.cpp
     Src/app/main.cpp
     Src/app/perf_overlay.cpp
     Src/app/perf_overlay.hpp
     Src/app/settings_window.cpp
     Src/app/app.manifest)
 target_link_libraries(dynamic-island PRIVATE island_ui island_shell island_components island_launcher
-    island_widgets)
+    island_widgets windowscodecs)
 island_configure_target(dynamic-island)
 add_custom_command(TARGET dynamic-island POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_directory

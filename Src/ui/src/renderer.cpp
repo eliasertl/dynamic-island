@@ -448,9 +448,16 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
                 params.shape_rect[3] = rect.bottom * to_px + pad_px;
                 params.shape_data[0] = radius_px;
                 params.shape_data[1] = exponent;
-                // The lens spans the whole shape: zero bend at the center, strongest at the rim.
-                const float half_min_px = std::min(rect.width(), rect.height()) * 0.5f * to_px;
-                params.shape_data[2] = std::max(half_min_px, 4.0f * to_px);
+                // The bend lives in a bevel band along the rim, tied to the corner radius and
+                // capped to the shape. The flat interior stays unbent.
+                const float min_side_dip = std::min(rect.width(), rect.height());
+                const float half_min_px = min_side_dip * 0.5f * to_px;
+                const float band_dip = std::clamp(radius * 1.15f, 9.0f, 36.0f);
+                params.shape_data[2] =
+                    std::max(1.0f, std::min(band_dip * to_px, half_min_px * 0.9f));
+                // Size factor: small tiles bend and shade lightly, large panels deeper.
+                params.shape_data[3] =
+                    std::clamp((min_side_dip - 88.0f) / (360.0f - 88.0f), 0.0f, 1.0f);
                 params.edge_data[0] = theme.glass.edge_width * to_px;
                 params.edge_data[1] = to_px;
                 params.edge_data[2] =
@@ -470,6 +477,8 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
                 params.image_data[1] = static_cast<float>(image_size.height);
 
                 liquid->SetInput(0, blur_image_.Get());
+                // Sharp backdrop for the refracted bevel; the center stays frosted.
+                liquid->SetInput(1, backdrop_.Get());
                 // Send the constant blob only when it differs from the previous draw. Shape, DPI,
                 // theme and backdrop size only change now and then.
                 if (!liquid_params_valid_ ||

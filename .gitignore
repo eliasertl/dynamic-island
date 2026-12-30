@@ -19,3 +19,7 @@ vcpkg_installed/
 secrets/
 *.log
 logs/
+
+# Local reference images and scratch captures (never commit)
+.refs/
+.scratch/

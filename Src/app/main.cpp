@@ -48,6 +48,7 @@
 #include "worldclock/worldclock.hpp"
 
 #include "control_panel.hpp"
+#include "glass_lab.hpp"
 #include "perf_overlay.hpp"
 #include "settings_window.hpp"
 
@@ -149,6 +150,7 @@ struct AppOptions {
     bool start_launcher = false;
     bool start_control_panel = false;
     bool start_settings = false;
+    bool glass_lab = false;
     std::wstring launcher_query;
     std::optional<island::core::GlassMode> glass;
     std::optional<island::core::AppMode> mode;
@@ -174,6 +176,8 @@ bool parse_options(int argc, wchar_t** argv, AppOptions& options, std::wstring& 
             options.start_control_panel = true;
         } else if (arg == L"--settings") {
             options.start_settings = true;
+        } else if (arg == L"--glass-lab") {
+            options.glass_lab = true;
         } else if (arg == L"--launcher-query") {
             if (i + 1 >= argc) {
                 error = L"--launcher-query needs text";
@@ -1487,13 +1491,8 @@ void App::update_glass_timer(bool restart_fast) {
 }
 
 int App::glass_pad_px(const island::core::Theme& theme, float window_dpi) const {
-    int pad = static_cast<int>(std::ceil(theme.glass.blur_radius * 1.5f * window_dpi / 96.0f));
-    if (settings_.glass_mode == island::core::GlassMode::Liquid) {
-        const float max_radius = std::max(theme.radius.island, theme.radius.card);
-        pad = std::max(
-            pad, island::ui::liquid_glass_pad_px(max_radius, theme.glass.refraction, window_dpi));
-    }
-    return pad;
+    return island::ui::glass_backdrop_pad_px(
+        theme, settings_.glass_mode, island::ui::liquid_glass_max_radius_dip(theme), window_dpi);
 }
 
 void App::on_glass_tick() {
@@ -5271,6 +5270,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         return 2;
     }
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (options.glass_lab) {
+        const int result = island::app::run_glass_lab(instance);
+        CoUninitialize();
+        return result;
+    }
     App app;
     const int result = app.run(instance, options);
     CoUninitialize();
