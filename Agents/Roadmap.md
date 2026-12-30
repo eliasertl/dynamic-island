@@ -111,7 +111,7 @@ Milestones M0 to M8. This file is binding for scope, version and done criteria.
   - [x] Phase 2: Control Panel flyout (Apple Control Center look, all tiles working on Windows, Edit Controls mode and saved layout).
   - [x] Phase 3: Settings window (tabs across the top, live preview strip with drag reorder, visual polish, new Menu bar pane).
   - [x] Phase 4: Menu bar editing for bar, island and pill (reorder, resize, show/hide, separators, icon-only per element, bar thickness/padding, element spacing/size, row alignment; migration and tests).
-  - [ ] Phase 5: docs, decisions, memory, tests, final review by a fresh reviewer agent.
+  - [x] Phase 5: docs, decisions, memory, tests, final review by a fresh reviewer agent (2026-12-30; fixes in `7f47222`).
 - Release: yes.
 
 ## M5 Dock
