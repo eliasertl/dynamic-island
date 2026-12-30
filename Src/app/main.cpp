@@ -307,6 +307,8 @@ private:
     void save_layout(island::core::AppMode mode);
     void apply_settings_changes(const island::core::Settings& previous);
 
+    void update_hit_region();
+    island::ui::RectF overlay_panel_rect(const island::shell::SurfaceLayout& surface);
     void render_edit_slots(island::ui::Renderer& renderer,
                            const island::shell::SurfaceLayout& surface,
                            const island::components::ViewStyle& style);
@@ -448,6 +450,7 @@ private:
 
     island::shell::SurfaceAnimator animator_;
     bool animator_ready_ = false;
+    std::vector<RECT> hit_region_rects_;
 
     island::app::PerfOverlay overlay_;
     bool overlay_active_ = false;
@@ -928,6 +931,7 @@ void App::refresh_surface(bool allow_animation) {
     } else {
         update_window_geometry(animator_.current());
     }
+    update_hit_region();
     window_->request_redraw();
     arm_component_timer();
 }
@@ -941,6 +945,7 @@ void App::on_frame() {
     }
     const island::shell::SurfaceLayout layout = animator_.sample(now_seconds());
     update_window_geometry(layout);
+    update_hit_region();
     if (!animator_.active()) {
         if (window_ != nullptr && window_->animating()) {
             window_->set_animating(false);
@@ -1757,6 +1762,88 @@ void App::close_notes() {
     refresh_surface(true);
 }
 
+void App::update_hit_region() {
+    if (hwnd_ == nullptr || window_width_px_ <= 0 || window_height_px_ <= 0) {
+        return;
+    }
+    const island::shell::SurfaceLayout& surface = animator_.current();
+    const float scale = dpi_ / 96.0f;
+    std::vector<RECT> rects;
+    auto add = [&](const island::ui::RectF& rect) {
+        RECT px{};
+        px.left = static_cast<LONG>(std::floor(rect.left * scale));
+        px.top = static_cast<LONG>(std::floor(rect.top * scale));
+        px.right = static_cast<LONG>(std::ceil(rect.right * scale));
+        px.bottom = static_cast<LONG>(std::ceil(rect.bottom * scale));
+        px.left = std::clamp<LONG>(px.left, 0, window_width_px_);
+        px.top = std::clamp<LONG>(px.top, 0, window_height_px_);
+        px.right = std::clamp<LONG>(px.right, 0, window_width_px_);
+        px.bottom = std::clamp<LONG>(px.bottom, 0, window_height_px_);
+        if (px.right > px.left && px.bottom > px.top) {
+            rects.push_back(px);
+        }
+    };
+    add(surface.main);
+    if (surface.show_notification) {
+        add(surface.notification);
+    }
+    if (settings_.performance_overlay) {
+        add(overlay_panel_rect(surface));
+    }
+    if (rects == hit_region_rects_) {
+        return;
+    }
+    hit_region_rects_ = rects;
+    // The window region is the hit area for the mouse across processes: points outside
+    // the drawn elements reach the window below instead of being swallowed.
+    bool full_window = false;
+    for (const RECT& r : rects) {
+        if (r.left <= 0 && r.top <= 0 && r.right >= window_width_px_ &&
+            r.bottom >= window_height_px_) {
+            full_window = true;
+            break;
+        }
+    }
+    if (full_window) {
+        SetWindowRgn(hwnd_, nullptr, TRUE);
+        return;
+    }
+    HRGN region = CreateRectRgn(0, 0, 0, 0);
+    if (region == nullptr) {
+        return;
+    }
+    for (const RECT& r : rects) {
+        HRGN piece = CreateRectRgn(r.left, r.top, r.right, r.bottom);
+        if (piece != nullptr) {
+            CombineRgn(region, region, piece, RGN_OR);
+            DeleteObject(piece);
+        }
+    }
+    if (SetWindowRgn(hwnd_, region, TRUE) == 0) {
+        DeleteObject(region);
+        spdlog::warn("window hit region update failed");
+    }
+}
+
+island::ui::RectF App::overlay_panel_rect(const island::shell::SurfaceLayout& surface) {
+    if (window_ == nullptr || window_->renderer() == nullptr) {
+        return {};
+    }
+    island::ui::Renderer& renderer = *window_->renderer();
+    const float body_size = effective_theme_.typography.body_size;
+    const float caption_size = effective_theme_.typography.caption_size;
+    const float text_width = std::max(
+        renderer.measure_text(overlay_.line1(), body_size,
+                              effective_theme_.typography.title_weight),
+        renderer.measure_text(overlay_.line2(), caption_size, effective_theme_.typography.weight));
+    const float max_width = std::max(120.0f, surface.width - 16.0f);
+    const float panel_width = std::clamp(text_width + 24.0f, 120.0f, std::min(360.0f, max_width));
+    float panel_left = is_island_like(settings_.mode) ? surface.main.left + 8.0f : 8.0f;
+    panel_left = std::clamp(panel_left, 8.0f, std::max(8.0f, surface.width - 8.0f - panel_width));
+    return island::ui::RectF{panel_left, surface.height + 6.0f, panel_left + panel_width,
+                             surface.height + 48.0f};
+}
+
 void App::render_edit_slots(island::ui::Renderer& renderer,
                             const island::shell::SurfaceLayout& surface,
                             const island::components::ViewStyle& style) {
@@ -2243,19 +2330,7 @@ void App::render(island::ui::Renderer& renderer, float dpi) {
         // the full surface width.
         const float body_size = effective_theme_.typography.body_size;
         const float caption_size = effective_theme_.typography.caption_size;
-        const float text_width =
-            std::max(renderer.measure_text(overlay_.line1(), body_size,
-                                           effective_theme_.typography.title_weight),
-                     renderer.measure_text(overlay_.line2(), caption_size,
-                                           effective_theme_.typography.weight));
-        const float max_width = std::max(120.0f, surface.width - 16.0f);
-        const float panel_width =
-            std::clamp(text_width + 24.0f, 120.0f, std::min(360.0f, max_width));
-        float panel_left = island_mode ? surface.main.left + 8.0f : 8.0f;
-        panel_left =
-            std::clamp(panel_left, 8.0f, std::max(8.0f, surface.width - 8.0f - panel_width));
-        const island::ui::RectF panel{panel_left, surface.height + 6.0f, panel_left + panel_width,
-                                      surface.height + 48.0f};
+        const island::ui::RectF panel = overlay_panel_rect(surface);
         renderer.draw_squircle_glass(panel, effective_theme_.radius.card, exponent,
                                      effective_theme_, dark_variant_, settings_.glass_mode);
         renderer.draw_text(overlay_.line1(),
@@ -2522,6 +2597,7 @@ void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
             spdlog::debug("perf: {:.0f} fps, {:.1f} ms, cpu {:.2f}%, ram {:.0f} MB, gpu {:.2f}%",
                           overlay_.fps(), overlay_.frame_ms(), sample.cpu_percent, sample.ram_mb,
                           sample.gpu_percent);
+            update_hit_region();
             if (window_ != nullptr) {
                 window_->request_redraw();
             }

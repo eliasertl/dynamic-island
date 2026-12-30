@@ -58,6 +58,7 @@ Dependency rule:
 All UI uses the same rendering stack: Direct2D 1.3, DirectWrite, WIC and DirectComposition. There is no XAML, no WinUI and no WebView2. In the app this stack is our own retained UI toolkit `island_ui`, used for every app surface including the Settings window. The dock inside Explorer uses its own compact D2D/DComp code and does not link `island_ui` (see D-002).
 
 - Every window is a DComp visual tree on a D2D device context.
+- App windows only take mouse input on their drawn elements (D-038): the window region is the union of the line surface, the open card and the performance overlay panel. Clicks in the rest of the window pass through to the window below, for example the close button of a maximized window.
 - Every rounded shape is drawn by the squircle primitive: a superellipse with continuous curvature. True circles are only for dots and radial gauges.
 - Layout is computed from theme tokens and the harmonic grid. Widgets read the live desktop shortcut grid.
 - Animations run on a frame clock. The clock stops when nothing visible moves. Hidden or idle surfaces schedule no redraws.

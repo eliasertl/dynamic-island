@@ -319,3 +319,13 @@ Format: id, date (YYYY-MM-DD), status, decision, why.
   - Key repeat of the swallowed Win key-down is swallowed; holding Win longer than the tap window does not open the launcher. Win pressed while Ctrl/Alt/Shift is held passes through untouched. Combo triggers (for example `Ctrl+Space`) are only observed, never swallowed.
   - The Start menu focus-takeback timer from D-036 is removed: it could not take foreground from the Start/Search host (`SearchHost.exe`) on Windows 11 24H2.
 - Why: Windows must not keep the Win modifier held, and the Start menu cannot be dismissed reliably from a background process. Owning the whole tap and replaying only real combinations keeps both the launcher trigger and Win+key shortcuts working.
+
+## D-038 Window region passes clicks through outside drawn elements
+
+- Date: 2026-12-30
+- Status: accepted (owner bug report after M3 release)
+- Decision:
+  - The app window sets its Win32 window region (`App::update_hit_region`) to the union of the drawn elements: the line surface (`surface.main`), the open card (`surface.notification`, only while `show_notification` is true) and the performance overlay panel while `performance_overlay` is on. Mouse input outside these rectangles reaches the window below.
+  - The region is rebuilt when the surface layout, its animation or the overlay panel size changes (surface refresh, animation frames, overlay tick) and is cached, so `SetWindowRgn` runs only when the rectangles change. When one rectangle covers the full window, the region is removed.
+  - `HTTRANSPARENT` from `WM_NCHITTEST` was tried first and rejected: it only forwards to windows in the same thread, so a maximized window in another process still lost the click. A window region works across processes and changes nothing that is drawn, because the area outside the region is transparent.
+- Why: the window is larger than the visible line (extra height for the performance overlay, the pill and card bounding box with a card open, the gaps around them), and it swallowed clicks there. The owner could not click the close button of a maximized window with the overlay on.

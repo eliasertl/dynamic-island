@@ -4,7 +4,7 @@ Current state and working memory for dynamic-island. Update this file in every s
 
 ## Current state
 
-**M3 implemented (version 0.1.3; review done, release waits for owner confirmation).** Version `0.1.3`. Built on `main`; shader liquid glass (D-025) is part of `main`.
+**M3 implemented and released (version 0.1.3; tag `v0.1.3` and GitHub release done).** Version `0.1.3`. Built on `main`; shader liquid glass (D-025) is part of `main`.
 
 `dynamic-island.exe` shows one line of components in three modes: `island` (pill that reserves a 30 DIP strip), `pill` (same pill, floats, no reserved space) and `bar` (full-width strip that reserves 28 DIP). Notifications, the launcher card and the notes flyout drop below the line. All three glass modes work on all surfaces. Eleven M2 components read real data. Edit mode moves and resizes component slots on a surface grid, saves `layouts\<mode>.json` and hot-reloads it. M3 adds the launcher trigger (tap Win by default, rebindable in `settings.json`), full search (Win32 apps, packaged apps, recent and scanned files, Windows settings pages, component actions), ranking with history, quick actions and shortcuts, and clearable recent searches. The dock, Settings window, Control Panel flyout and notifications listener are still planned.
 
@@ -22,7 +22,7 @@ Current state and working memory for dynamic-island. Update this file in every s
 - Assets: `Assets/themes/default.json`.
 - Tests: Catch2 suite `island_tests` (43 test cases): config (+ bar position/components, pill mode, `launcherTrigger`), layout (+ defaults for island/pill/bar, one-line arrange order and `minWidth` round trip, round trip, validation, bounds-aware snapping), theme, version, squircle/shapes, grid, `FrameScheduler`, screen capture expand, shell surfaces/animator (+ theme radii, one-line pill, card heights), timers component, layout helper actions, launcher trigger parse/tap/combo/rebind, launcher search/ranking/scope/registry/history/provider caps and scans.
 - Docs: `Docs/*.md` refined for M3 where affected (Launcher, Design, Architecture, Components, Settings-and-Data, Build, Testing, Repo-Layout); `Agents/Decisions.md` has D-001 to D-035.
-- Git: local `main` commits; M1 release tag `v0.1.1`. M2 and M3 releases not tagged yet (need owner confirmation, D-023).
+- Git: local `main` commits; releases `v0.1.1`, `v0.1.2` and `v0.1.3` are tagged and published on GitHub.
 
 ## Milestones
 
@@ -30,8 +30,8 @@ Current state and working memory for dynamic-island. Update this file in every s
 | --- | --- | --- | --- |
 | M0 | Repo basis and agent docs | 0.1.0 | done |
 | M1 | Core shell and renderer | 0.1.1 | done |
-| M2 | Island and bar modes + base components (incl. pill mode, D-027) | 0.1.2 | done (release needs confirmation) |
-| M3 | Launcher and Windows key | 0.1.3 | done (review done, release needs confirmation) |
+| M2 | Island and bar modes + base components (incl. pill mode, D-027) | 0.1.2 | done (released) |
+| M3 | Launcher and Windows key | 0.1.3 | done (released) |
 | M4 | Flyout, Settings window, widget runtime | 0.1.4 | next |
 | M5 | Dock | 0.2.0 | planned |
 | M6 | Notifications | 0.3.0 | planned |
@@ -94,6 +94,10 @@ Current state and working memory for dynamic-island. Update this file in every s
 
 ## Recent changes
 
+- 2026-12-30: Owner bug report: the window swallowed clicks in empty areas (could not click the close button of a maximized window with the performance overlay on). Added `App::update_hit_region` (D-038): the window region is the union of the line, the open card and the overlay panel, so clicks outside pass to the window below across processes; `App::overlay_panel_rect` is shared by rendering and the region. Verified on the real desktop (release build, test data, bar mode, overlay on): a real mouse click closed a maximized test window through its close button; `WindowFromPoint` shows the bar, the open launcher card and the overlay panel hit our window while empty window areas and the gap below the bar hit the window below; clicking `Apps` still opened the launcher. Debug and release builds pass; tests pass (43 test cases, 2218 assertions).
+
+- 2026-12-30: M2 and M3 released after owner confirmation: tags `v0.1.2` and `v0.1.3` pushed; GitHub releases with `dynamic-island-0.1.2-win-x64.zip` and `dynamic-island-0.1.3-win-x64.zip` (sha256 `a41aa3f4...26546e`).
+
 - 2026-12-29: Launcher trigger fix (D-036). The hook never swallows keys now: suppressing the Win key-up left the Win modifier held, so pressing `E` opened Explorer after a Win tap. A Win tap reaches Windows fully; a 60 ms timer for up to 6 checks refocuses the launcher if the Start menu (`StartMenuExperienceHost.exe`) comes to the front within about 360 ms after opening. `TapDecision::suppress` removed. Debug and release builds and `ctest` pass (43 test cases); real tap-Win check on the desktop is still manual.
 
 - 2026-12-29: M3 review fixes (see review log). Restored `Agents/Decisions.md` and re-appended D-035; app scan moved to a worker thread (startup and launcher open after 60 s); Recent/scanned file ids unified; bare character triggers rejected; subtitle matches only in the lowest tier; Clear shown whenever history has entries; history recorded only after success; foreground attach in `Window::focus`; shared provider helpers in `Src/launcher/src/provider_util.hpp`; dead shortcut field removed. Debug and release builds pass; `ctest` passes in both presets (43 test cases, 2201 assertions); smoke run clean with no startup stall.
@@ -125,6 +129,8 @@ Current state and working memory for dynamic-island. Update this file in every s
 - 2026-12-29: Earlier M1 and liquid glass work (D-022 to D-025) as recorded below.
 
 ## Review log
+
+- 2026-12-30, owner bug report after M3 release: the window blocked clicks where nothing is drawn, for example the close button of a maximized window, because the window is larger than the bar (52 DIP extra height for the performance overlay, and the pill/card bounding box with a card open). First tried `WM_NCHITTEST` returning `HTTRANSPARENT`; `WindowFromPoint` and a real click showed it does not pass to another process's window. Replaced it with a window region (`App::update_hit_region`, D-038). Verified with the release build on the real desktop (bar mode, glass off, overlay on, test data folder): real click on the close button of a maximized test form closed the form; `WindowFromPoint` hit the island window on the bar, on the open launcher card and on the overlay panel, and the window below in the empty areas and the gap below the bar; the `Apps` chip still opened the launcher. Debug and release builds with `/W4 /WX` pass; tests pass in both (43 test cases, 2218 assertions).
 
 - 2026-12-29, owner bug report after D-036: the Win trigger still misbehaved (Start menu opened from SearchHost and could not be dismissed; pressed `E` opened Explorer). Tested on the real desktop with real key injection: (1) passing Win through let `SearchHost.exe` open the Start/Search menu over the launcher, and `SetForegroundWindow`/`AttachThreadInput` from the app failed; (2) suppressing only Win key-up left the OS Win modifier down so `E` opened Explorer; (3) `handle_key` discarded the key-down decision, so the key-down was not swallowed. Fixed (D-037): swallow Win key-down and tap key-up; replay the swallowed Win down together with the combo key through `SendInput`; `handle_key` now returns the key-down decision. Verified on the real desktop (release build, injected keys through a temporary test build that accepts injected input; the normal build ignores injected keys): tap Win → launcher focused, `LWIN` async state 0, typing `e` filtered the launcher with no Explorer window; Win+E → Explorer; Win+R → Run; Esc closes; normal typing in Notepad unaffected; tap Win twice toggles the launcher. Afterward the temporary test hook, trace logging and build/sendkeys.py test helper were removed; Debug and Release builds pass and `ctest`/test binaries pass in both (43 test cases, 2218 assertions).
 
