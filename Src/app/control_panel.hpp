@@ -6,8 +6,10 @@
 #include "island/shell/control_panel.hpp"
 #include "island/ui/renderer.hpp"
 
+#include <array>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -43,12 +45,19 @@ struct ControlPanelHost {
     std::function<void()> toggle_notes;
     std::function<void()> toggle_launcher;
     std::function<void()> start_timers;
+    std::function<void()> open_world_clock;
+    std::function<void()> close_flyout;
     std::function<MediaTileState()> media_state;
     std::function<void(int command)> media_command; // 0 toggle, 1 next, 2 previous
     std::function<std::vector<std::string>()> extension_ids;
     std::function<ExtensionTile(const std::string&)> extension_tile;
     std::function<void(const std::string&)> extension_click;
-    std::function<void()> extension_action;
+    // Dark Mode tile: the app colour variant (Settings > Appearance).
+    std::function<bool()> app_dark;
+    std::function<void(bool dark)> set_app_dark;
+    // The flyout height changed (edit mode, tiles added or removed): the App lays out the
+    // window again.
+    std::function<void()> layout_changed;
 };
 
 /// State and input for the Control Panel flyout window. The App owns the window and backdrop;
@@ -97,9 +106,11 @@ public:
     void on_mouse_down(float x, float y);
     void on_mouse_move(float x, float y);
     void on_mouse_up(float x, float y);
-    /// Esc clears edit mode; returns true when it consumed the key.
+    /// Keyboard: Esc clears edit mode; arrows/Tab move the tile focus; Enter or Space activates
+    /// the focused tile; Delete removes it and R resizes it in edit mode.
+    /// Returns true when it consumed the key.
     bool on_key(unsigned int vk);
-    /// Last error from a failed widget action (shown nowhere yet; logged).
+    /// Last error from a failed widget action (also shown in the flyout footer).
     const std::wstring& last_error() const {
         return last_error_;
     }
@@ -108,11 +119,20 @@ private:
     struct WorkerState;
     struct Hits {
         island::ui::RectF panel;
-        island::ui::RectF edit_button;
-        island::ui::RectF content_top;
+        island::ui::RectF footer_button;
+        island::ui::RectF reset_button;
+        island::ui::RectF grid;
+        std::map<std::string, island::ui::RectF> tiles;
+        std::map<std::string, island::ui::RectF> remove_buttons;
+        std::map<std::string, island::ui::RectF> resize_buttons;
+        std::vector<std::pair<std::string, island::ui::RectF>> gallery;
+        std::array<island::ui::RectF, 3> media{};
+        island::ui::RectF mute_button;
+        island::ui::RectF output_button;
     };
 
     bool is_extension_id(const std::string& id) const;
+    bool is_builtin(const std::string& id) const;
     void run_job(std::function<void(std::shared_ptr<WorkerState>)> job);
     void toggle_radio(const std::string& id);
     void load_layout();
@@ -120,20 +140,33 @@ private:
     void refresh_media_and_media_volume();
     void toggle_widget(const std::string& id, const island::ui::RectF& rect);
     void launch_windows_app(const wchar_t* target);
+    void open_snap_layouts();
+    void activate_focused();
+    void move_focus(int step);
+    void after_layout_change(bool relayout);
+    std::vector<std::string> gallery_ids() const;
+    float gallery_height() const;
+    island::ui::RectF slider_track_rect(const std::string& id, const island::ui::RectF& rect) const;
+    bool apply_slider(const std::string& id, const island::ui::RectF& rect, float x);
+
     void render_tile(island::ui::Renderer& renderer, const shell::ControlPanelTile& tile,
                      const island::ui::RectF& rect, const core::Theme& theme,
-                     const core::ColorSet& colors, float exponent);
+                     const core::ColorSet& colors, float exponent, bool focused);
     void render_toggle(island::ui::Renderer& renderer, const island::ui::RectF& rect,
                        const core::Theme& theme, const core::ColorSet& colors, float exponent,
                        const std::wstring& symbol, const std::wstring& title,
-                       const std::wstring& value, bool on, bool available, bool compact_tile,
-                       bool pending);
+                       const std::wstring& value, bool on, bool available, bool inverted,
+                       bool compact_tile, bool pending, bool hovered, bool pressed);
     void render_slider(island::ui::Renderer& renderer, const shell::ControlPanelTile& tile,
                        const island::ui::RectF& rect, const core::Theme& theme,
-                       const core::ColorSet& colors, float exponent, bool is_sound);
-    island::ui::RectF slider_track_rect(const island::ui::RectF& rect, bool is_sound) const;
-    bool apply_slider(const std::string& id, const island::ui::RectF& rect, float x);
-
+                       const core::ColorSet& colors, float exponent, bool is_sound, bool hovered);
+    void render_media(island::ui::Renderer& renderer, const island::ui::RectF& rect,
+                      const core::Theme& theme, const core::ColorSet& colors, float exponent,
+                      bool hovered);
+    void render_round(island::ui::Renderer& renderer, const island::ui::RectF& rect,
+                      const core::Theme& theme, const core::ColorSet& colors, float exponent,
+                      const std::wstring& symbol, const std::wstring& title, bool dim,
+                      bool error, bool selected, bool hovered, bool pressed);
     ControlPanelHost host_;
     float dpi_ = 96.0f;
     bool dark_ = false;
@@ -142,27 +175,33 @@ private:
     bool edit_mode_ = false;
     bool layout_loaded_ = false;
 
-    platform::ToggleState wifi_, bluetooth_, airplane_, focus_, darkmode_, nightlight_;
+    platform::ToggleState wifi_, bluetooth_, nearby_, focus_, darkmode_;
+    std::wstring wifi_ssid_;
     bool brightness_available_ = false;
     int brightness_ = -1;
     bool volume_available_ = false;
     float volume_ = 0.0f;
     bool volume_muted_ = false;
     MediaTileState media_;
-    std::string pending_; // tile waiting on a duration action (progress indicator)
+    std::string pending_; // tile waiting on a worker action (progress indicator)
 
     std::string drag_tile_;
     bool dragging_ = false;
     bool drag_moved_ = false;
     island::ui::PointF drag_start_{};
-    int drag_start_col_ = 0;
-    int drag_start_row_ = 0;
     std::string slider_drag_;
+
+    std::string hover_tile_;
+    std::string pressed_tile_;
+    float hover_x_ = -1000.0f;
+    float hover_y_ = -1000.0f;
+    std::string focus_tile_;
+    bool keyboard_mode_ = false;
+    std::wstring last_error_;
 
     std::shared_ptr<WorkerState> worker_;
     std::thread worker_thread_;
     Hits hits_{};
-    std::wstring last_error_;
 };
 
 } // namespace island::app

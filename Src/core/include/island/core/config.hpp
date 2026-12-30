@@ -31,7 +31,7 @@ enum class BarNotificationPosition {
 
 /// App settings stored in %APPDATA%\dynamic-island\settings.json.
 struct Settings {
-    int version = 1;
+    int version = 2;
     AppMode mode = AppMode::Island;
     GlassMode glass_mode = GlassMode::Off;
     std::string theme = "default";
@@ -57,6 +57,8 @@ struct Settings {
     std::string active_profile = "default";
     /// Glass strength override from Settings > Appearance; negative uses the theme token.
     float glass_strength = -1.0f;
+    /// App colour variant: "auto" follows Windows, "light" or "dark" overrides it.
+    std::string theme_variant = "auto";
 
     bool component_enabled(const std::string& id) const {
         const auto it = components.find(id);
@@ -88,6 +90,9 @@ struct Settings {
 std::string_view to_string(GlassMode mode);
 std::string_view to_string(AppMode mode);
 std::string_view to_string(BarNotificationPosition position);
+
+/// True for the supported theme variant values: "auto", "light" and "dark".
+bool theme_variant_valid(std::string_view text);
 std::optional<GlassMode> glass_mode_from_string(std::string_view text);
 std::optional<AppMode> app_mode_from_string(std::string_view text);
 std::optional<BarNotificationPosition> bar_position_from_string(std::string_view text);

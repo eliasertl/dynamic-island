@@ -3,9 +3,12 @@
 #include <winrt/Windows.Devices.Radios.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Networking.Connectivity.h>
 #include <winrt/Windows.UI.Shell.h>
 
 #include <windows.h>
+
+#include <shellapi.h>
 
 #include <algorithm>
 #include <cmath>
@@ -176,6 +179,24 @@ bool set_radio(bool wifi_on, bool bluetooth_on, bool airplane_on, std::string& e
     }
 }
 
+std::wstring get_wifi_ssid() {
+    init_winrt();
+    try {
+        const auto profile = winrt::Windows::Networking::Connectivity::NetworkInformation::
+            GetInternetConnectionProfile();
+        if (profile == nullptr || !profile.IsWlanConnectionProfile()) {
+            return {};
+        }
+        const auto details = profile.WlanConnectionProfileDetails();
+        if (details == nullptr) {
+            return {};
+        }
+        return std::wstring(details.GetConnectedSsid());
+    } catch (...) {
+        return {};
+    }
+}
+
 ToggleState get_dark_mode() {
     ToggleState state;
     DWORD apps_light = 1;
@@ -288,6 +309,27 @@ bool set_focus(bool on) {
     } catch (...) {
         return false;
     }
+}
+
+ToggleState get_nearby_sharing() {
+    ToggleState state;
+    constexpr wchar_t kCdpKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\CDP";
+    DWORD policy = 0;
+    if (!read_reg_dword(HKEY_CURRENT_USER, kCdpKey, L"NearShareChannelUserAuthzPolicy", policy)) {
+        return state;
+    }
+    state.available = true;
+    state.on = policy != 0;
+    state.detail = state.on ? L"On" : L"Off";
+    return state;
+}
+
+bool open_settings_page(const wchar_t* uri) {
+    if (uri == nullptr || uri[0] == L'\0') {
+        return false;
+    }
+    const HINSTANCE result = ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<INT_PTR>(result) > 32;
 }
 
 DesktopGrid desktop_grid(float dpi) {

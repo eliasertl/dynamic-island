@@ -11,5 +11,6 @@ struct VolumeState {
 bool get_volume(VolumeState& state);
 bool set_volume(float level); // 0..1
 bool toggle_mute();
+bool set_mute(bool muted);
 
 } // namespace island::platform

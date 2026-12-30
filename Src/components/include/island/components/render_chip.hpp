@@ -16,14 +16,29 @@ inline std::wstring chip_label(const Snapshot& snapshot, bool compact) {
     return compact && !snapshot.compact.empty() ? snapshot.compact : snapshot.value;
 }
 
+/// Compact glyph size in DIPs: the row option when set, otherwise the theme default (14).
+inline float chip_icon_size(const ViewStyle& style) {
+    return style.icon_size > 0.0f ? style.icon_size : 14.0f;
+}
+
+/// Compact text size in DIPs: the row option when set, otherwise the theme caption size.
+inline float chip_text_size(const ViewStyle& style) {
+    return style.text_size > 0.0f ? style.text_size : style.theme.typography.caption_size;
+}
+
 /// Natural width of a compact chip: padding, icon slot, text, padding and 1 DIP slack for the
 /// text layout. Used to pack the one-line row so every gap between items is the same.
+/// Icon-only chips keep a 24 DIP minimum target at 100 %.
 inline float chip_width(ui::Renderer& renderer, const Snapshot& snapshot, bool compact,
                         const ViewStyle& style) {
     const core::Theme& theme = style.theme;
-    const float icon_width = compact ? 18.0f : 20.0f;
+    if (compact && style.icon_only) {
+        const float pad = ui::harmonic_scaled(theme.spacing.xs, style.dpi / 96.0f);
+        return std::max(24.0f, pad * 2.0f + chip_icon_size(style) + 4.0f);
+    }
+    const float icon_width = compact ? chip_icon_size(style) + 4.0f : 20.0f;
     const float pad = ui::harmonic_scaled(theme.spacing.xs, style.dpi / 96.0f);
-    const float value_size = compact ? theme.typography.caption_size : theme.typography.body_size;
+    const float value_size = compact ? chip_text_size(style) : theme.typography.body_size;
     const int weight = compact ? theme.typography.weight : theme.typography.title_weight;
     const std::wstring text = chip_label(snapshot, compact);
     const float text_width = renderer.measure_text(text, value_size, weight);
@@ -31,18 +46,28 @@ inline float chip_width(ui::Renderer& renderer, const Snapshot& snapshot, bool c
 }
 
 /// Shared compact chip rendering: icon first, value next, muted detail, optional progress bar.
-/// Used by components so status items look the same in both modes.
+/// Used by components so status items look the same in both modes. Icon-only chips show just
+/// the centred glyph (the row already enforces the 24 DIP target).
 inline void render_chip(ui::Renderer& renderer, const ui::RectF& rect, const ViewStyle& style,
                         const Snapshot& snapshot, bool compact) {
     const core::Theme& theme = style.theme;
     const core::ColorSet& colors = theme.colors(style.dark_variant);
-    const float icon_size = compact ? 14.0f : 15.0f;
-    const float icon_width = compact ? 18.0f : 20.0f;
+    const float icon_size = compact ? chip_icon_size(style) : 15.0f;
+    const float icon_width = compact ? icon_size + 4.0f : 20.0f;
     const float pad = ui::harmonic_scaled(theme.spacing.xs, style.dpi / 96.0f);
     const float x = rect.left + pad;
-    float content_right = rect.right - pad;
+    const float content_right = rect.right - pad;
     const bool show_progress = snapshot.progress >= 0.0f;
     const float bottom = show_progress ? rect.bottom - 6.0f * (style.dpi / 96.0f) : rect.bottom;
+
+    if (compact && style.icon_only) {
+        if (!snapshot.symbol.empty()) {
+            renderer.draw_symbol(snapshot.symbol,
+                                 ui::RectF{rect.left, rect.top, rect.right, bottom}, icon_size,
+                                 colors.text, ui::TextAlign::Center);
+        }
+        return;
+    }
 
     if (!snapshot.symbol.empty()) {
         renderer.draw_symbol(snapshot.symbol, ui::RectF{x, rect.top, x + icon_width, bottom},
@@ -51,7 +76,7 @@ inline void render_chip(ui::Renderer& renderer, const ui::RectF& rect, const Vie
 
     const bool two_lines = !compact && !snapshot.detail.empty() && rect.height() >= 36.0f;
     const float text_left = x + icon_width;
-    const float value_size = compact ? theme.typography.caption_size : theme.typography.body_size;
+    const float value_size = compact ? chip_text_size(style) : theme.typography.body_size;
     if (text_left < content_right) {
         if (two_lines) {
             const float half = (rect.height()) * 0.5f;

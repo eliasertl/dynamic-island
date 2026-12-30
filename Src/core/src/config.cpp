@@ -11,7 +11,8 @@
 namespace island::core {
 namespace {
 
-constexpr int kSettingsVersion = 1;
+constexpr int kSettingsVersion = 2;
+// Version 1 files have no themeVariant; it defaults to "auto" (today's look).
 using json = nlohmann::json;
 
 bool read_bool(const json& obj, const char* key, bool& out, std::string& error) {
@@ -133,12 +134,14 @@ SettingsResult parse_settings(std::string_view text) {
             result.error = "'version' must be an integer";
             return result;
         }
-        settings.version = version_it->get<int>();
-        if (settings.version != kSettingsVersion) {
-            result.error = "unsupported settings version " + std::to_string(settings.version);
+        const int version = version_it->get<int>();
+        if (version < 1 || version > kSettingsVersion) {
+            result.error = "unsupported settings version " + std::to_string(version);
             return result;
         }
     }
+    // The in-memory settings always use the current version; older files migrate by defaults.
+    settings.version = kSettingsVersion;
 
     std::string mode;
     if (!read_string(root, "mode", mode, result.error)) {
@@ -314,9 +317,21 @@ SettingsResult parse_settings(std::string_view text) {
         }
     }
 
+    if (!read_string(root, "themeVariant", settings.theme_variant, result.error)) {
+        return result;
+    }
+    if (!theme_variant_valid(settings.theme_variant)) {
+        result.error = "'themeVariant' must be auto, light or dark";
+        return result;
+    }
+
     result.settings = std::move(settings);
     result.ok = true;
     return result;
+}
+
+bool theme_variant_valid(std::string_view text) {
+    return text == "auto" || text == "light" || text == "dark";
 }
 
 bool load_settings(const std::filesystem::path& file, Settings& out, std::string& error) {
@@ -390,6 +405,7 @@ bool save_settings(const std::filesystem::path& file, const Settings& settings,
         {"lastPane", settings.last_pane},
         {"activeProfile", settings.active_profile},
         {"glassStrength", settings.glass_strength},
+        {"themeVariant", settings.theme_variant},
     };
     std::ofstream stream(file, std::ios::binary | std::ios::trunc);
     if (!stream) {

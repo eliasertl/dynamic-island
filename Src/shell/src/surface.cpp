@@ -41,10 +41,13 @@ SurfaceLayout compute_surface(const SurfaceInput& input) {
     const bool panel_card = input.notes && !input.notification;
     const float card_height = input.notes ? kBarNotesHeight : kBarNotificationHeight;
     if (input.mode == core::AppMode::Bar) {
+        const float bar_height = std::clamp(input.bar_height, 16.0f, 64.0f);
+        const float bar_padding = std::clamp(input.bar_padding, 0.0f, 16.0f);
+        const float bar_bottom = bar_padding * 2.0f + bar_height;
         const float width =
             std::max(kBarNotificationWidth + 2.0f * kBarSideMargin, input.monitor_width);
         layout.width = width;
-        layout.main = ui::RectF{0.0f, 0.0f, width, kBarHeight};
+        layout.main = ui::RectF{0.0f, bar_padding, width, bar_padding + bar_height};
         layout.main_radius = 0.0f; // solid full-width bar, no corners
         layout.show_notification = card;
         // Flyout cards open under their widget (clamped to the monitor with one gap on each
@@ -53,11 +56,11 @@ SurfaceLayout compute_surface(const SurfaceInput& input) {
         // animate as the card growing out of and back into the line.
         const float left = input.use_anchor ? anchored_card_left(input.anchor_x, width)
                                             : bar_notification_rect(width, input.bar_position).left;
-        const float top = kBarHeight + kBarNotificationGap;
+        const float top = bar_bottom + kBarNotificationGap;
         layout.notification_radius = panel_card ? input.panel_radius : input.card_radius;
         layout.notification =
             ui::RectF{left, top, left + kBarNotificationWidth, card ? top + card_height : top};
-        layout.height = card ? top + card_height + kBarNotificationGap : kBarHeight;
+        layout.height = card ? top + card_height + kBarNotificationGap : bar_bottom;
         return layout;
     }
 

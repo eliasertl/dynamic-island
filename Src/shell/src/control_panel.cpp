@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <map>
 #include <sstream>
 
 namespace island::shell {
@@ -28,21 +29,88 @@ std::string read_file(const std::filesystem::path& file) {
     return buffer.str();
 }
 
+// Version 1 tile ids that the redesign dropped (Airplane, Night light, Snipping Tool,
+// Camera, Settings).
+bool is_removed_v1_tile(const std::string& id) {
+    return id == "airplane" || id == "nightlight" || id == "snip" || id == "camera" ||
+           id == "settings";
+}
+
+// Version 1 tile ids that map onto a version 2 tile.
+std::string migrate_v1_id(const std::string& id) {
+    if (id == "launcher") {
+        return "apps";
+    }
+    if (id == "clock") {
+        return "worldclock";
+    }
+    if (id == "wifi" || id == "bluetooth" || id == "focus" || id == "darkmode" || id == "media" ||
+        id == "display" || id == "sound" || id == "timers" || id == "notes" || id == "calculator") {
+        return id;
+    }
+    return {}; // version 1 tile that no longer exists (airplane, nightlight, snip, camera,
+               // settings)
+}
+
+// Version 1 files stored tiles at old cells and sizes. Start from the new default layout and
+// move each mapped tile to its old cell when the canonical size fits there.
+ControlPanelLayout migrate_v1(const std::vector<ControlPanelTile>& old_tiles) {
+    ControlPanelLayout layout = default_control_panel_layout();
+    const ControlPanelLayout defaults = layout;
+    for (const ControlPanelTile& old_tile : old_tiles) {
+        const std::string id = migrate_v1_id(old_tile.id);
+        if (id.empty()) {
+            continue;
+        }
+        ControlPanelTile* target = find_control_tile(layout, id);
+        const ControlPanelTile* canonical = find_control_tile(defaults, id);
+        if (target == nullptr || canonical == nullptr) {
+            continue;
+        }
+        const int w = canonical->w;
+        const int h = canonical->h;
+        const int col = std::clamp(old_tile.col, 0, kControlPanelColumns - w);
+        const int row = std::clamp(old_tile.row, 0, kControlPanelMaxRows - h);
+        ControlPanelTile candidate{id, col, row, w, h};
+        bool blocked = false;
+        for (const ControlPanelTile& other : layout.tiles) {
+            if (other.id != id && tiles_overlap(candidate, other)) {
+                blocked = true;
+                break;
+            }
+        }
+        if (!blocked) {
+            target->col = col;
+            target->row = row;
+            target->w = w;
+            target->h = h;
+        }
+    }
+    return layout;
+}
+
 } // namespace
+
+bool is_builtin_control_tile(std::string_view id) {
+    for (const char* known :
+         {"wifi", "bluetooth", "nearby", "media", "apps", "layout", "darkmode", "focus", "display",
+          "sound", "notes", "timers", "calculator", "worldclock"}) {
+        if (id == known) {
+            return true;
+        }
+    }
+    return false;
+}
 
 ControlPanelLayout default_control_panel_layout() {
     ControlPanelLayout layout;
-    layout.version = 1;
+    layout.version = kControlPanelLayoutVersion;
     layout.tiles = {
-        tile("wifi", 0, 0, 2, 1),       tile("media", 2, 0, 2, 2),
-        tile("bluetooth", 0, 1, 1, 1),  tile("airplane", 1, 1, 1, 1),
-        tile("focus", 0, 2, 1, 1),      tile("darkmode", 1, 2, 1, 1),
-        tile("nightlight", 2, 2, 1, 1), tile("display", 0, 3, 4, 1),
-        tile("sound", 0, 4, 4, 1),      tile("snip", 0, 5, 1, 1),
-        tile("calculator", 1, 5, 1, 1), tile("clock", 2, 5, 1, 1),
-        tile("camera", 3, 5, 1, 1),     tile("timers", 0, 6, 1, 1),
-        tile("notes", 1, 6, 1, 1),      tile("launcher", 2, 6, 1, 1),
-        tile("settings", 3, 6, 1, 1),
+        tile("wifi", 0, 0, 2, 1),       tile("bluetooth", 0, 1, 2, 1),  tile("nearby", 0, 2, 2, 1),
+        tile("media", 2, 0, 2, 2),      tile("apps", 2, 2, 1, 1),       tile("layout", 3, 2, 1, 1),
+        tile("darkmode", 0, 3, 2, 1),   tile("focus", 2, 3, 2, 1),      tile("display", 0, 4, 4, 1),
+        tile("sound", 0, 5, 4, 1),      tile("notes", 0, 6, 1, 1),      tile("timers", 1, 6, 1, 1),
+        tile("calculator", 2, 6, 1, 1), tile("worldclock", 3, 6, 1, 1),
     };
     return layout;
 }
@@ -161,10 +229,15 @@ bool move_control_tile(ControlPanelLayout& layout, const std::string& id, int co
     }
     // Swap with the first covered tile when that tile fits at the old origin.
     ControlPanelTile* swap = covered.front();
-    if (covered.size() == 1 && swap->w == moved->w && swap->h == moved->h) {
+    if (covered.size() == 1) {
         ControlPanelTile swapped = *swap;
+        const int w = moved->w;
+        const int h = moved->h;
         swapped.col = old_col;
         swapped.row = old_row;
+        // The swapped tile takes the old origin; clamp so its right/bottom stays in the grid.
+        swapped.col = std::clamp(swapped.col, 0, std::max(0, kControlPanelColumns - swapped.w));
+        swapped.row = std::clamp(swapped.row, 0, std::max(0, kControlPanelMaxRows - swapped.h));
         bool blocked =
             swapped.right() > kControlPanelColumns || swapped.bottom() > kControlPanelMaxRows;
         for (const ControlPanelTile& other : layout.tiles) {
@@ -176,7 +249,8 @@ bool move_control_tile(ControlPanelLayout& layout, const std::string& id, int co
                 break;
             }
         }
-        if (!blocked) {
+        // Only swap when the dragged tile keeps its size and the other tile fits the old origin.
+        if (!blocked && swapped.w == w && swapped.h == h) {
             moved->col = col;
             moved->row = row;
             swap->col = swapped.col;
@@ -218,6 +292,106 @@ bool move_control_tile(ControlPanelLayout& layout, const std::string& id, int co
     moved->col = best_col;
     moved->row = best_row;
     return true;
+}
+
+bool add_control_tile(ControlPanelLayout& layout, const std::string& id, int w, int h) {
+    if (id.empty() || find_control_tile(layout, id) != nullptr) {
+        return false;
+    }
+    w = std::clamp(w, 1, kControlPanelColumns);
+    h = std::clamp(h, 1, kControlPanelMaxRows);
+    int col = 0;
+    int row = 0;
+    if (!find_free_control_slot(layout, w, h, {}, col, row)) {
+        return false;
+    }
+    layout.tiles.push_back(tile(id, col, row, w, h));
+    return true;
+}
+
+bool remove_control_tile(ControlPanelLayout& layout, const std::string& id) {
+    for (auto it = layout.tiles.begin(); it != layout.tiles.end(); ++it) {
+        if (it->id == id) {
+            layout.tiles.erase(it);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool resize_control_tile(ControlPanelLayout& layout, const std::string& id, int w, int h) {
+    ControlPanelTile* target = find_control_tile(layout, id);
+    if (target == nullptr) {
+        return false;
+    }
+    w = std::clamp(w, 1, kControlPanelColumns);
+    h = std::clamp(h, 1, kControlPanelMaxRows);
+    if (target->w == w && target->h == h) {
+        return false;
+    }
+    const int old_col = target->col;
+    const int old_row = target->row;
+    // Keep the origin when the new size fits there (clamped inside the grid).
+    const int col = std::clamp(old_col, 0, kControlPanelColumns - w);
+    const int row = std::clamp(old_row, 0, kControlPanelMaxRows - h);
+    ControlPanelTile candidate{id, col, row, w, h};
+    bool blocked = false;
+    for (const ControlPanelTile& other : layout.tiles) {
+        if (other.id != id && tiles_overlap(candidate, other)) {
+            blocked = true;
+            break;
+        }
+    }
+    if (!blocked) {
+        target->col = col;
+        target->row = row;
+        target->w = w;
+        target->h = h;
+        return true;
+    }
+    // Find the nearest free spot of the new size.
+    int best_col = -1;
+    int best_row = -1;
+    int best_distance = 0;
+    for (int r = 0; r <= kControlPanelMaxRows - h; ++r) {
+        for (int c = 0; c <= kControlPanelColumns - w; ++c) {
+            ControlPanelTile spot{id, c, r, w, h};
+            bool spot_blocked = false;
+            for (const ControlPanelTile& other : layout.tiles) {
+                if (other.id != id && tiles_overlap(spot, other)) {
+                    spot_blocked = true;
+                    break;
+                }
+            }
+            if (spot_blocked) {
+                continue;
+            }
+            const int distance = (c - old_col) * (c - old_col) + (r - old_row) * (r - old_row);
+            if (best_col < 0 || distance < best_distance) {
+                best_col = c;
+                best_row = r;
+                best_distance = distance;
+            }
+        }
+    }
+    if (best_col < 0) {
+        return false;
+    }
+    target->col = best_col;
+    target->row = best_row;
+    target->w = w;
+    target->h = h;
+    return true;
+}
+
+void reset_control_panel_layout(ControlPanelLayout& layout,
+                                const std::vector<std::string>& extension_ids) {
+    layout = default_control_panel_layout();
+    ensure_control_tiles(layout, extension_ids);
+}
+
+bool control_tile_can_resize(const std::string& id) {
+    return id == "wifi" || id == "bluetooth" || id == "nearby" || id == "darkmode" || id == "focus";
 }
 
 ui::RectF control_tile_rect(const ControlPanelTile& tile, float origin_x, float origin_y,
@@ -264,20 +438,26 @@ ControlPanelLayoutResult parse_control_panel_layout(std::string_view text) {
         result.error = "Control Panel layout is not valid JSON";
         return result;
     }
-    ControlPanelLayout layout;
-    const auto version = root.find("version");
-    if (version != root.end()) {
-        if (!version->is_number_integer() || version->get<int>() != 1) {
+    int version = kControlPanelLayoutVersion;
+    const auto version_it = root.find("version");
+    if (version_it != root.end()) {
+        if (!version_it->is_number_integer()) {
+            result.error = "Control Panel layout version must be an integer";
+            return result;
+        }
+        version = version_it->get<int>();
+        if (version < 1 || version > kControlPanelLayoutVersion) {
             result.error = "unsupported Control Panel layout version";
             return result;
         }
     }
-    const auto tiles = root.find("tiles");
-    if (tiles == root.end() || !tiles->is_array()) {
+    const auto tiles_it = root.find("tiles");
+    if (tiles_it == root.end() || !tiles_it->is_array()) {
         result.error = "Control Panel layout needs a 'tiles' array";
         return result;
     }
-    for (const auto& item : *tiles) {
+    std::vector<ControlPanelTile> parsed;
+    for (const auto& item : *tiles_it) {
         if (!item.is_object()) {
             result.error = "Control Panel tile must be an object";
             return result;
@@ -313,21 +493,56 @@ ControlPanelLayoutResult parse_control_panel_layout(std::string_view text) {
             result.error = "Control Panel tile '" + entry.id + "' is outside the grid";
             return result;
         }
-        if (find_control_tile(layout, entry.id) != nullptr) {
-            result.error = "duplicate Control Panel tile '" + entry.id + "'";
-            return result;
-        }
-        for (const ControlPanelTile& other : layout.tiles) {
+        for (const ControlPanelTile& other : parsed) {
+            if (other.id == entry.id) {
+                result.error = "duplicate Control Panel tile '" + entry.id + "'";
+                return result;
+            }
             if (tiles_overlap(entry, other)) {
                 result.error =
                     "Control Panel tiles '" + other.id + "' and '" + entry.id + "' overlap";
                 return result;
             }
         }
-        layout.tiles.push_back(std::move(entry));
+        parsed.push_back(std::move(entry));
     }
-    if (layout.tiles.empty()) {
-        layout = default_control_panel_layout();
+
+    ControlPanelLayout layout;
+    if (version == 1) {
+        // Version 1 had a different tile set (no Nearby Sharing, Apps, Layout or World clock;
+        // extra Snipping Tool, Camera, Night light, Airplane and Settings tiles).
+        layout = migrate_v1(parsed);
+        // Extra version 1 tiles that are not built in (extension widgets) keep their spot
+        // when it is free in the new layout.
+        for (const ControlPanelTile& old_tile : parsed) {
+            if (is_removed_v1_tile(old_tile.id) || is_builtin_control_tile(old_tile.id) ||
+                !migrate_v1_id(old_tile.id).empty() ||
+                find_control_tile(layout, old_tile.id) != nullptr) {
+                continue;
+            }
+            ControlPanelTile candidate{old_tile.id, old_tile.col, old_tile.row, 1, 1};
+            bool blocked = false;
+            for (const ControlPanelTile& other : layout.tiles) {
+                if (tiles_overlap(candidate, other)) {
+                    blocked = true;
+                    break;
+                }
+            }
+            if (!blocked) {
+                layout.tiles.push_back(candidate);
+            } else {
+                add_control_tile(layout, old_tile.id, 1, 1);
+            }
+        }
+        if (layout.tiles.empty()) {
+            layout = default_control_panel_layout();
+        }
+    } else {
+        layout.version = kControlPanelLayoutVersion;
+        layout.tiles = std::move(parsed);
+        if (layout.tiles.empty()) {
+            layout = default_control_panel_layout();
+        }
     }
     result.layout = std::move(layout);
     result.ok = true;
@@ -360,7 +575,7 @@ bool save_control_panel_layout(const std::filesystem::path& file, const ControlP
         tiles.push_back(json{
             {"id", item.id}, {"col", item.col}, {"row", item.row}, {"w", item.w}, {"h", item.h}});
     }
-    const json root = {{"version", 1}, {"tiles", std::move(tiles)}};
+    const json root = {{"version", kControlPanelLayoutVersion}, {"tiles", std::move(tiles)}};
     std::ofstream stream(file, std::ios::binary | std::ios::trunc);
     if (!stream) {
         error = "cannot write '" + island::core::to_utf8(file) + "'";

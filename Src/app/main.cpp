@@ -105,6 +105,8 @@ constexpr UINT kGlassFastTimerMs = 33;
 constexpr UINT kGlassSlowTimerMs = 2000;
 constexpr double kGlassStaticSeconds = 1.0;
 constexpr float kOverlayExtraHeight = 52.0f;
+constexpr float kEditToolbarHeight = 64.0f;
+constexpr float kEditToolbarExtraHeight = 78.0f;
 
 // Launcher window layout in DIPs. The window is fixed size, centered on the monitor with the
 // active window.
@@ -271,6 +273,17 @@ bool surface_equal(const island::shell::SurfaceLayout& a, const island::shell::S
            a.show_notification == b.show_notification && a.main_radius == b.main_radius &&
            a.notification_radius == b.notification_radius;
 }
+
+/// Geometry of the live preview strip: the real surface drawn scaled to fit the tray.
+struct PreviewGeom {
+    island::shell::SurfaceLayout surface;
+    float scale = 1.0f;
+    float off_x = 0.0f; // offset of the scaled surface inside the preview content rect
+    float off_y = 0.0f;
+    float draw_x = 0.0f; // surface origin in draw coordinates (before the scale transform)
+    float draw_y = 0.0f;
+    bool island_like = false;
+};
 
 class App {
 public:
@@ -458,6 +471,16 @@ private:
     void render_edit_slots(island::ui::Renderer& renderer,
                            const island::shell::SurfaceLayout& surface,
                            const island::components::ViewStyle& style);
+    island::ui::RectF edit_toolbar_rect(const island::shell::SurfaceLayout& surface) const;
+    void render_edit_toolbar(island::ui::Renderer& renderer,
+                             const island::shell::SurfaceLayout& surface,
+                             const island::components::ViewStyle& style);
+    void handle_edit_toolbar_click(float x, float y);
+    std::wstring slot_title(const std::string& id) const;
+    void normalize_layout_order(island::core::Layout& layout) const;
+    void settings_after_layout(bool bar_changed);
+    PreviewGeom preview_geometry(const island::ui::RectF& rect, island::ui::Renderer& renderer);
+    void render_layout_preview(island::ui::Renderer& renderer, const island::ui::RectF& rect);
     void render_notification(island::ui::Renderer& renderer, const island::ui::RectF& content,
                              const island::components::ViewStyle& style);
     void render_notes(island::ui::Renderer& renderer, const island::ui::RectF& content,
@@ -469,10 +492,15 @@ private:
         std::string id;
         island::components::Component* component = nullptr;
         island::ui::RectF rect;
+        bool separator = false;
+        bool icon_only = false;
     };
     /// One-line row of enabled components, packed to their content width with equal gaps.
-    std::vector<RowSlot> row_slots(const island::shell::SurfaceLayout& surface);
-    float row_content_width();
+    /// The optional renderer is used for text measuring (preview strip); default is the
+    /// surface window renderer.
+    std::vector<RowSlot> row_slots(const island::shell::SurfaceLayout& surface,
+                                   island::ui::Renderer* renderer = nullptr);
+    float row_content_width(island::ui::Renderer* renderer = nullptr);
 
     // Card below the line: notification or notes flyout. closing_card_ keeps the last card's
     // content drawn while its close animation shrinks the card into the line.
@@ -608,6 +636,8 @@ private:
     std::shared_ptr<std::atomic<bool>> alive_;
     std::vector<ComponentEntry> components_;
     std::string focused_id_;
+    std::string settings_selected_slot_;
+    std::vector<std::pair<std::string, island::ui::RectF>> edit_toolbar_hits_;
 
     bool edit_mode_ = false;
     bool notification_active_ = false;
@@ -686,6 +716,7 @@ private:
     std::size_t drag_slot_ = 0;
     island::ui::PointF drag_start_{};
     island::core::LayoutSlot drag_initial_;
+    island::ui::RectF drag_initial_rect_{};
 
     island::shell::SurfaceAnimator animator_;
     bool animator_ready_ = false;
@@ -1191,19 +1222,17 @@ island::shell::SurfaceInput App::make_surface_input() {
     if (is_island_like(settings_.mode)) {
         input.content_width = row_content_width();
         if (edit_mode_) {
-            // Edit mode draws the layout slot rects, so the pill must fit the whole layout.
-            float layout_right = 0.0f;
-            for (const island::core::LayoutSlot& slot : layout_for(settings_.mode).slots) {
-                layout_right = std::max(layout_right, slot.right());
-            }
-            input.content_width =
-                std::max(input.content_width, layout_right + island::shell::kIslandContentPad);
+            // Edit mode shows the packed row with room for the selection outline and resize
+            // handles.
+            input.content_width = row_content_width() + 24.0f;
         }
     }
     input.notes = notes_open_;
     input.island_radius = effective_theme_.radius.island;
     input.card_radius = effective_theme_.radius.card;
     input.panel_radius = effective_theme_.radius.panel;
+    input.bar_height = layout_for(settings_.mode).bar_height;
+    input.bar_padding = layout_for(settings_.mode).bar_padding;
     return input;
 }
 
@@ -1275,7 +1304,8 @@ void App::update_window_geometry(const island::shell::SurfaceLayout& surface) {
         return;
     }
     const float scale = dpi_ / 96.0f;
-    const float extra = settings_.performance_overlay ? kOverlayExtraHeight : 0.0f;
+    const float extra = (settings_.performance_overlay ? kOverlayExtraHeight : 0.0f) +
+                        (edit_mode_ ? kEditToolbarExtraHeight : 0.0f);
     const int width_px = std::max(1, static_cast<int>(std::lround(surface.width * scale)));
     const int height_px =
         std::max(1, static_cast<int>(std::lround((surface.height + extra) * scale)));
@@ -1321,6 +1351,11 @@ void App::update_window_geometry(const island::shell::SurfaceLayout& surface) {
 
 void App::refresh_presentation() {
     dark_variant_ = island::platform::is_dark_app_theme();
+    if (settings_.theme_variant == "dark") {
+        dark_variant_ = true;
+    } else if (settings_.theme_variant == "light") {
+        dark_variant_ = false;
+    }
     animations_on_ = island::platform::animations_enabled();
     effective_theme_ = theme_;
     if (island::platform::high_contrast_enabled()) {
@@ -1767,8 +1802,11 @@ void App::set_edit_mode(bool edit) {
         if (launcher_open_) {
             close_launcher();
         }
+    } else {
+        focused_id_.clear();
     }
     refresh_surface(true);
+    request_settings_redraw();
 }
 
 void App::toggle_mode() {
@@ -1788,9 +1826,11 @@ void App::toggle_mode() {
     drag_mode_ = DragMode::None;
     notes_open_ = false;
     focused_id_.clear();
+    settings_selected_slot_.clear();
     save_settings();
     update_app_bar();
     refresh_surface(false);
+    request_settings_redraw();
     spdlog::info("mode -> {}", island::core::to_string(settings_.mode));
 }
 
@@ -1821,7 +1861,8 @@ void App::update_app_bar() {
     // maximized windows stop below the surface. The island keeps the pill height;
     // the bar keeps its full height.
     const float strip_dip = settings_.mode == island::core::AppMode::Bar
-                                ? island::shell::kBarHeight
+                                ? layout_for(island::core::AppMode::Bar).bar_height +
+                                      2.0f * layout_for(island::core::AppMode::Bar).bar_padding
                                 : island::shell::kIslandCompactHeight;
     const int thickness_px = std::max(1, static_cast<int>(std::lround(strip_dip * dpi_ / 96.0f)));
     if (!app_bar_registered_) {
@@ -2739,6 +2780,9 @@ void App::update_hit_region() {
     if (surface.show_notification) {
         add(surface.notification);
     }
+    if (edit_mode_) {
+        add(edit_toolbar_rect(surface));
+    }
     if (settings_.performance_overlay) {
         add(overlay_panel_rect(surface));
     }
@@ -2792,33 +2836,443 @@ island::ui::RectF App::overlay_panel_rect(const island::shell::SurfaceLayout& su
     const float panel_width = std::clamp(text_width + 24.0f, 120.0f, std::min(360.0f, max_width));
     float panel_left = is_island_like(settings_.mode) ? surface.main.left + 8.0f : 8.0f;
     panel_left = std::clamp(panel_left, 8.0f, std::max(8.0f, surface.width - 8.0f - panel_width));
-    return island::ui::RectF{panel_left, surface.height + 6.0f, panel_left + panel_width,
-                             surface.height + 48.0f};
+    const float top = surface.height + 6.0f + (edit_mode_ ? kEditToolbarExtraHeight : 0.0f);
+    return island::ui::RectF{panel_left, top, panel_left + panel_width, top + 42.0f};
+}
+
+island::ui::RectF App::edit_toolbar_rect(const island::shell::SurfaceLayout& surface) const {
+    const float width = std::clamp(surface.width - 16.0f, 320.0f, 780.0f);
+    float left = is_island_like(settings_.mode) ? surface.main.left + 8.0f : 8.0f;
+    left = std::clamp(left, 8.0f, std::max(8.0f, surface.width - 8.0f - width));
+    const float top = surface.height + 6.0f;
+    return island::ui::RectF{left, top, left + width, top + kEditToolbarHeight};
+}
+
+std::wstring App::slot_title(const std::string& id) const {
+    static const std::map<std::string, const wchar_t*> titles = {
+        {"clock", L"Clock"},           {"weather", L"Weather"},
+        {"sysmon", L"System monitor"}, {"volume", L"Volume"},
+        {"battery", L"Battery"},       {"notes", L"Notes"},
+        {"timers", L"Timers"},         {"worldclock", L"World clock"},
+        {"media", L"Media"},           {"controlpanel", L"Control Panel"},
+        {"launcher", L"Launcher"},     {"layout", L"Layout"},
+    };
+    const auto it = titles.find(id);
+    if (it != titles.end()) {
+        return it->second;
+    }
+    if (id.rfind("separator", 0) == 0) {
+        return L"Separator";
+    }
+    return to_wide(id);
+}
+
+void App::normalize_layout_order(island::core::Layout& layout) const {
+    for (std::size_t i = 0; i < layout.slots.size(); ++i) {
+        layout.slots[i].x = 8.0f + static_cast<float>(i) * 1000.0f;
+    }
+    island::core::arrange_layout_row(layout);
+}
+
+void App::settings_after_layout(bool bar_changed) {
+    save_layout(settings_.mode);
+    if (bar_changed) {
+        update_app_bar();
+    }
+    refresh_surface(true);
+    request_settings_redraw();
+    if (control_panel_shown_) {
+        request_control_panel_redraw();
+    }
+}
+
+PreviewGeom App::preview_geometry(const island::ui::RectF& rect, island::ui::Renderer& renderer) {
+    PreviewGeom geom;
+    const island::core::Layout& layout = layout_for(settings_.mode);
+    const bool island_like = is_island_like(settings_.mode);
+    geom.island_like = island_like;
+    float width = 0.0f;
+    float height = 0.0f;
+    if (island_like) {
+        width = std::max(island::shell::kIslandCompactWidth, row_content_width(&renderer));
+        height = island::shell::kIslandCompactHeight;
+    } else {
+        // The bar preview keeps the real bar width when it fits the strip. A narrow strip
+        // scales a wider row down so the left and right groups never overlap.
+        height =
+            std::clamp(layout.bar_height, island::core::kMinBarHeight, island::core::kMaxBarHeight);
+        island::components::ViewStyle base_style{effective_theme_, dark_variant_, dpi_};
+        base_style.icon_size = layout.icon_size;
+        base_style.text_size = layout.text_size;
+        const float gap =
+            std::clamp(layout.row_gap, island::core::kMinRowGap, island::core::kMaxRowGap);
+        const float side = island::shell::kRowSidePad;
+        const bool split = layout.row_align == "left";
+        float left_total = 0.0f;
+        float right_total = 0.0f;
+        int left_count = 0;
+        int right_count = 0;
+        for (const island::core::LayoutSlot& slot : layout.slots) {
+            if (slot.hidden) {
+                continue;
+            }
+            float slot_w = 16.0f;
+            if (!slot.separator) {
+                island::components::Component* c = component(slot.id);
+                if (c == nullptr || !settings_.component_enabled(slot.id)) {
+                    continue;
+                }
+                island::components::ViewStyle item_style = base_style;
+                item_style.icon_only = slot.icon_only;
+                slot_w = island::components::chip_width(renderer, c->snapshot(), true, item_style);
+                if (slot.icon_only) {
+                    slot_w = std::max(slot_w, 24.0f);
+                }
+                slot_w = std::max(slot_w, slot.min_width);
+            }
+            if (split && slot.anchor_right) {
+                right_total += slot_w;
+                ++right_count;
+            } else {
+                left_total += slot_w;
+                ++left_count;
+            }
+        }
+        float natural = 2.0f * side + left_total + right_total;
+        int items = left_count + right_count;
+        if (split) {
+            items +=
+                (left_count > 0 ? left_count - 1 : 0) + (right_count > 0 ? right_count - 1 : 0);
+        } else if (items > 0) {
+            items -= 1;
+        }
+        natural += gap * static_cast<float>(std::max(0, items));
+        width = std::max({200.0f, rect.width(), natural});
+    }
+    island::shell::SurfaceLayout surface;
+    surface.width = width;
+    surface.height = height;
+    surface.main = island::ui::RectF{0.0f, 0.0f, width, height};
+    surface.main_radius = island_like ? effective_theme_.radius.island : 0.0f;
+    geom.surface = surface;
+    const float scale = std::min(
+        {1.0f, std::max(1.0f, rect.width()) / width, std::max(1.0f, rect.height()) / height});
+    geom.scale = std::max(0.05f, scale);
+    geom.off_x = (rect.width() - width * geom.scale) * 0.5f;
+    geom.off_y = (rect.height() - height * geom.scale) * 0.5f;
+    const island::ui::PointF c = rect.center();
+    geom.draw_x = c.x + (rect.left + geom.off_x - c.x) / geom.scale;
+    geom.draw_y = c.y + (rect.top + geom.off_y - c.y) / geom.scale;
+    return geom;
+}
+
+void App::render_layout_preview(island::ui::Renderer& renderer, const island::ui::RectF& rect) {
+    PreviewGeom geom = preview_geometry(rect, renderer);
+    const bool scaled = std::fabs(geom.scale - 1.0f) > 0.001f;
+    if (scaled) {
+        renderer.push_frame_effect(geom.scale, rect.center().x, rect.center().y, 1.0f);
+    }
+    const island::ui::RectF main{
+        geom.draw_x + geom.surface.main.left, geom.draw_y + geom.surface.main.top,
+        geom.draw_x + geom.surface.main.right, geom.draw_y + geom.surface.main.bottom};
+    renderer.draw_squircle_glass(main, geom.island_like ? geom.surface.main_radius : 0.0f,
+                                 effective_theme_.squircle_exponent, effective_theme_,
+                                 dark_variant_, settings_.glass_mode);
+    const island::components::ViewStyle style{effective_theme_, dark_variant_, dpi_};
+    const island::core::Layout& layout = layout_for(settings_.mode);
+    const island::core::ColorSet& colors = effective_theme_.colors(dark_variant_);
+    for (const RowSlot& item : row_slots(geom.surface, &renderer)) {
+        if (item.separator) {
+            const float cx = geom.draw_x + (item.rect.left + item.rect.right) * 0.5f;
+            const float cy = geom.draw_y + (item.rect.top + item.rect.bottom) * 0.5f;
+            renderer.fill_squircle(island::ui::RectF{cx - 1.0f, cy - 8.0f, cx + 1.0f, cy + 8.0f},
+                                   1.0f, effective_theme_.squircle_exponent,
+                                   with_alpha(colors.text, 0.45f));
+            continue;
+        }
+        if (item.component == nullptr) {
+            continue;
+        }
+        island::components::ViewStyle item_style = style;
+        item_style.icon_only = item.icon_only;
+        item_style.icon_size = layout.icon_size;
+        item_style.text_size = layout.text_size;
+        item.component->render(
+            renderer,
+            island::ui::RectF{geom.draw_x + item.rect.left, geom.draw_y + item.rect.top,
+                              geom.draw_x + item.rect.right, geom.draw_y + item.rect.bottom},
+            item_style);
+    }
+    if (scaled) {
+        renderer.pop_frame_effect();
+    }
 }
 
 void App::render_edit_slots(island::ui::Renderer& renderer,
                             const island::shell::SurfaceLayout& surface,
                             const island::components::ViewStyle& style) {
     const island::core::Layout& layout = layout_for(settings_.mode);
-    const bool in_island = is_island_like(settings_.mode);
+    const float exponent = effective_theme_.squircle_exponent;
     const island::core::ColorSet& colors = effective_theme_.colors(dark_variant_);
-    for (const island::core::LayoutSlot& slot : layout.slots) {
-        island::components::Component* c = component(slot.id);
-        if (c == nullptr || !settings_.component_enabled(slot.id)) {
+    // Edit mode draws the same packed row as normal mode, so every element sits where the
+    // surface places it. Dragging reorders that row; resizing raises the minimum width.
+    const auto items = row_slots(surface, &renderer);
+    for (const RowSlot& item : items) {
+        const island::core::LayoutSlot* slot = island::core::find_slot(layout, item.id);
+        if (slot == nullptr) {
             continue;
         }
-        const island::ui::RectF rect =
-            island::shell::slot_rect(slot, surface.width, in_island, surface.main);
-        renderer.fill_squircle(rect, effective_theme_.radius.control,
-                               effective_theme_.squircle_exponent,
-                               with_alpha(colors.separator, 0.18f));
-        c->render(renderer, rect, style);
-        if (edit_mode_) {
+        const island::ui::RectF rect = item.rect;
+        const bool selected = item.id == focused_id_;
+        if (item.separator) {
+            if (selected) {
+                renderer.fill_squircle(rect, effective_theme_.radius.control, exponent,
+                                       with_alpha(colors.accent, 0.24f));
+            }
+            const float cx = rect.center().x;
+            renderer.fill_squircle(island::ui::RectF{cx - 1.0f, rect.center().y - 8.0f, cx + 1.0f,
+                                                     rect.center().y + 8.0f},
+                                   1.0f, exponent,
+                                   selected ? colors.accent : with_alpha(colors.text, 0.55f));
+            continue;
+        }
+        island::components::Component* c = component(slot->id);
+        if (c == nullptr || !settings_.component_enabled(slot->id)) {
+            continue;
+        }
+        renderer.fill_squircle(rect, effective_theme_.radius.control, exponent,
+                               selected ? with_alpha(colors.accent, 0.20f)
+                                        : with_alpha(colors.separator, 0.18f));
+        if (selected) {
+            const float t = 2.0f;
+            const island::ui::RectF outer = rect.inset(-3.0f);
+            renderer.fill_squircle(
+                island::ui::RectF{outer.left, outer.top, outer.right, outer.top + t},
+                effective_theme_.radius.control, exponent, with_alpha(colors.accent, 0.95f));
+            renderer.fill_squircle(
+                island::ui::RectF{outer.left, outer.bottom - t, outer.right, outer.bottom},
+                effective_theme_.radius.control, exponent, with_alpha(colors.accent, 0.95f));
+            renderer.fill_squircle(
+                island::ui::RectF{outer.left, outer.top, outer.left + t, outer.bottom},
+                effective_theme_.radius.control, exponent, with_alpha(colors.accent, 0.95f));
+            renderer.fill_squircle(
+                island::ui::RectF{outer.right - t, outer.top, outer.right, outer.bottom},
+                effective_theme_.radius.control, exponent, with_alpha(colors.accent, 0.95f));
+        }
+        island::components::ViewStyle item_style = style;
+        item_style.icon_only = slot->icon_only;
+        item_style.icon_size = layout.icon_size;
+        item_style.text_size = layout.text_size;
+        c->render(renderer, rect, item_style);
+        // Resize handle at the lower right corner.
+        if (!slot->separator) {
             const float handle = 8.0f;
             const island::ui::RectF corner{rect.right - handle - 2.0f, rect.bottom - handle - 2.0f,
                                            rect.right - 2.0f, rect.bottom - 2.0f};
-            renderer.fill_squircle(corner, 2.0f, effective_theme_.squircle_exponent, colors.accent);
+            renderer.fill_squircle(corner, 2.0f, exponent,
+                                   selected ? colors.accent : with_alpha(colors.accent, 0.85f));
         }
+    }
+    // Drop indicator: an accent bar at the dragged element's edge.
+    if (edit_mode_ && drag_mode_ == DragMode::Move) {
+        for (const RowSlot& item : items) {
+            if (item.id != focused_id_) {
+                continue;
+            }
+            const float x = std::clamp(item.rect.left - 5.0f, 4.0f, surface.width - 4.0f);
+            renderer.fill_squircle(island::ui::RectF{x - 1.5f, surface.main.top + 2.0f, x + 1.5f,
+                                                     surface.main.bottom - 2.0f},
+                                   1.5f, exponent, colors.accent);
+            break;
+        }
+    }
+}
+
+void App::render_edit_toolbar(island::ui::Renderer& renderer,
+                              const island::shell::SurfaceLayout& surface,
+                              const island::components::ViewStyle& style) {
+    (void)style;
+    edit_toolbar_hits_.clear();
+    const island::ui::RectF bar = edit_toolbar_rect(surface);
+    const island::core::ColorSet& colors = effective_theme_.colors(dark_variant_);
+    const float exponent = effective_theme_.squircle_exponent;
+    renderer.draw_squircle_glass(bar, effective_theme_.radius.card, exponent, effective_theme_,
+                                 dark_variant_, settings_.glass_mode);
+    const island::core::Layout& layout = layout_for(settings_.mode);
+    const island::core::LayoutSlot* selected = island::core::find_slot(layout, focused_id_);
+    const float row1_top = bar.top + 6.0f;
+    const float button_h = 24.0f;
+    float x = bar.left + 12.0f;
+    renderer.draw_text(
+        selected != nullptr ? slot_title(selected->id) : std::wstring(L"Select an element"),
+        island::ui::RectF{x, row1_top, x + 138.0f, row1_top + button_h},
+        effective_theme_.typography.caption_size, effective_theme_.typography.title_weight,
+        selected != nullptr ? colors.text : colors.text_muted);
+    x += 146.0f;
+    // Buttons record their hit rects; handle_edit_toolbar_click runs the matching command.
+    // Command order: icon, hide, width-, width+, left, right, addsep, remove.
+    auto add_button = [&](const std::string& command, const std::wstring& label, float width,
+                          bool active, bool enabled) {
+        if (x + width > bar.right - 8.0f) {
+            return;
+        }
+        const island::ui::RectF rect{x, row1_top, x + width, row1_top + button_h};
+        renderer.fill_squircle(rect, effective_theme_.radius.control, exponent,
+                               active ? with_alpha(colors.accent, enabled ? 0.88f : 0.35f)
+                                      : with_alpha(colors.surface_raised, enabled ? 0.80f : 0.30f));
+        renderer.draw_text(label, rect, effective_theme_.typography.caption_size - 1.0f,
+                           effective_theme_.typography.title_weight,
+                           active ? colors.on_tint : (enabled ? colors.text : colors.text_muted),
+                           island::ui::TextAlign::Center);
+        if (enabled) {
+            edit_toolbar_hits_.emplace_back(command, rect);
+        }
+        x += width + 5.0f;
+    };
+    const bool has_selection = selected != nullptr;
+    const bool is_separator = selected != nullptr && selected->separator;
+    add_button("icon", L"Icon only", 68.0f, has_selection && selected->icon_only,
+               has_selection && !is_separator);
+    add_button("hide", L"Hide", 48.0f, false, has_selection && !is_separator);
+    add_button("width-", L"\u2212", 26.0f, false, has_selection && !is_separator);
+    add_button("width+", L"+", 26.0f, false, has_selection && !is_separator);
+    add_button("left", L"\u2190", 28.0f, false, has_selection);
+    add_button("right", L"\u2192", 28.0f, false, has_selection);
+    add_button("addsep", L"Add separator", 88.0f, false, true);
+    add_button("remove", L"Remove", 58.0f, false, is_separator);
+
+    // Row 2: hidden elements as chips to bring them back; hint when none are hidden.
+    const float row2_top = bar.top + 36.0f;
+    float hx = bar.left + 12.0f;
+    bool any_hidden = false;
+    for (const island::core::LayoutSlot& slot : layout.slots) {
+        if (!slot.hidden) {
+            continue;
+        }
+        any_hidden = true;
+        const std::wstring title = slot_title(slot.id);
+        const float width =
+            std::clamp(renderer.measure_text(title, effective_theme_.typography.caption_size - 1.0f,
+                                             effective_theme_.typography.weight) +
+                           20.0f,
+                       44.0f, 130.0f);
+        if (hx + width > bar.right - 8.0f) {
+            break;
+        }
+        const island::ui::RectF chip{hx, row2_top, hx + width, row2_top + 22.0f};
+        renderer.fill_squircle(chip, 11.0f, exponent, with_alpha(colors.surface_raised, 0.75f));
+        renderer.draw_text(title, chip, effective_theme_.typography.caption_size - 1.0f,
+                           effective_theme_.typography.weight, colors.text,
+                           island::ui::TextAlign::Center);
+        edit_toolbar_hits_.emplace_back("show:" + slot.id, chip);
+        hx += width + 5.0f;
+    }
+    renderer.draw_text(
+        any_hidden ? std::wstring(L"Drag to move. Pull out to hide.")
+                   : std::wstring(L"Drag to move. Alt+Left/Right moves the selected element."),
+        island::ui::RectF{hx, row2_top, bar.right - 10.0f, row2_top + 22.0f},
+        effective_theme_.typography.caption_size - 2.0f, effective_theme_.typography.weight,
+        with_alpha(colors.text, 0.6f), island::ui::TextAlign::Right);
+}
+
+void App::handle_edit_toolbar_click(float x, float y) {
+    for (const auto& [command, rect] : edit_toolbar_hits_) {
+        if (!rect_contains(rect, x, y)) {
+            continue;
+        }
+        island::core::Layout& layout = layout_for(settings_.mode);
+        if (command.rfind("show:", 0) == 0) {
+            island::core::LayoutSlot* slot = island::core::find_slot(layout, command.substr(5));
+            if (slot != nullptr) {
+                slot->hidden = false;
+                settings_after_layout(false);
+            }
+            return;
+        }
+        if (command == "addsep") {
+            int index = static_cast<int>(layout.slots.size());
+            if (!focused_id_.empty()) {
+                for (std::size_t i = 0; i < layout.slots.size(); ++i) {
+                    if (layout.slots[i].id == focused_id_) {
+                        index = static_cast<int>(i) + 1;
+                        break;
+                    }
+                }
+            }
+            island::core::LayoutSlot* before = index < static_cast<int>(layout.slots.size())
+                                                   ? &layout.slots[static_cast<std::size_t>(index)]
+                                                   : nullptr;
+            const float sep_x = before != nullptr ? before->x : 0.0f;
+            const std::string id = island::core::insert_separator(
+                layout,
+                static_cast<std::size_t>(
+                    std::clamp(index, 0, static_cast<int>(layout.slots.size()))),
+                sep_x);
+            if (!id.empty()) {
+                normalize_layout_order(layout);
+                focused_id_ = id;
+                settings_selected_slot_ = id;
+                settings_after_layout(false);
+            }
+            return;
+        }
+        island::core::LayoutSlot* slot = island::core::find_slot(layout, focused_id_);
+        if (slot == nullptr) {
+            return;
+        }
+        if (command == "icon") {
+            if (!slot->separator) {
+                slot->icon_only = !slot->icon_only;
+                settings_after_layout(false);
+            }
+            return;
+        }
+        if (command == "hide") {
+            if (!slot->separator) {
+                slot->hidden = true;
+                focused_id_.clear();
+                settings_selected_slot_.clear();
+                settings_after_layout(false);
+            }
+            return;
+        }
+        if (command == "width-" || command == "width+") {
+            if (!slot->separator) {
+                const int step = command == "width+" ? 24 : -24;
+                const float next = slot->min_width + static_cast<float>(step);
+                slot->min_width = next <= 0.0f ? 0.0f : std::min(next, 240.0f);
+                settings_after_layout(false);
+            }
+            return;
+        }
+        if (command == "left" || command == "right") {
+            int index = -1;
+            for (std::size_t i = 0; i < layout.slots.size(); ++i) {
+                if (layout.slots[i].id == focused_id_) {
+                    index = static_cast<int>(i);
+                    break;
+                }
+            }
+            const int target = index + (command == "right" ? 1 : -1);
+            if (index >= 0 && island::core::move_slot_order(layout, focused_id_, target)) {
+                normalize_layout_order(layout);
+                settings_after_layout(false);
+            }
+            return;
+        }
+        if (command == "remove") {
+            const std::string id = focused_id_;
+            if (island::core::remove_separator(layout, id)) {
+                focused_id_.clear();
+                if (settings_selected_slot_ == id) {
+                    settings_selected_slot_.clear();
+                }
+                normalize_layout_order(layout);
+                settings_after_layout(false);
+            }
+            return;
+        }
+        return;
     }
 }
 
@@ -2855,90 +3309,145 @@ void App::render_notification(island::ui::Renderer& renderer, const island::ui::
     (void)style;
 }
 
-std::vector<App::RowSlot> App::row_slots(const island::shell::SurfaceLayout& surface) {
+std::vector<App::RowSlot> App::row_slots(const island::shell::SurfaceLayout& surface,
+                                         island::ui::Renderer* renderer) {
     std::vector<RowSlot> items;
-    if (window_ == nullptr || window_->renderer() == nullptr) {
+    island::ui::Renderer* r = renderer;
+    if (r == nullptr && window_ != nullptr) {
+        r = window_->renderer();
+    }
+    if (r == nullptr) {
         return items;
     }
-    island::ui::Renderer& renderer = *window_->renderer();
-    const island::components::ViewStyle style{effective_theme_, dark_variant_, dpi_};
     const island::core::Layout& layout = layout_for(settings_.mode);
-    constexpr float kGap = island::shell::kRowGap;
-    constexpr float kSide = island::shell::kRowSidePad;
-    constexpr float kHeight = island::shell::kRowHeight;
+    const float gap =
+        std::clamp(layout.row_gap, island::core::kMinRowGap, island::core::kMaxRowGap);
+    const float side = island::shell::kRowSidePad;
+    const float height = island::shell::kRowHeight;
+    island::components::ViewStyle base_style{effective_theme_, dark_variant_, dpi_};
+    base_style.icon_size = layout.icon_size;
+    base_style.text_size = layout.text_size;
+    auto slot_width = [&](const island::core::LayoutSlot& slot) -> float {
+        if (slot.separator) {
+            return 16.0f;
+        }
+        island::components::Component* c = component(slot.id);
+        if (c == nullptr) {
+            return 0.0f;
+        }
+        island::components::ViewStyle item_style = base_style;
+        item_style.icon_only = slot.icon_only;
+        float width = island::components::chip_width(*r, c->snapshot(), true, item_style);
+        if (slot.icon_only) {
+            width = std::max(width, 24.0f);
+        }
+        return std::max(width, slot.min_width);
+    };
+    auto visible = [&](const island::core::LayoutSlot& slot) {
+        if (slot.hidden) {
+            return false;
+        }
+        if (slot.separator) {
+            return true;
+        }
+        return settings_.component_enabled(slot.id) && component(slot.id) != nullptr;
+    };
     auto make = [&](const island::core::LayoutSlot& slot, float left, float top) {
         RowSlot item;
         item.id = slot.id;
-        item.component = component(slot.id);
-        item.rect = island::ui::RectF{left, top, left, top + kHeight};
+        item.component = slot.separator ? nullptr : component(slot.id);
+        item.rect = island::ui::RectF{left, top, left + slot_width(slot), top + height};
+        item.separator = slot.separator;
+        item.icon_only = slot.icon_only;
         return item;
     };
-    // Layout order sets the item order (edit mode reorders slots); min_width is a floor set
-    // by edit-mode resize, otherwise the item fits its content.
-    auto width_of = [&](const island::core::LayoutSlot& slot, island::components::Component* c) {
-        return std::max(island::components::chip_width(renderer, c->snapshot(), true, style),
-                        slot.min_width);
-    };
     if (is_island_like(settings_.mode)) {
-        float x = surface.main.left + kSide;
-        const float top = surface.main.top + (island::shell::kIslandCompactHeight - kHeight) * 0.5f;
+        // Island and pill: one row centred inside the pill shape.
+        float x = surface.main.left + side;
+        const float top = surface.main.top + (surface.main.height() - height) * 0.5f;
         for (const island::core::LayoutSlot& slot : layout.slots) {
-            if (!settings_.component_enabled(slot.id)) {
+            if (!visible(slot)) {
                 continue;
             }
             RowSlot item = make(slot, x, top);
-            if (item.component == nullptr) {
+            x = item.rect.right + gap;
+            items.push_back(item);
+        }
+    } else if (layout.row_align == "center" || layout.row_align == "right") {
+        float total = 0.0f;
+        int count = 0;
+        for (const island::core::LayoutSlot& slot : layout.slots) {
+            if (visible(slot)) {
+                total += slot_width(slot);
+                ++count;
+            }
+        }
+        const float row_width = total + (count > 1 ? gap * static_cast<float>(count - 1) : 0.0f);
+        float x = layout.row_align == "center" ? (surface.width - row_width) * 0.5f
+                                               : surface.width - side - row_width;
+        x = std::max(side, x);
+        const float top = surface.main.top + (surface.main.height() - height) * 0.5f;
+        for (const island::core::LayoutSlot& slot : layout.slots) {
+            if (!visible(slot)) {
                 continue;
             }
-            item.rect.right = x + width_of(slot, item.component);
-            x = item.rect.right + kGap;
+            RowSlot item = make(slot, x, top);
+            x = item.rect.right + gap;
             items.push_back(item);
         }
     } else {
-        float x = kSide;
-        const float top = (island::shell::kBarHeight - kHeight) * 0.5f;
+        // Bar, left alignment: the left group starts at the left edge and the anchored group
+        // ends at the right edge.
+        const float top = surface.main.top + (surface.main.height() - height) * 0.5f;
+        float x = side;
         for (const island::core::LayoutSlot& slot : layout.slots) {
-            if (slot.anchor_right || !settings_.component_enabled(slot.id)) {
+            if (slot.anchor_right || !visible(slot)) {
                 continue;
             }
             RowSlot item = make(slot, x, top);
-            if (item.component == nullptr) {
-                continue;
-            }
-            item.rect.right = x + width_of(slot, item.component);
-            x = item.rect.right + kGap;
+            x = item.rect.right + gap;
             items.push_back(item);
         }
-        float right = surface.width - kSide;
+        float right = surface.width - side;
         for (const island::core::LayoutSlot& slot : layout.slots) {
-            if (!slot.anchor_right || !settings_.component_enabled(slot.id)) {
+            if (!slot.anchor_right || !visible(slot)) {
                 continue;
             }
-            RowSlot item = make(slot, 0.0f, top);
-            if (item.component == nullptr) {
-                continue;
-            }
-            const float width = width_of(slot, item.component);
+            const float width = slot_width(slot);
             right -= width;
-            item.rect.left = right;
-            item.rect.right = right + width;
-            right -= kGap;
+            RowSlot item = make(slot, right, top);
+            right -= gap;
             items.push_back(item);
         }
     }
     return items;
 }
 
-float App::row_content_width() {
-    if (window_ == nullptr || window_->renderer() == nullptr) {
+float App::row_content_width(island::ui::Renderer* renderer) {
+    island::ui::Renderer* r = renderer;
+    if (r == nullptr && window_ != nullptr) {
+        r = window_->renderer();
+    }
+    if (r == nullptr) {
         return island::shell::kIslandCompactWidth;
     }
-    island::ui::Renderer& renderer = *window_->renderer();
-    const island::components::ViewStyle style{effective_theme_, dark_variant_, dpi_};
-    constexpr float kGap = island::shell::kRowGap;
+    const island::core::Layout& layout = layout_for(settings_.mode);
+    const float gap =
+        std::clamp(layout.row_gap, island::core::kMinRowGap, island::core::kMaxRowGap);
+    island::components::ViewStyle base_style{effective_theme_, dark_variant_, dpi_};
+    base_style.icon_size = layout.icon_size;
+    base_style.text_size = layout.text_size;
     float total = 0.0f;
     int count = 0;
-    for (const island::core::LayoutSlot& slot : layout_for(settings_.mode).slots) {
+    for (const island::core::LayoutSlot& slot : layout.slots) {
+        if (slot.hidden) {
+            continue;
+        }
+        if (slot.separator) {
+            total += 16.0f;
+            ++count;
+            continue;
+        }
         if (!settings_.component_enabled(slot.id)) {
             continue;
         }
@@ -2946,15 +3455,20 @@ float App::row_content_width() {
         if (c == nullptr) {
             continue;
         }
-        total += std::max(island::components::chip_width(renderer, c->snapshot(), true, style),
-                          slot.min_width);
+        island::components::ViewStyle item_style = base_style;
+        item_style.icon_only = slot.icon_only;
+        float width = island::components::chip_width(*r, c->snapshot(), true, item_style);
+        if (slot.icon_only) {
+            width = std::max(width, 24.0f);
+        }
+        total += std::max(width, slot.min_width);
         ++count;
     }
     if (count == 0) {
         return island::shell::kIslandCompactWidth;
     }
     const float width =
-        2.0f * island::shell::kIslandContentPad + total + kGap * static_cast<float>(count - 1);
+        2.0f * island::shell::kIslandContentPad + total + gap * static_cast<float>(count - 1);
     return std::max(island::shell::kIslandCompactWidth, width);
 }
 
@@ -2967,7 +3481,10 @@ float App::card_anchor_x(CardKind kind) {
         base.main = island::ui::RectF{0.0f, 0.0f, base.width, island::shell::kIslandCompactHeight};
     } else {
         base.width = monitor_width_dip();
-        base.main = island::ui::RectF{0.0f, 0.0f, base.width, island::shell::kBarHeight};
+        base.main =
+            island::ui::RectF{0.0f, layout_for(island::core::AppMode::Bar).bar_padding, base.width,
+                              layout_for(island::core::AppMode::Bar).bar_padding +
+                                  layout_for(island::core::AppMode::Bar).bar_height};
     }
     for (const RowSlot& item : row_slots(base)) {
         if (item.id == id) {
@@ -3307,9 +3824,28 @@ void App::render(island::ui::Renderer& renderer, float dpi) {
     if (edit_mode_) {
         render_edit_slots(renderer, surface, style);
     } else {
+        const island::core::Layout& layout = layout_for(settings_.mode);
         for (const RowSlot& item : row_slots(surface)) {
-            item.component->render(renderer, item.rect, style);
+            if (item.separator) {
+                const float cx = item.rect.center().x;
+                const float cy = item.rect.center().y;
+                renderer.fill_squircle(
+                    island::ui::RectF{cx - 1.0f, cy - 8.0f, cx + 1.0f, cy + 8.0f}, 1.0f, exponent,
+                    with_alpha(colors.text, 0.40f));
+                continue;
+            }
+            if (item.component == nullptr) {
+                continue;
+            }
+            island::components::ViewStyle item_style = style;
+            item_style.icon_only = item.icon_only;
+            item_style.icon_size = layout.icon_size;
+            item_style.text_size = layout.text_size;
+            item.component->render(renderer, item.rect, item_style);
         }
+    }
+    if (edit_mode_) {
+        render_edit_toolbar(renderer, surface, style);
     }
     if (surface.show_notification) {
         switch (card_kind()) {
@@ -3345,6 +3881,58 @@ void App::render(island::ui::Renderer& renderer, float dpi) {
 }
 
 void App::on_key(UINT vk) {
+    if (edit_mode_) {
+        // Edit mode keys: Alt+Left/Right reorder, H hides, I toggles icon-only, Delete removes
+        // a selected separator, Esc/E leaves edit mode, M switches mode.
+        const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        island::core::Layout& layout = layout_for(settings_.mode);
+        if (alt && (vk == VK_LEFT || vk == VK_RIGHT) && !focused_id_.empty()) {
+            int index = -1;
+            for (std::size_t i = 0; i < layout.slots.size(); ++i) {
+                if (layout.slots[i].id == focused_id_) {
+                    index = static_cast<int>(i);
+                    break;
+                }
+            }
+            const int target = index + (vk == VK_RIGHT ? 1 : -1);
+            if (index >= 0 && island::core::move_slot_order(layout, focused_id_, target)) {
+                normalize_layout_order(layout);
+                settings_after_layout(false);
+            }
+            return;
+        }
+        island::core::LayoutSlot* selected = island::core::find_slot(layout, focused_id_);
+        if (selected != nullptr && (vk == 'H' || vk == 'I' || vk == VK_DELETE)) {
+            if (vk == 'H' && !selected->separator) {
+                selected->hidden = true;
+                focused_id_.clear();
+                settings_selected_slot_.clear();
+                settings_after_layout(false);
+            } else if (vk == 'I' && !selected->separator) {
+                selected->icon_only = !selected->icon_only;
+                settings_after_layout(false);
+            } else if (vk == VK_DELETE && selected->separator) {
+                const std::string id = focused_id_;
+                if (island::core::remove_separator(layout, id)) {
+                    focused_id_.clear();
+                    if (settings_selected_slot_ == id) {
+                        settings_selected_slot_.clear();
+                    }
+                    normalize_layout_order(layout);
+                    settings_after_layout(false);
+                }
+            }
+            return;
+        }
+        if (vk == 'E' || vk == VK_ESCAPE) {
+            set_edit_mode(false);
+            return;
+        }
+        if (vk == 'M') {
+            toggle_mode();
+            return;
+        }
+    }
     if (notes_open_) {
         if (vk == VK_ESCAPE) {
             close_notes();
@@ -3420,24 +4008,36 @@ void App::on_mouse_down(float x, float y) {
     const bool flyout_dismissed = control_panel_dismissed_by_click_;
     control_panel_dismissed_by_click_ = false;
     if (edit_mode_) {
-        const bool island_mode = is_island_like(settings_.mode);
+        if (rect_contains(edit_toolbar_rect(surface), x, y)) {
+            handle_edit_toolbar_click(x, y);
+            return;
+        }
         island::core::Layout& layout = layout_for(settings_.mode);
-        for (std::size_t i = 0; i < layout.slots.size(); ++i) {
-            const island::core::LayoutSlot& slot = layout.slots[i];
-            if (!settings_.component_enabled(slot.id)) {
+        for (const RowSlot& item : row_slots(surface)) {
+            if (!rect_contains(item.rect, x, y)) {
                 continue;
             }
-            const island::ui::RectF rect =
-                island::shell::slot_rect(slot, surface.width, island_mode, surface.main);
-            if (!rect_contains(rect, x, y)) {
+            std::size_t index = layout.slots.size();
+            for (std::size_t i = 0; i < layout.slots.size(); ++i) {
+                if (layout.slots[i].id == item.id) {
+                    index = i;
+                    break;
+                }
+            }
+            if (index >= layout.slots.size()) {
                 continue;
             }
-            const bool corner = x >= rect.right - 12.0f && y >= rect.bottom - 12.0f;
+            const island::core::LayoutSlot& slot = layout.slots[index];
+            const bool corner =
+                !slot.separator && x >= item.rect.right - 14.0f && y >= item.rect.bottom - 14.0f;
             drag_mode_ = corner ? DragMode::Resize : DragMode::Move;
-            drag_slot_ = i;
+            drag_slot_ = index;
             drag_start_ = island::ui::PointF{x, y};
             drag_initial_ = slot;
+            drag_initial_rect_ = item.rect;
             focused_id_ = slot.id;
+            settings_selected_slot_ = slot.id;
+            request_settings_redraw();
             window_->request_redraw();
             return;
         }
@@ -3492,6 +4092,7 @@ void App::on_mouse_down(float x, float y) {
 }
 
 void App::on_mouse_move(float x, float y) {
+    (void)y;
     if (drag_mode_ == DragMode::None || window_ == nullptr) {
         return;
     }
@@ -3500,37 +4101,80 @@ void App::on_mouse_move(float x, float y) {
         return;
     }
     const island::shell::SurfaceLayout& surface = animator_.current();
-    const bool island_mode = is_island_like(settings_.mode);
     const float dx = x - drag_start_.x;
-    const float dy = y - drag_start_.y;
-    island::core::LayoutSlot updated = drag_initial_;
-    (void)dy;
-    // The line is one row: move only changes the horizontal position (which sets the item
-    // order); resize only changes the width (stored as the slot's minimum row width).
     if (drag_mode_ == DragMode::Move) {
-        const float move_x = updated.anchor_right ? -dx : dx;
-        island::core::move_slot(updated, move_x, 0.0f,
-                                island_mode ? surface.main.width() : surface.width);
-    } else {
-        if (updated.anchor_right) {
-            // Right-anchored slot: the handle moves the right edge and the left edge follows.
-            island::core::resize_slot(updated, drag_initial_.width + dx, drag_initial_.height);
-            updated.x =
-                island::core::snap_surface_coordinate(std::max(0.0f, drag_initial_.x - dx), 0.0f);
-        } else {
-            island::core::resize_slot(updated, drag_initial_.width + dx, drag_initial_.height);
+        // Reorder the dragged element when its center passes a neighbour's center.
+        auto visible = [&](const island::core::LayoutSlot& slot) {
+            if (slot.hidden) {
+                return false;
+            }
+            if (slot.separator) {
+                return true;
+            }
+            return settings_.component_enabled(slot.id) && component(slot.id) != nullptr;
+        };
+        std::vector<island::core::LayoutSlot> ordered;
+        for (const island::core::LayoutSlot& slot : layout.slots) {
+            if (visible(slot)) {
+                ordered.push_back(slot);
+            }
         }
-        updated.min_width = updated.width;
+        int from = -1;
+        for (std::size_t i = 0; i < ordered.size(); ++i) {
+            if (ordered[i].id == focused_id_) {
+                from = static_cast<int>(i);
+                break;
+            }
+        }
+        if (from < 0) {
+            return;
+        }
+        const float center = drag_initial_rect_.center().x + dx;
+        const auto items = row_slots(surface);
+        auto item_mid = [&](const std::string& id, float fallback) {
+            for (const RowSlot& item : items) {
+                if (item.id == id) {
+                    return item.rect.center().x;
+                }
+            }
+            return fallback;
+        };
+        int insert = static_cast<int>(ordered.size()) - 1;
+        int position = 0;
+        for (int i = 0; i < static_cast<int>(ordered.size()); ++i) {
+            if (i == from) {
+                continue;
+            }
+            if (center < item_mid(ordered[static_cast<std::size_t>(i)].id, center + 1.0f)) {
+                insert = position;
+                break;
+            }
+            ++position;
+        }
+        if (insert != from) {
+            const island::core::LayoutSlot dragged = ordered[static_cast<std::size_t>(from)];
+            ordered.erase(ordered.begin() + from);
+            ordered.insert(
+                ordered.begin() + std::clamp(insert, 0, static_cast<int>(ordered.size())), dragged);
+            std::size_t next = 0;
+            for (island::core::LayoutSlot& slot : layout.slots) {
+                if (visible(slot)) {
+                    slot = ordered[next++];
+                }
+            }
+            normalize_layout_order(layout);
+            refresh_surface(false);
+        }
+    } else {
+        // Resize raises or lowers the minimum width of the element (8 DIP steps, 24 to 240).
+        const float base = std::max(drag_initial_.min_width, drag_initial_rect_.width());
+        const float next = std::clamp(std::round((base + dx) / 8.0f) * 8.0f, 24.0f, 240.0f);
+        if (std::fabs(layout.slots[drag_slot_].min_width - next) > 0.5f) {
+            layout.slots[drag_slot_].min_width = next;
+            normalize_layout_order(layout);
+            refresh_surface(false);
+        }
     }
-    updated.y = drag_initial_.y;
-    updated.height = drag_initial_.height;
-    // Keep the slot inside the surface so edit mode cannot push it out of the window.
-    const float bounds_width = island_mode ? surface.main.width() : surface.width;
-    const float min_size = island::core::kSurfaceCellSize;
-    updated.x = std::min(updated.x, std::max(0.0f, bounds_width - min_size));
-    updated.width = std::min(updated.width, std::max(min_size, bounds_width - updated.x));
-    layout.slots[drag_slot_] = updated;
-    refresh_surface(false);
 }
 
 void App::on_mouse_up(float x, float y) {
@@ -3540,10 +4184,11 @@ void App::on_mouse_up(float x, float y) {
         return;
     }
     drag_mode_ = DragMode::None;
-    // Sort the dragged slot into its new order and tidy the row, so the packed line follows.
-    island::core::arrange_layout_row(layout_for(settings_.mode));
+    // The row order already follows the drag; save it and refresh the packed line.
+    normalize_layout_order(layout_for(settings_.mode));
     save_layout(settings_.mode);
     refresh_surface(false);
+    request_settings_redraw();
 }
 
 void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
@@ -3782,6 +4427,7 @@ void App::change_mode(island::core::AppMode mode) {
     drag_mode_ = DragMode::None;
     notes_open_ = false;
     focused_id_.clear();
+    settings_selected_slot_.clear();
     if (control_panel_shown_) {
         close_control_panel();
     }
@@ -3961,7 +4607,9 @@ void App::layout_control_panel_window() {
         base.main = island::ui::RectF{0.0f, 0.0f, base.width, island::shell::kIslandCompactHeight};
     } else {
         base.width = monitor_width_dip();
-        base.main = island::ui::RectF{0.0f, 0.0f, base.width, island::shell::kBarHeight};
+        const island::core::Layout& bar_layout = layout_for(island::core::AppMode::Bar);
+        base.main = island::ui::RectF{0.0f, bar_layout.bar_padding, base.width,
+                                      bar_layout.bar_padding + bar_layout.bar_height};
     }
     float anchor_dip = base.width * 0.5f;
     for (const RowSlot& item : row_slots(base)) {
@@ -4353,6 +5001,71 @@ island::app::SettingsData App::build_settings_data() {
         update.newer = island::widgets::is_newer(release.version, island::core::version());
         update.installer_available = !release.installer_url.empty();
     }
+
+    // Live preview strip and Menu bar pane: both edit the active mode's layout.
+    const island::core::Layout& layout = layout_for(settings_.mode);
+    if (island::core::find_slot(layout, settings_selected_slot_) == nullptr) {
+        settings_selected_slot_.clear();
+    }
+    data.bar_mode = settings_.mode == island::core::AppMode::Bar;
+    data.mode_name = island::core::to_string(settings_.mode);
+    data.row_align = layout.row_align;
+    data.bar_height = layout.bar_height;
+    data.bar_padding = layout.bar_padding;
+    data.row_gap = layout.row_gap;
+    data.icon_size = layout.icon_size;
+    data.text_size = layout.text_size;
+    data.selected_slot = settings_selected_slot_;
+    for (const island::core::LayoutSlot& slot : layout.slots) {
+        island::app::MenuSlotView view;
+        view.id = slot.id;
+        view.title = slot_title(slot.id);
+        view.hidden = slot.hidden;
+        view.icon_only = slot.icon_only;
+        view.separator = slot.separator;
+        view.enabled = slot.separator || settings_.component_enabled(slot.id);
+        view.min_width = slot.min_width;
+        data.menu_slots.push_back(std::move(view));
+    }
+    if (settings_window_ != nullptr && settings_window_->renderer() != nullptr) {
+        island::ui::Renderer& renderer = *settings_window_->renderer();
+        const float width_dip = static_cast<float>(std::max(1, settings_width_px_)) * 96.0f /
+                                (settings_dpi_ > 0.0f ? settings_dpi_ : 96.0f);
+        const island::ui::RectF content =
+            island::app::SettingsWindow::preview_content_rect(width_dip);
+        const PreviewGeom geom = preview_geometry(content, renderer);
+        for (const RowSlot& row : row_slots(geom.surface, &renderer)) {
+            island::app::PreviewItem item;
+            item.id = row.id;
+            item.title = slot_title(row.id);
+            item.separator = row.separator;
+            item.icon_only = row.icon_only;
+            item.selected = row.id == settings_selected_slot_;
+            item.rect = island::ui::RectF{geom.off_x + row.rect.left * geom.scale,
+                                          geom.off_y + row.rect.top * geom.scale,
+                                          geom.off_x + row.rect.right * geom.scale,
+                                          geom.off_y + row.rect.bottom * geom.scale};
+            data.preview_items.push_back(std::move(item));
+        }
+        for (const island::core::LayoutSlot& slot : layout.slots) {
+            if (!slot.hidden) {
+                continue;
+            }
+            island::app::PreviewItem item;
+            item.id = slot.id;
+            item.title = slot_title(slot.id);
+            item.hidden = true;
+            item.separator = slot.separator;
+            item.icon_only = slot.icon_only;
+            item.selected = slot.id == settings_selected_slot_;
+            data.preview_hidden.push_back(std::move(item));
+        }
+        data.draw_preview = [this](island::ui::Renderer& renderer, const island::ui::RectF& rect) {
+            render_layout_preview(renderer, rect);
+        };
+    } else {
+        data.preview_message = L"Open the Settings window to see the live preview.";
+    }
     return data;
 }
 
@@ -4666,6 +5379,214 @@ island::app::SettingsActions App::make_settings_actions() {
     };
     actions.update_check = [this] { start_update_check(); };
     actions.update_install = [this] { start_update_download(); };
+
+    actions.set_theme_variant = [this](const std::string& variant) {
+        if (!island::core::theme_variant_valid(variant) || settings_.theme_variant == variant) {
+            return;
+        }
+        settings_.theme_variant = variant;
+        save_settings();
+        refresh_presentation();
+        redraw_all_windows();
+    };
+    actions.select_slot = [this](const std::string& id) {
+        if (settings_selected_slot_ == id) {
+            return;
+        }
+        settings_selected_slot_ = id;
+        if (edit_mode_ && island::core::find_slot(layout_for(settings_.mode), id) != nullptr) {
+            focused_id_ = id;
+            if (window_ != nullptr) {
+                window_->request_redraw();
+            }
+        }
+        request_settings_redraw();
+    };
+    actions.preview_reorder = [this](const std::string& id, const std::string& neighbor,
+                                     bool place_after) {
+        island::core::Layout& layout = layout_for(settings_.mode);
+        int from_index = -1;
+        int neighbor_index = -1;
+        for (std::size_t i = 0; i < layout.slots.size(); ++i) {
+            if (layout.slots[i].id == id) {
+                from_index = static_cast<int>(i);
+            }
+            if (layout.slots[i].id == neighbor) {
+                neighbor_index = static_cast<int>(i);
+            }
+        }
+        if (from_index < 0 || neighbor_index < 0 || from_index == neighbor_index) {
+            return;
+        }
+        int target_index = neighbor_index + (place_after ? 1 : 0);
+        if (from_index < target_index) {
+            --target_index;
+        }
+        target_index = std::clamp(target_index, 0, static_cast<int>(layout.slots.size()) - 1);
+        if (target_index == from_index) {
+            return;
+        }
+        if (island::core::move_slot_order(layout, id, target_index)) {
+            normalize_layout_order(layout);
+            settings_selected_slot_ = id;
+            settings_after_layout(false);
+        }
+    };
+    actions.preview_set_hidden = [this](const std::string& id, bool hidden) {
+        island::core::Layout& layout = layout_for(settings_.mode);
+        island::core::LayoutSlot* slot = island::core::find_slot(layout, id);
+        if (slot == nullptr || slot->separator || slot->hidden == hidden) {
+            return;
+        }
+        slot->hidden = hidden;
+        if (hidden && focused_id_ == id) {
+            focused_id_.clear();
+        }
+        normalize_layout_order(layout);
+        settings_after_layout(false);
+    };
+    actions.set_slot_hidden = actions.preview_set_hidden;
+    actions.set_slot_icon_only = [this](const std::string& id, bool icon_only) {
+        island::core::LayoutSlot* slot = island::core::find_slot(layout_for(settings_.mode), id);
+        if (slot == nullptr || slot->separator || slot->icon_only == icon_only) {
+            return;
+        }
+        slot->icon_only = icon_only;
+        settings_after_layout(false);
+    };
+    actions.set_slot_min_width = [this](const std::string& id, float width) {
+        island::core::LayoutSlot* slot = island::core::find_slot(layout_for(settings_.mode), id);
+        if (slot == nullptr || slot->separator) {
+            return;
+        }
+        width = std::clamp(width, 0.0f, 240.0f);
+        if (std::fabs(slot->min_width - width) < 0.5f) {
+            return;
+        }
+        slot->min_width = width;
+        settings_after_layout(false);
+    };
+    actions.set_slot_order_step = [this](const std::string& id, int delta) {
+        island::core::Layout& layout = layout_for(settings_.mode);
+        int index = -1;
+        for (std::size_t i = 0; i < layout.slots.size(); ++i) {
+            if (layout.slots[i].id == id) {
+                index = static_cast<int>(i);
+                break;
+            }
+        }
+        if (index < 0) {
+            return;
+        }
+        const int target = index + delta;
+        if (target < 0 || target >= static_cast<int>(layout.slots.size())) {
+            return;
+        }
+        if (island::core::move_slot_order(layout, id, target)) {
+            normalize_layout_order(layout);
+            settings_after_layout(false);
+        }
+    };
+    actions.add_separator_after = [this](const std::string& after) {
+        island::core::Layout& layout = layout_for(settings_.mode);
+        int index = static_cast<int>(layout.slots.size());
+        if (!after.empty()) {
+            for (std::size_t i = 0; i < layout.slots.size(); ++i) {
+                if (layout.slots[i].id == after) {
+                    index = static_cast<int>(i) + 1;
+                    break;
+                }
+            }
+        }
+        const int clamped = std::clamp(index, 0, static_cast<int>(layout.slots.size()));
+        const float x = clamped < static_cast<int>(layout.slots.size())
+                            ? layout.slots[static_cast<std::size_t>(clamped)].x
+                            : 0.0f;
+        const std::string id =
+            island::core::insert_separator(layout, static_cast<std::size_t>(clamped), x);
+        if (id.empty()) {
+            return;
+        }
+        normalize_layout_order(layout);
+        settings_selected_slot_ = id;
+        settings_after_layout(false);
+    };
+    actions.remove_slot = [this](const std::string& id) {
+        island::core::Layout& layout = layout_for(settings_.mode);
+        if (!island::core::remove_separator(layout, id)) {
+            return;
+        }
+        if (settings_selected_slot_ == id) {
+            settings_selected_slot_.clear();
+        }
+        if (focused_id_ == id) {
+            focused_id_.clear();
+        }
+        normalize_layout_order(layout);
+        settings_after_layout(false);
+    };
+    actions.reset_layout = [this] {
+        const island::core::AppMode mode = settings_.mode;
+        layout_for(mode) = island::core::default_layout(mode);
+        settings_selected_slot_.clear();
+        focused_id_.clear();
+        settings_after_layout(true);
+    };
+    actions.set_layout_option = [this](const std::string& key, float value) {
+        island::core::Layout& layout = layout_for(settings_.mode);
+        bool bar_changed = false;
+        if (key == "barHeight") {
+            const float next =
+                std::clamp(value, island::core::kMinBarHeight, island::core::kMaxBarHeight);
+            if (std::fabs(layout.bar_height - next) < 0.01f) {
+                return;
+            }
+            layout.bar_height = next;
+            bar_changed = true;
+        } else if (key == "barPadding") {
+            const float next = std::clamp(value, 0.0f, island::core::kMaxBarPadding);
+            if (std::fabs(layout.bar_padding - next) < 0.01f) {
+                return;
+            }
+            layout.bar_padding = next;
+            bar_changed = true;
+        } else if (key == "rowGap") {
+            const float next =
+                std::clamp(value, island::core::kMinRowGap, island::core::kMaxRowGap);
+            if (std::fabs(layout.row_gap - next) < 0.01f) {
+                return;
+            }
+            layout.row_gap = next;
+        } else if (key == "iconSize") {
+            const float next =
+                std::clamp(value, island::core::kMinIconSize, island::core::kMaxIconSize);
+            if (std::fabs(layout.icon_size - next) < 0.01f) {
+                return;
+            }
+            layout.icon_size = next;
+        } else if (key == "textSize") {
+            const float next = std::clamp(value, 0.0f, island::core::kMaxTextSize);
+            if (std::fabs(layout.text_size - next) < 0.01f) {
+                return;
+            }
+            layout.text_size = next;
+        } else {
+            return;
+        }
+        settings_after_layout(bar_changed);
+    };
+    actions.set_row_align = [this](const std::string& align) {
+        if (!island::core::row_align_valid(align)) {
+            return;
+        }
+        island::core::Layout& layout = layout_for(settings_.mode);
+        if (layout.row_align == align) {
+            return;
+        }
+        layout.row_align = align;
+        normalize_layout_order(layout);
+        settings_after_layout(false);
+    };
     return actions;
 }
 
@@ -4972,6 +5893,34 @@ void App::init_m4() {
             }
         }
     };
+    host.close_flyout = [this] { close_control_panel(); };
+    host.open_world_clock = [this] {
+        close_control_panel();
+        std::wstring body;
+        if (auto* clock = component("worldclock")) {
+            const island::components::Snapshot snap = clock->snapshot();
+            body = snap.detail.empty() ? snap.value : snap.detail;
+        }
+        if (body.empty()) {
+            body = L"Open Settings > Components to configure the world clock.";
+        }
+        show_notification(L"World clock", body, 8000);
+    };
+    host.app_dark = [this] { return dark_variant_; };
+    host.set_app_dark = [this](bool dark) {
+        const std::string variant = dark ? "dark" : "light";
+        if (settings_.theme_variant == variant) {
+            return;
+        }
+        settings_.theme_variant = variant;
+        save_settings();
+        refresh_presentation();
+        redraw_all_windows();
+    };
+    host.layout_changed = [this] {
+        layout_control_panel_window();
+        request_control_panel_redraw();
+    };
     host.media_state = [this]() -> island::app::MediaTileState {
         island::app::MediaTileState state;
         if (auto* media = component("media")) {
@@ -5149,10 +6098,15 @@ void App::apply_settings_changes(const island::core::Settings& previous) {
             save_settings();
         }
     }
+    if (settings_.theme_variant != previous.theme_variant) {
+        refresh_presentation();
+        redraw_all_windows();
+    }
     if (settings_.mode != previous.mode) {
         edit_mode_ = false;
         notes_open_ = false;
         focused_id_.clear();
+        settings_selected_slot_.clear();
         update_app_bar();
         refresh_surface(false);
         spdlog::info("mode -> {}", island::core::to_string(settings_.mode));
@@ -5210,6 +6164,9 @@ void App::reload_from_disk() {
             if (!island::core::layouts_equal(loaded, layout_for(mode))) {
                 layout_for(mode) = std::move(loaded);
                 spdlog::info("layout reloaded for {}", island::core::to_string(mode));
+                if (mode == island::core::AppMode::Bar) {
+                    update_app_bar();
+                }
                 refresh_surface(true);
             }
         } else {

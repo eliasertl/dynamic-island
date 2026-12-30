@@ -191,6 +191,42 @@ TEST_CASE("bar notification drops below the bar at the chosen position", "[shell
     REQUIRE(layout.height == Catch::Approx(layout.notification.bottom + kBarNotificationGap));
 }
 
+TEST_CASE("bar height and padding follow the layout options", "[shell][surface]") {
+    SurfaceInput input;
+    input.mode = AppMode::Bar;
+    input.monitor_width = 1000.0f;
+    input.bar_height = 40.0f;
+    input.bar_padding = 6.0f;
+    const SurfaceLayout layout = compute_surface(input);
+    REQUIRE(layout.width == Catch::Approx(1000.0f));
+    REQUIRE(layout.main.top == Catch::Approx(6.0f));
+    REQUIRE(layout.main.height() == Catch::Approx(40.0f));
+    REQUIRE(layout.main.bottom == Catch::Approx(46.0f));
+    REQUIRE(layout.height == Catch::Approx(52.0f)); // 6 + 40 + 6
+
+    // A card drops below the padded bar; values clamp to their sane ranges.
+    input.notification = true;
+    const SurfaceLayout card = compute_surface(input);
+    REQUIRE(card.notification.top == Catch::Approx(52.0f + kBarNotificationGap));
+    REQUIRE(card.height == Catch::Approx(card.notification.bottom + kBarNotificationGap));
+    input.bar_height = 999.0f;
+    input.bar_padding = 999.0f;
+    input.notification = false;
+    const SurfaceLayout clamped = compute_surface(input);
+    REQUIRE(clamped.main.height() == Catch::Approx(64.0f));
+    REQUIRE(clamped.main.top == Catch::Approx(16.0f));
+    REQUIRE(clamped.height == Catch::Approx(64.0f + 32.0f));
+
+    // Defaults keep the old look: no padding, kBarHeight thickness.
+    SurfaceInput plain;
+    plain.mode = AppMode::Bar;
+    plain.monitor_width = 1000.0f;
+    const SurfaceLayout defaults = compute_surface(plain);
+    REQUIRE(defaults.main.top == Catch::Approx(0.0f));
+    REQUIRE(defaults.main.height() == Catch::Approx(kBarHeight));
+    REQUIRE(defaults.height == Catch::Approx(kBarHeight));
+}
+
 TEST_CASE("slots follow left and right anchors", "[shell][surface]") {
     const island::ui::RectF main{0.0f, 0.0f, 1920.0f, 32.0f};
     island::core::LayoutSlot left_slot{"clock", 8.0f, 4.0f, 72.0f, 24.0f, false};

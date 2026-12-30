@@ -12,18 +12,49 @@
 namespace island::core {
 namespace {
 
-constexpr int kLayoutVersion = 3;
 using json = nlohmann::json;
 
 LayoutSlot slot(std::string id, float x, float y, float width, float height, bool right = false) {
     return LayoutSlot{std::move(id), x, y, width, height, right};
 }
 
+bool read_float(const json& item, const char* key, float& out, std::string& error,
+                const std::string& context) {
+    const auto it = item.find(key);
+    if (it == item.end()) {
+        return true;
+    }
+    if (!it->is_number() || !std::isfinite(it->get<float>())) {
+        error = context + " '" + key + "' must be a number";
+        return false;
+    }
+    out = it->get<float>();
+    return true;
+}
+
+bool read_bool(const json& item, const char* key, bool& out, std::string& error,
+               const std::string& context) {
+    const auto it = item.find(key);
+    if (it == item.end()) {
+        return true;
+    }
+    if (!it->is_boolean()) {
+        error = context + " '" + key + "' must be a boolean";
+        return false;
+    }
+    out = it->get<bool>();
+    return true;
+}
+
 } // namespace
+
+bool row_align_valid(std::string_view text) {
+    return text == "left" || text == "center" || text == "right";
+}
 
 Layout default_layout(AppMode mode) {
     Layout layout;
-    layout.version = kLayoutVersion;
+    layout.version = kLayoutFileVersion;
     layout.mode = mode;
     if (mode != AppMode::Bar) {
         // Island and pill: one line of content-fitted slots with 4 DIP gaps. The pill is
@@ -107,12 +138,17 @@ LayoutResult parse_layout(std::string_view text, AppMode mode) {
     layout.mode = mode;
     const auto version_it = root.find("version");
     if (version_it != root.end()) {
-        if (!version_it->is_number_integer() || version_it->get<int>() != kLayoutVersion) {
+        if (!version_it->is_number_integer()) {
+            result.error = "layout version must be an integer";
+            return result;
+        }
+        const int version = version_it->get<int>();
+        if (version < 1 || version > kLayoutFileVersion) {
             result.error = "unsupported layout version";
             return result;
         }
-        layout.version = kLayoutVersion;
     }
+    layout.version = kLayoutFileVersion;
     const auto mode_it = root.find("mode");
     if (mode_it != root.end()) {
         if (!mode_it->is_string()) {
@@ -124,6 +160,31 @@ LayoutResult parse_layout(std::string_view text, AppMode mode) {
             result.error = "layout mode does not match the surface";
             return result;
         }
+    }
+
+    // Row options (version 4). Missing fields keep today's look.
+    const auto align_it = root.find("rowAlign");
+    if (align_it != root.end()) {
+        if (!align_it->is_string() || !row_align_valid(align_it->get<std::string>())) {
+            result.error = "'rowAlign' must be left, center or right";
+            return result;
+        }
+        layout.row_align = align_it->get<std::string>();
+    }
+    if (!read_float(root, "barHeight", layout.bar_height, result.error, "layout") ||
+        !read_float(root, "barPadding", layout.bar_padding, result.error, "layout") ||
+        !read_float(root, "rowGap", layout.row_gap, result.error, "layout") ||
+        !read_float(root, "iconSize", layout.icon_size, result.error, "layout") ||
+        !read_float(root, "textSize", layout.text_size, result.error, "layout")) {
+        return result;
+    }
+    if (layout.bar_height < kMinBarHeight || layout.bar_height > kMaxBarHeight ||
+        layout.bar_padding < 0.0f || layout.bar_padding > kMaxBarPadding ||
+        layout.row_gap < kMinRowGap || layout.row_gap > kMaxRowGap ||
+        layout.icon_size < kMinIconSize || layout.icon_size > kMaxIconSize ||
+        layout.text_size < 0.0f || layout.text_size > kMaxTextSize) {
+        result.error = "layout row options are out of range";
+        return result;
     }
 
     const auto components_it = root.find("components");
@@ -143,26 +204,23 @@ LayoutResult parse_layout(std::string_view text, AppMode mode) {
             return result;
         }
         placement.id = id_it->get<std::string>();
-        auto read_float = [&](const char* key, float& out) {
-            const auto it = item.find(key);
-            if (it == item.end()) {
-                return true;
-            }
-            if (!it->is_number() || !std::isfinite(it->get<float>())) {
-                result.error = std::string("'") + key + "' must be a number";
-                return false;
-            }
-            out = it->get<float>();
-            return true;
-        };
-        if (!read_float("x", placement.x) || !read_float("y", placement.y) ||
-            !read_float("width", placement.width) || !read_float("height", placement.height) ||
-            !read_float("minWidth", placement.min_width)) {
+        if (!read_float(item, "x", placement.x, result.error, "layout component") ||
+            !read_float(item, "y", placement.y, result.error, "layout component") ||
+            !read_float(item, "width", placement.width, result.error, "layout component") ||
+            !read_float(item, "height", placement.height, result.error, "layout component") ||
+            !read_float(item, "minWidth", placement.min_width, result.error, "layout component") ||
+            !read_bool(item, "hidden", placement.hidden, result.error, "layout component") ||
+            !read_bool(item, "iconOnly", placement.icon_only, result.error, "layout component") ||
+            !read_bool(item, "separator", placement.separator, result.error, "layout component")) {
             return result;
         }
         if (placement.x < 0.0f || placement.y < 0.0f || placement.width <= 0.0f ||
             placement.height <= 0.0f || placement.min_width < 0.0f) {
             result.error = "layout slot position and size are out of range";
+            return result;
+        }
+        if (placement.separator && (placement.hidden || placement.icon_only)) {
+            result.error = "separator '" + placement.id + "' cannot be hidden or icon-only";
             return result;
         }
         const auto anchor_it = item.find("anchor");
@@ -233,11 +291,22 @@ bool save_layout_file(const std::filesystem::path& file, const Layout& layout, s
         if (placement.min_width > 0.0f) {
             item["minWidth"] = placement.min_width;
         }
+        if (placement.hidden) {
+            item["hidden"] = true;
+        }
+        if (placement.icon_only) {
+            item["iconOnly"] = true;
+        }
+        if (placement.separator) {
+            item["separator"] = true;
+        }
         components.push_back(std::move(item));
     }
     const json root = {
-        {"version", kLayoutVersion},
-        {"mode", std::string(to_string(layout.mode))},
+        {"version", kLayoutFileVersion},       {"mode", std::string(to_string(layout.mode))},
+        {"rowAlign", layout.row_align},        {"barHeight", layout.bar_height},
+        {"barPadding", layout.bar_padding},    {"rowGap", layout.row_gap},
+        {"iconSize", layout.icon_size},        {"textSize", layout.text_size},
         {"components", std::move(components)},
     };
     std::ofstream stream(file, std::ios::binary | std::ios::trunc);
@@ -274,10 +343,11 @@ const LayoutSlot* find_slot(const Layout& layout, std::string_view id) {
 void arrange_layout_row(Layout& layout) {
     constexpr float kGap = kSurfaceCellGap;
     constexpr float kSide = kSurfaceCellGap * 2.0f;
+    const bool split = layout.mode == AppMode::Bar && layout.row_align == "left";
     auto arrange = [&](bool anchor_right) {
         std::vector<LayoutSlot> ordered;
         for (const LayoutSlot& placement : layout.slots) {
-            if (placement.anchor_right == anchor_right) {
+            if (!split || placement.anchor_right == anchor_right) {
                 ordered.push_back(placement);
             }
         }
@@ -290,27 +360,88 @@ void arrange_layout_row(Layout& layout) {
         }
         std::size_t index = 0;
         for (LayoutSlot& placement : layout.slots) {
-            if (placement.anchor_right == anchor_right) {
+            if (!split || placement.anchor_right == anchor_right) {
                 placement = ordered[index++];
             }
         }
     };
-    arrange(false);
-    if (layout.mode == AppMode::Bar) {
+    if (split) {
+        arrange(false);
         arrange(true);
+    } else {
+        arrange(false);
     }
 }
 
+std::string insert_separator(Layout& layout, std::size_t before_index, float x) {
+    if (before_index > layout.slots.size()) {
+        return {};
+    }
+    int counter = 1;
+    auto make_id = [&] {
+        std::string id;
+        do {
+            id = "separator-" + std::to_string(counter++);
+        } while (find_slot(layout, id) != nullptr);
+        return id;
+    };
+    LayoutSlot separator;
+    separator.id = make_id();
+    separator.separator = true;
+    separator.x = std::max(0.0f, x);
+    separator.y = layout.mode == AppMode::Bar ? 3.0f : 4.0f;
+    separator.width = 16.0f;
+    separator.height = 22.0f;
+    const std::string id = separator.id;
+    layout.slots.insert(layout.slots.begin() + static_cast<std::ptrdiff_t>(before_index),
+                        std::move(separator));
+    return id;
+}
+
+bool remove_separator(Layout& layout, std::string_view id) {
+    for (auto it = layout.slots.begin(); it != layout.slots.end(); ++it) {
+        if (it->id == id && it->separator) {
+            layout.slots.erase(it);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool move_slot_order(Layout& layout, std::string_view id, int new_index) {
+    const auto it = std::find_if(layout.slots.begin(), layout.slots.end(),
+                                 [&](const LayoutSlot& placement) { return placement.id == id; });
+    if (it == layout.slots.end()) {
+        return false;
+    }
+    const int old_index = static_cast<int>(it - layout.slots.begin());
+    const int target = std::clamp(new_index, 0, static_cast<int>(layout.slots.size()) - 1);
+    if (target == old_index) {
+        return false;
+    }
+    LayoutSlot moved = *it;
+    layout.slots.erase(it);
+    layout.slots.insert(layout.slots.begin() + target, std::move(moved));
+    return true;
+}
+
 bool layouts_equal(const Layout& a, const Layout& b) {
-    if (a.mode != b.mode || a.slots.size() != b.slots.size()) {
+    if (a.mode != b.mode || a.slots.size() != b.slots.size() || a.row_align != b.row_align ||
+        std::fabs(a.bar_height - b.bar_height) > 1e-3f ||
+        std::fabs(a.bar_padding - b.bar_padding) > 1e-3f ||
+        std::fabs(a.row_gap - b.row_gap) > 1e-3f || std::fabs(a.icon_size - b.icon_size) > 1e-3f ||
+        std::fabs(a.text_size - b.text_size) > 1e-3f) {
         return false;
     }
     for (const LayoutSlot& slot_a : a.slots) {
         const LayoutSlot* slot_b = find_slot(b, slot_a.id);
         if (slot_b == nullptr || slot_a.anchor_right != slot_b->anchor_right ||
-            std::fabs(slot_a.x - slot_b->x) > 1e-3f || std::fabs(slot_a.y - slot_b->y) > 1e-3f ||
+            slot_a.hidden != slot_b->hidden || slot_a.icon_only != slot_b->icon_only ||
+            slot_a.separator != slot_b->separator || std::fabs(slot_a.x - slot_b->x) > 1e-3f ||
+            std::fabs(slot_a.y - slot_b->y) > 1e-3f ||
             std::fabs(slot_a.width - slot_b->width) > 1e-3f ||
-            std::fabs(slot_a.height - slot_b->height) > 1e-3f) {
+            std::fabs(slot_a.height - slot_b->height) > 1e-3f ||
+            std::fabs(slot_a.min_width - slot_b->min_width) > 1e-3f) {
             return false;
         }
     }

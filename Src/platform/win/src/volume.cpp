@@ -67,4 +67,12 @@ bool toggle_mute() {
     return SUCCEEDED(endpoint->SetMute(!muted, nullptr));
 }
 
+bool set_mute(bool muted) {
+    ComPtr<IAudioEndpointVolume> endpoint = default_endpoint();
+    if (endpoint == nullptr) {
+        return false;
+    }
+    return SUCCEEDED(endpoint->SetMute(muted ? TRUE : FALSE, nullptr));
+}
+
 } // namespace island::platform

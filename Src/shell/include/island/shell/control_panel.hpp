@@ -17,6 +17,9 @@ inline constexpr int kControlPanelRows = 7;
 inline constexpr int kControlPanelMaxRows = 12;
 inline constexpr float kControlPanelPad = 8.0f; // DIP from panel edge to the grid
 
+/// Current Control Panel layout file version. Version 1 files migrate to the new tile set.
+inline constexpr int kControlPanelLayoutVersion = 2;
+
 /// Cell size and gap in DIPs of the desktop icon grid (from the platform).
 struct DesktopGrid {
     float cell_size = 64.0f;
@@ -40,13 +43,17 @@ struct ControlPanelTile {
 
 /// Control Panel flyout layout saved as layouts\controlpanel.json.
 struct ControlPanelLayout {
-    int version = 1;
+    int version = kControlPanelLayoutVersion;
     std::vector<ControlPanelTile> tiles;
 };
 
-/// Built-in widgets in their default cells, like the Control Center reference:
-/// connectivity tiles, media, toggles, display and sound sliders, then utility buttons.
+/// Built-in tiles in the default cells of the Apple Control Center reference:
+/// Wi-Fi, Bluetooth and Nearby Sharing pills, Media, Apps and Layout, Dark Mode and Focus,
+/// the Display and Sound sliders, then Notes, Timers, Calculator and World clock.
 ControlPanelLayout default_control_panel_layout();
+
+/// True for a built-in tile id of the default layout.
+bool is_builtin_control_tile(std::string_view id);
 
 struct ControlPanelLayoutResult {
     bool ok = false;
@@ -54,6 +61,8 @@ struct ControlPanelLayoutResult {
     std::string error;
 };
 
+/// Parse a layout. Version 1 files migrate to version 2 (new tile ids and sizes; known tiles
+/// stay near their old cells when they fit). Invalid files return ok = false.
 ControlPanelLayoutResult parse_control_panel_layout(std::string_view json);
 bool load_control_panel_layout(const std::filesystem::path& file, ControlPanelLayout& out,
                                std::string& error);
@@ -83,6 +92,23 @@ bool ensure_control_tiles(ControlPanelLayout& layout, const std::vector<std::str
 /// origin; otherwise the dragged tile snaps to the nearest free spot of its size.
 /// Returns true when the layout changed.
 bool move_control_tile(ControlPanelLayout& layout, const std::string& id, int col, int row);
+
+/// Add a tile of w x h cells at the first free spot. Returns false when the grid is full.
+bool add_control_tile(ControlPanelLayout& layout, const std::string& id, int w, int h);
+
+/// Remove a tile from the layout. Returns true when it was present.
+bool remove_control_tile(ControlPanelLayout& layout, const std::string& id);
+
+/// Resize a tile to w x h cells. The tile stays at its origin when it fits there; otherwise it
+/// moves to the nearest free spot of the new size. Returns true when the size changed.
+bool resize_control_tile(ControlPanelLayout& layout, const std::string& id, int w, int h);
+
+/// Replace the layout with the defaults (plus any extension ids at free cells).
+void reset_control_panel_layout(ControlPanelLayout& layout,
+                                const std::vector<std::string>& extension_ids);
+
+/// True when the tile supports more than one size (wide pills 2 x 1 or 4 x 1).
+bool control_tile_can_resize(const std::string& id);
 
 /// Tile rectangle in DIPs relative to the flyout window origin.
 ui::RectF control_tile_rect(const ControlPanelTile& tile, float origin_x, float origin_y,

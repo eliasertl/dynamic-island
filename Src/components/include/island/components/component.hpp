@@ -45,6 +45,10 @@ struct ViewStyle {
     const core::Theme& theme;
     bool dark_variant = false;
     float dpi = 96.0f;
+    // Per-element row options (Settings > Menu bar). 0 means the theme default.
+    float icon_size = 0.0f;
+    float text_size = 0.0f;
+    bool icon_only = false;
 };
 
 /// Built-in component interface. One component owns one folder in Src/components/.

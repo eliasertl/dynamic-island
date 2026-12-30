@@ -17,7 +17,7 @@ TEST_CASE("valid settings parse", "[core][config]") {
         "performanceOverlay": true
     })");
     REQUIRE(result.ok);
-    REQUIRE(result.settings.version == 1);
+    REQUIRE(result.settings.version == 2);
     REQUIRE(result.settings.mode == AppMode::Bar);
     REQUIRE(result.settings.glass_mode == GlassMode::Liquid);
     REQUIRE(result.settings.theme == "midnight");
@@ -229,5 +229,45 @@ TEST_CASE("M4 settings fields parse, validate and save", "[core][config]") {
     REQUIRE(save_settings(temp, Settings{}, error));
     REQUIRE(load_settings(temp, reloaded, error));
     REQUIRE(reloaded.glass_strength < 0.0f);
+    std::filesystem::remove(temp, ec);
+}
+
+TEST_CASE("settings version 2 migrates version 1 and validates the theme variant",
+          "[core][config]") {
+    REQUIRE(theme_variant_valid("auto"));
+    REQUIRE(theme_variant_valid("light"));
+    REQUIRE(theme_variant_valid("dark"));
+    REQUIRE_FALSE(theme_variant_valid("blue"));
+    REQUIRE_FALSE(theme_variant_valid(""));
+
+    // A version 1 file has no themeVariant: it migrates to version 2 with the default "auto".
+    const SettingsResult migrated = parse_settings(R"({"version": 1, "mode": "pill"})");
+    REQUIRE(migrated.ok);
+    REQUIRE(migrated.settings.version == 2);
+    REQUIRE(migrated.settings.theme_variant == "auto");
+    REQUIRE(migrated.settings.mode == AppMode::Pill);
+
+    const SettingsResult dark = parse_settings(R"({"version": 2, "themeVariant": "dark"})");
+    REQUIRE(dark.ok);
+    REQUIRE(dark.settings.version == 2);
+    REQUIRE(dark.settings.theme_variant == "dark");
+    REQUIRE(parse_settings(R"({"themeVariant": "light"})").settings.theme_variant == "light");
+
+    REQUIRE_FALSE(parse_settings(R"({"version": 3})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"version": 0})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"themeVariant": "blue"})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"themeVariant": 1})").ok);
+
+    const std::filesystem::path temp =
+        std::filesystem::temp_directory_path() / "island_test_settings_variant.json";
+    Settings settings;
+    settings.theme_variant = "light";
+    std::string error;
+    REQUIRE(save_settings(temp, settings, error));
+    Settings reloaded;
+    REQUIRE(load_settings(temp, reloaded, error));
+    REQUIRE(reloaded.version == 2);
+    REQUIRE(reloaded.theme_variant == "light");
+    std::error_code ec;
     std::filesystem::remove(temp, ec);
 }

@@ -39,6 +39,10 @@ struct SurfaceInput {
     float island_radius = 16.0f;
     float card_radius = 12.0f;
     float panel_radius = 16.0f;
+    // Bar thickness in DIPs (Settings > Menu bar). Defaults to kBarHeight.
+    float bar_height = kBarHeight;
+    // Top and bottom padding around the bar in DIPs (Settings > Menu bar). Defaults to 0.
+    float bar_padding = 0.0f;
 };
 
 /// Window size and shape rectangles for the top surface in DIPs, relative to the window.
