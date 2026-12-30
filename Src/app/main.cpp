@@ -121,6 +121,42 @@ std::wstring to_wide(std::string_view text) {
     return island::core::utf8_to_wide(text);
 }
 
+/// Displayed order of a left-aligned split bar row: left group in slot order, then the
+/// right-anchored group reversed (the right group is stored rightmost first). Includes hidden
+/// slots so a rebuild never drops them.
+std::vector<island::core::LayoutSlot> visual_order_slots(const island::core::Layout& layout) {
+    std::vector<island::core::LayoutSlot> visual;
+    for (const island::core::LayoutSlot& slot : layout.slots) {
+        if (!slot.anchor_right) {
+            visual.push_back(slot);
+        }
+    }
+    for (auto it = layout.slots.rbegin(); it != layout.slots.rend(); ++it) {
+        if (it->anchor_right) {
+            visual.push_back(*it);
+        }
+    }
+    return visual;
+}
+
+/// Rebuild a layout from displayed left-to-right slots: left group in visual order, right
+/// group stored rightmost first. The only writer for split-bar order changes.
+void write_visual_order(island::core::Layout& layout,
+                        const std::vector<island::core::LayoutSlot>& visual) {
+    std::vector<island::core::LayoutSlot> lefts;
+    std::vector<island::core::LayoutSlot> rights;
+    for (const island::core::LayoutSlot& slot : visual) {
+        if (slot.anchor_right) {
+            rights.push_back(slot);
+        } else {
+            lefts.push_back(slot);
+        }
+    }
+    std::reverse(rights.begin(), rights.end());
+    layout.slots = std::move(lefts);
+    layout.slots.insert(layout.slots.end(), rights.begin(), rights.end());
+}
+
 double now_seconds() {
     static const double frequency = [] {
         LARGE_INTEGER f{};
@@ -4964,15 +5000,6 @@ island::app::SettingsActions App::make_settings_actions() {
         if (dragged == nullptr || target == nullptr || id == neighbor) {
             return;
         }
-        auto visible = [&](const island::core::LayoutSlot& slot) {
-            if (slot.hidden) {
-                return false;
-            }
-            if (slot.separator) {
-                return true;
-            }
-            return settings_.component_enabled(slot.id) && component(slot.id) != nullptr;
-        };
         auto finish = [&]() {
             normalize_layout_order(layout);
             settings_selected_slot_ = id;
@@ -5009,76 +5036,39 @@ island::app::SettingsActions App::make_settings_actions() {
         }
         // Bar with left alignment: the left half holds the left group, the right half the
         // right-anchored group. Dragging across the middle moves the element to that group.
+        // The layout is rebuilt from the full displayed order (hidden slots included).
         const bool target_right = pointer_fraction > 0.5f;
-        for (island::core::LayoutSlot& slot : layout.slots) {
-            if (slot.id == id) {
-                slot.anchor_right = target_right;
+        std::vector<island::core::LayoutSlot> visual = visual_order_slots(layout);
+        island::core::LayoutSlot moved;
+        bool found = false;
+        for (auto it = visual.begin(); it != visual.end(); ++it) {
+            if (it->id == id) {
+                moved = *it;
+                visual.erase(it);
+                found = true;
+                break;
             }
         }
-        // Displayed left-to-right order: left group in slot order, right group reversed
-        // (the right group is stored rightmost first).
-        std::vector<std::string> visual;
-        for (const island::core::LayoutSlot& slot : layout.slots) {
-            if (!slot.anchor_right && visible(slot)) {
-                visual.push_back(slot.id);
-            }
+        if (!found) {
+            return;
         }
-        for (auto it = layout.slots.rbegin(); it != layout.slots.rend(); ++it) {
-            if (it->anchor_right && visible(*it)) {
-                visual.push_back(it->id);
-            }
-        }
-        visual.erase(std::remove(visual.begin(), visual.end(), id), visual.end());
-        auto is_right = [&](const std::string& sid) {
-            const island::core::LayoutSlot* s = island::core::find_slot(layout, sid);
-            return s != nullptr && s->anchor_right;
-        };
+        moved.anchor_right = target_right;
         int left_count = 0;
-        for (const std::string& sid : visual) {
-            if (!is_right(sid)) {
+        for (const island::core::LayoutSlot& slot : visual) {
+            if (!slot.anchor_right) {
                 ++left_count;
             }
         }
         int insert = left_count;
-        const auto neighbor_it = std::find(visual.begin(), visual.end(), neighbor);
-        if (neighbor_it != visual.end() && is_right(neighbor) == target_right) {
-            const int neighbor_pos = static_cast<int>(neighbor_it - visual.begin());
-            insert = neighbor_pos + (place_after ? 1 : 0);
-        } else if (!target_right) {
-            insert = left_count; // end of the left group
-        } else {
-            insert = left_count; // start (left edge) of the right group
+        for (std::size_t i = 0; i < visual.size(); ++i) {
+            if (visual[i].id == neighbor && visual[i].anchor_right == target_right) {
+                insert = static_cast<int>(i) + (place_after ? 1 : 0);
+                break;
+            }
         }
         insert = std::clamp(insert, 0, static_cast<int>(visual.size()));
-        visual.insert(visual.begin() + insert, id);
-        // Copy the slots before writing, then rebuild both groups from the visual order.
-        std::vector<island::core::LayoutSlot> left_slots;
-        std::vector<island::core::LayoutSlot> right_slots; // stored rightmost first
-        for (const std::string& sid : visual) {
-            const island::core::LayoutSlot* s = island::core::find_slot(layout, sid);
-            if (s == nullptr) {
-                continue;
-            }
-            if (s->anchor_right) {
-                right_slots.insert(right_slots.begin(), *s);
-            } else {
-                left_slots.push_back(*s);
-            }
-        }
-        std::size_t li = 0;
-        std::size_t ri = 0;
-        for (island::core::LayoutSlot& slot : layout.slots) {
-            if (!visible(slot)) {
-                continue;
-            }
-            if (slot.anchor_right) {
-                if (ri < right_slots.size()) {
-                    slot = right_slots[ri++];
-                }
-            } else if (li < left_slots.size()) {
-                slot = left_slots[li++];
-            }
-        }
+        visual.insert(visual.begin() + insert, moved);
+        write_visual_order(layout, visual);
         finish();
     };
     actions.preview_set_hidden = [this](const std::string& id, bool hidden) {
@@ -5140,19 +5130,9 @@ island::app::SettingsActions App::make_settings_actions() {
             }
             return;
         }
-        // Left-aligned bar: move in displayed order (left group in slot order, right group
-        // reversed). Crossing the group boundary moves the element to that group.
-        std::vector<island::core::LayoutSlot> visual; // displayed left to right
-        for (const island::core::LayoutSlot& slot : layout.slots) {
-            if (!slot.anchor_right) {
-                visual.push_back(slot);
-            }
-        }
-        for (auto it = layout.slots.rbegin(); it != layout.slots.rend(); ++it) {
-            if (it->anchor_right) {
-                visual.push_back(*it);
-            }
-        }
+        // Left-aligned bar: move in the displayed order (D-046). Crossing the group boundary
+        // moves the element to that group.
+        std::vector<island::core::LayoutSlot> visual = visual_order_slots(layout);
         int from = -1;
         for (std::size_t i = 0; i < visual.size(); ++i) {
             if (visual[i].id == id) {
@@ -5172,18 +5152,7 @@ island::app::SettingsActions App::make_settings_actions() {
         moved.anchor_right = target_right;
         visual.erase(visual.begin() + from);
         visual.insert(visual.begin() + target, moved);
-        std::vector<island::core::LayoutSlot> lefts;
-        std::vector<island::core::LayoutSlot> rights; // visual order, left to right
-        for (const island::core::LayoutSlot& slot : visual) {
-            if (slot.anchor_right) {
-                rights.push_back(slot);
-            } else {
-                lefts.push_back(slot);
-            }
-        }
-        std::reverse(rights.begin(), rights.end());
-        layout.slots = std::move(lefts);
-        layout.slots.insert(layout.slots.end(), rights.begin(), rights.end());
+        write_visual_order(layout, visual);
         normalize_layout_order(layout);
         settings_after_layout(false);
     };

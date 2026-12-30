@@ -61,7 +61,7 @@ struct ControlPanelHost {
 };
 
 /// State and input for the Control Panel flyout window. The App owns the window and backdrop;
-/// this class owns grid layout, widget state, rearrange-by-drag and painting.
+/// this class owns grid layout, widget state, the blur-shadow/glass background and painting.
 class ControlPanel {
 public:
     ControlPanel();

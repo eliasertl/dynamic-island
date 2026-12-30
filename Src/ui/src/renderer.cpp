@@ -513,6 +513,39 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
     context->PopLayer();
 }
 
+ID2D1LinearGradientBrush* Renderer::ensure_blur_shadow_mask(bool horizontal, float fraction) {
+    auto& brush = horizontal ? blur_shadow_h_ : blur_shadow_v_;
+    auto& cached = horizontal ? blur_shadow_h_fraction_ : blur_shadow_v_fraction_;
+    if (brush != nullptr && std::fabs(cached - fraction) < 1e-4f) {
+        return brush.Get();
+    }
+    brush.Reset();
+    cached = -1.0f;
+    ID2D1DeviceContext* context = device_->d2d_context();
+    if (context == nullptr) {
+        return nullptr;
+    }
+    const D2D1_GRADIENT_STOP stops[4] = {{0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+                                         {fraction, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)},
+                                         {1.0f - fraction, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)},
+                                         {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)}};
+    Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> collection;
+    if (FAILED(context->CreateGradientStopCollection(stops, 4, &collection)) ||
+        collection == nullptr) {
+        return nullptr;
+    }
+    const D2D1_POINT_2F start = D2D1::Point2F(0.0f, 0.0f);
+    const D2D1_POINT_2F end = horizontal ? D2D1::Point2F(1.0f, 0.0f) : D2D1::Point2F(0.0f, 1.0f);
+    if (FAILED(context->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(start, end),
+                                                  collection.Get(), &brush)) ||
+        brush == nullptr) {
+        brush.Reset();
+        return nullptr;
+    }
+    cached = fraction;
+    return brush.Get();
+}
+
 void Renderer::draw_blur_shadow(const RectF& rect, float radius, float exponent, float feather,
                                 const core::Theme& theme, bool dark_variant, core::GlassMode mode) {
     ID2D1DeviceContext* context = device_->d2d_context();
@@ -549,28 +582,10 @@ void Renderer::draw_blur_shadow(const RectF& rect, float radius, float exponent,
     const float height = rect.height();
     const float fade = std::clamp(feather, 0.5f, std::min(width, height) * 0.5f - 0.01f);
     // One white-to-transparent linear gradient per axis, both mapped from unit space to the
-    // rect. Two nested opacity layers multiply the fades, so all four edges fade softly.
-    auto make_mask = [&](bool horizontal) {
-        const float fraction = fade / (horizontal ? width : height);
-        const D2D1_GRADIENT_STOP stops[4] = {
-            {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
-            {fraction, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)},
-            {1.0f - fraction, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)},
-            {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)}};
-        Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> collection;
-        context->CreateGradientStopCollection(stops, 4, &collection);
-        Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> mask;
-        if (collection != nullptr) {
-            const D2D1_POINT_2F start = D2D1::Point2F(0.0f, 0.0f);
-            const D2D1_POINT_2F end =
-                horizontal ? D2D1::Point2F(1.0f, 0.0f) : D2D1::Point2F(0.0f, 1.0f);
-            context->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(start, end),
-                                               collection.Get(), &mask);
-        }
-        return mask;
-    };
-    const auto horizontal = make_mask(true);
-    const auto vertical = make_mask(false);
+    // rect and cached by fade fraction. Two nested opacity layers multiply the fades, so all
+    // four edges fade softly.
+    ID2D1LinearGradientBrush* horizontal = ensure_blur_shadow_mask(true, fade / width);
+    ID2D1LinearGradientBrush* vertical = ensure_blur_shadow_mask(false, fade / height);
     if (horizontal == nullptr || vertical == nullptr) {
         fill_squircle(rect, radius, exponent, colors.surface);
         return;
@@ -580,10 +595,10 @@ void Renderer::draw_blur_shadow(const RectF& rect, float radius, float exponent,
     const D2D1_RECT_F bounds = D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom);
     const D2D1_LAYER_PARAMETERS1 horizontal_layer =
         D2D1::LayerParameters1(bounds, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, mask_transform,
-                               1.0f, horizontal.Get(), D2D1_LAYER_OPTIONS1_NONE);
+                               1.0f, horizontal, D2D1_LAYER_OPTIONS1_NONE);
     const D2D1_LAYER_PARAMETERS1 vertical_layer =
         D2D1::LayerParameters1(bounds, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, mask_transform,
-                               1.0f, vertical.Get(), D2D1_LAYER_OPTIONS1_NONE);
+                               1.0f, vertical, D2D1_LAYER_OPTIONS1_NONE);
     context->PushLayer(&horizontal_layer, nullptr);
     context->PushLayer(&vertical_layer, nullptr);
     context->DrawImage(blur_image_.Get(), image_offset);
