@@ -3797,6 +3797,10 @@ void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
             }
         }
         refresh_surface(true);
+        if (control_panel_shown_) {
+            control_panel_.refresh_media();
+            request_control_panel_redraw();
+        }
         return;
     }
     if (message == kMessageReload) {
@@ -5596,8 +5600,11 @@ void App::init_m4() {
             const island::components::Snapshot snap = media->snapshot();
             state.available = snap.detail != L"Nothing playing";
             state.playing = snap.symbol == L"\uE769";
-            state.title = snap.compact.empty() ? snap.value : snap.compact;
+            state.title = snap.value;
             state.detail = state.available ? snap.detail : std::wstring();
+            if (auto* track = dynamic_cast<island::components::MediaComponent*>(media)) {
+                state.artwork = track->artwork();
+            }
         }
         return state;
     };

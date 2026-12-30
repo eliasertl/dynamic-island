@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -22,6 +23,8 @@ public:
     void start(ComponentServices services) override;
     void stop() override;
     Snapshot snapshot() const override;
+    /// Track artwork bytes from the media session thumbnail; null when unavailable.
+    std::shared_ptr<const std::vector<std::uint8_t>> artwork() const;
     bool live_activity() const override;
     bool activate() override;
     bool secondary() override;

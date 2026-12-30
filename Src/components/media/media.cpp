@@ -4,14 +4,17 @@
 
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Media.Control.h>
+#include <winrt/Windows.Storage.Streams.h>
 
 #include <algorithm>
+#include <cstring>
 
 namespace island::components {
 namespace {
 
 using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSession;
 using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
+using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties;
 using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus;
 
 } // namespace
@@ -22,18 +25,36 @@ struct MediaComponent::Shared {
     bool playing = false;
     std::wstring title;
     std::wstring artist;
+    std::shared_ptr<const std::vector<std::uint8_t>> artwork;
     std::function<void()> request_redraw;
 
-    void publish(bool has, bool is_playing, std::wstring new_title, std::wstring new_artist) {
+    static bool same_bytes(const std::shared_ptr<const std::vector<std::uint8_t>>& a,
+                           const std::shared_ptr<const std::vector<std::uint8_t>>& b) {
+        if (a == b) {
+            return true;
+        }
+        if (a == nullptr || b == nullptr) {
+            return false;
+        }
+        return a->size() == b->size() && std::memcmp(a->data(), b->data(), a->size()) == 0;
+    }
+
+    void publish(bool has, bool is_playing, std::wstring new_title, std::wstring new_artist,
+                 std::shared_ptr<const std::vector<std::uint8_t>> new_artwork) {
         bool changed = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
+            // Keep the old pointer when the bytes match, so render caches stay valid.
+            if (same_bytes(artwork, new_artwork)) {
+                new_artwork = artwork;
+            }
             changed = has_session != has || playing != is_playing || title != new_title ||
-                      artist != new_artist;
+                      artist != new_artist || artwork != new_artwork;
             has_session = has;
             playing = is_playing;
             title = std::move(new_title);
             artist = std::move(new_artist);
+            artwork = std::move(new_artwork);
         }
         if (changed && request_redraw) {
             request_redraw();
@@ -52,6 +73,38 @@ struct WorkerContext {
     bool properties_hooked = false;
     winrt::event_token playback_token{};
     winrt::event_token properties_token{};
+    std::wstring properties_key;
+    std::shared_ptr<const std::vector<std::uint8_t>> artwork;
+
+    static std::shared_ptr<const std::vector<std::uint8_t>>
+    read_thumbnail(const GlobalSystemMediaTransportControlsSessionMediaProperties& properties) {
+        try {
+            const auto thumbnail = properties.Thumbnail();
+            if (thumbnail == nullptr) {
+                return {};
+            }
+            const auto stream = thumbnail.OpenReadAsync().get();
+            if (stream == nullptr) {
+                return {};
+            }
+            const std::uint64_t size = stream.Size();
+            if (size == 0 || size > 8u * 1024u * 1024u) {
+                return {};
+            }
+            winrt::Windows::Storage::Streams::DataReader reader(stream.GetInputStreamAt(0));
+            const auto loaded = reader.LoadAsync(static_cast<std::uint32_t>(size)).get();
+            if (loaded != static_cast<std::uint32_t>(size)) {
+                return {};
+            }
+            auto bytes =
+                std::make_shared<std::vector<std::uint8_t>>(static_cast<std::size_t>(size));
+            reader.ReadBytes(
+                winrt::array_view<std::uint8_t>(bytes->data(), bytes->data() + bytes->size()));
+            return bytes;
+        } catch (...) {
+            return {};
+        }
+    }
 
     void refresh() {
         try {
@@ -69,6 +122,8 @@ struct WorkerContext {
                     }
                 }
                 session = current;
+                properties_key.clear();
+                artwork.reset();
                 if (session != nullptr) {
                     playback_token =
                         session.PlaybackInfoChanged([this](auto&&, auto&&) { refresh(); });
@@ -79,7 +134,7 @@ struct WorkerContext {
                 }
             }
             if (session == nullptr) {
-                shared->publish(false, false, {}, {});
+                shared->publish(false, false, {}, {}, {});
                 return;
             }
             bool playing = false;
@@ -91,20 +146,27 @@ struct WorkerContext {
             }
             std::wstring title;
             std::wstring artist;
+            std::shared_ptr<const std::vector<std::uint8_t>> track_artwork;
             try {
                 const auto properties = session.TryGetMediaPropertiesAsync().get();
                 if (properties != nullptr) {
                     title = std::wstring(properties.Title().c_str());
                     artist = std::wstring(properties.Artist().c_str());
+                    const std::wstring key = title + L"\x1f" + artist;
+                    if (key != properties_key) {
+                        properties_key = key;
+                        artwork = read_thumbnail(properties);
+                    }
+                    track_artwork = artwork;
                 }
             } catch (...) {
             }
             if (title.empty()) {
                 title = L"Now playing";
             }
-            shared->publish(true, playing, title, artist);
+            shared->publish(true, playing, title, artist, track_artwork);
         } catch (...) {
-            shared->publish(false, false, {}, {});
+            shared->publish(false, false, {}, {}, {});
         }
     }
 
@@ -251,6 +313,14 @@ Snapshot MediaComponent::snapshot() const {
     s.detail = artist.empty() ? L"Playing" : artist;
     s.compact = title.size() > 18 ? title.substr(0, 18) : title;
     return s;
+}
+
+std::shared_ptr<const std::vector<std::uint8_t>> MediaComponent::artwork() const {
+    if (shared_ == nullptr) {
+        return {};
+    }
+    std::lock_guard<std::mutex> lock(shared_->mutex);
+    return shared_->artwork;
 }
 
 bool MediaComponent::live_activity() const {

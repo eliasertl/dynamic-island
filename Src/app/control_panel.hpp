@@ -7,6 +7,7 @@
 #include "island/ui/renderer.hpp"
 
 #include <array>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -35,6 +36,7 @@ struct MediaTileState {
     bool playing = false;
     std::wstring title;
     std::wstring detail;
+    std::shared_ptr<const std::vector<std::uint8_t>> artwork;
 };
 
 /// Everything the Control Panel flyout needs from the app.
@@ -85,6 +87,8 @@ public:
     void mark_dirty() {
         dirty_ = true;
     }
+    /// Pull fresh media state (title, artist, artwork) without reloading the layout.
+    void refresh_media();
 
     const shell::ControlPanelLayout& layout() const {
         return layout_;
@@ -152,8 +156,8 @@ private:
                       bool hovered);
     void render_round(island::ui::Renderer& renderer, const island::ui::RectF& rect,
                       const core::Theme& theme, const core::ColorSet& colors, float exponent,
-                      const std::wstring& symbol, const std::wstring& title, bool dim,
-                      bool error, bool selected, bool hovered, bool pressed);
+                      const std::wstring& symbol, bool dim, bool error, bool selected,
+                      bool hovered, bool pressed);
     ControlPanelHost host_;
     bool dark_ = false;
     bool dirty_ = true;
@@ -168,6 +172,10 @@ private:
     float volume_ = 0.0f;
     bool volume_muted_ = false;
     MediaTileState media_;
+    std::shared_ptr<const std::vector<std::uint8_t>> artwork_source_;
+    std::vector<std::uint8_t> artwork_pixels_;
+    unsigned int artwork_generation_ = 0;
+    bool artwork_valid_ = false;
     std::string pending_; // tile waiting on a worker action (progress indicator)
 
     std::string slider_drag_;

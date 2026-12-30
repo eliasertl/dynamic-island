@@ -69,7 +69,7 @@ public:
     /// Draw a premultiplied BGRA icon (from `island::launcher::IconImage`) scaled into
     /// dest_rect. The bitmap is cached by key until the cache is cleared.
     void draw_icon(const std::wstring& key, const uint8_t* bgra, int width, int height,
-                   const RectF& dest_rect);
+                   const RectF& dest_rect, float corner_radius = 0.0f, float exponent = 2.0f);
 
     void set_font_family(const std::wstring& family);
     void invalidate_text_cache();

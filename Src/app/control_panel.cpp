@@ -7,28 +7,34 @@
 
 #include <shellapi.h>
 #include <spdlog/spdlog.h>
+#include <wincodec.h>
 #include <windows.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <map>
 #include <mutex>
+#include <string>
 
 namespace island::app {
 namespace {
 
-// macOS Control Center metrics (D-045): 340 DIP panel (14 + 4 x 72 + 3 x 8 + 14), 32 DIP
-// panel corner radius and 18 DIP module corners (concentric: 32 - 14 inset), 13 / 11 DIP type.
+// macOS Control Center metrics (D-045, D-047): 340 DIP panel (14 + 4 x 72 + 3 x 8 + 14),
+// 32 DIP panel corner radius, 32 DIP 2x2 corners and 28 DIP 4x1 corners, 13 / 11 DIP type,
+// 40 DIP icon chips with 22 DIP glyphs.
 constexpr float kControlPanelPad = island::shell::kControlPanelPad;
 constexpr float kPanelRadius = 32.0f;
 constexpr float kModuleRadius = 18.0f;
+constexpr float kTileRadius2x2 = 32.0f;
+constexpr float kTileRadius4x1 = 28.0f;
 constexpr float kTitleSize = 13.0f;
 constexpr float kValueSize = 11.0f;
-constexpr float kRoundLabelSize = 11.0f;
 constexpr float kErrorSize = 11.0f;
-constexpr float kChipSize = 34.0f;
-constexpr float kChipGlyph = 17.0f;
+constexpr float kChipSize = 40.0f;
+constexpr float kChipGlyph = 22.0f;
+constexpr int kArtworkPixels = 128;
 constexpr float kFooterButtonHeight = 28.0f;
 constexpr float kFooterGap = 8.0f;
 constexpr float kFooterSettingsWidth = 88.0f;
@@ -136,14 +142,20 @@ void draw_tile_surface(island::ui::Renderer& renderer, const island::ui::RectF& 
     renderer.fill_squircle(rect.inset(1.0f), std::max(0.0f, radius - 1.0f), exponent, fill);
 }
 
-/// Corner shapes (D-046): 1x1 is a full circle, 2x1 is a capsule with two half circles on the
-/// sides; 2x2 and 4x1 keep the 18 DIP rounded rectangle.
+/// Corner shapes (D-046, D-047): 1x1 is a full circle, 2x1 is a capsule with half circles on
+/// the sides, 2x2 uses 32 DIP corners and 4x1 uses 28 DIP corners, matching the reference.
 float tile_radius(const island::ui::RectF& rect, int w, int h) {
     if (w == 1 && h == 1) {
         return std::min(rect.width(), rect.height()) * 0.5f;
     }
     if (w == 2 && h == 1) {
         return rect.height() * 0.5f;
+    }
+    if (w == 2 && h == 2) {
+        return kTileRadius2x2;
+    }
+    if (w == 4 && h == 1) {
+        return kTileRadius4x1;
     }
     return kModuleRadius;
 }
@@ -171,15 +183,99 @@ void draw_glass_tile(island::ui::Renderer& renderer, const island::ui::RectF& re
 }
 
 std::array<island::ui::RectF, 3> media_button_rects(const island::ui::RectF& rect) {
-    const float size = 30.0f;
-    const float gap = 8.0f;
+    // Plain glyph-only transport row at the bottom of the 2x2 tile (D-047).
+    const float size = 34.0f;
+    const float gap = 6.0f;
     const float total = size * 3.0f + gap * 2.0f;
     const float left = rect.left + (rect.width() - total) * 0.5f;
-    const float top = rect.bottom - size - 12.0f;
+    const float top = rect.bottom - size - 10.0f;
     return {island::ui::RectF{left, top, left + size, top + size},
             island::ui::RectF{left + size + gap, top, left + size * 2.0f + gap, top + size},
             island::ui::RectF{left + (size + gap) * 2.0f, top, left + (size + gap) * 2.0f + size,
                               top + size}};
+}
+
+island::ui::RectF sound_mute_rect(const island::ui::RectF& rect) {
+    const float mid = rect.bottom - 24.0f;
+    return island::ui::RectF{rect.right - 84.0f, mid - 15.0f, rect.right - 54.0f, mid + 15.0f};
+}
+
+island::ui::RectF sound_output_rect(const island::ui::RectF& rect) {
+    const float mid = rect.bottom - 24.0f;
+    return island::ui::RectF{rect.right - 46.0f, mid - 16.0f, rect.right - 14.0f, mid + 16.0f};
+}
+
+/// Decode arbitrary image bytes into a square cover-cropped BGRA image for the media tile.
+bool decode_artwork_cover(const std::vector<std::uint8_t>& bytes, int target,
+                          std::vector<std::uint8_t>& out) {
+    using Microsoft::WRL::ComPtr;
+    if (bytes.empty() || target <= 0) {
+        return false;
+    }
+    ComPtr<IWICImagingFactory> factory;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&factory)))) {
+        return false;
+    }
+    ComPtr<IWICStream> stream;
+    if (FAILED(factory->CreateStream(&stream)) || stream == nullptr ||
+        FAILED(stream->InitializeFromMemory(const_cast<BYTE*>(bytes.data()),
+                                            static_cast<DWORD>(bytes.size())))) {
+        return false;
+    }
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad,
+                                                &decoder)) ||
+        decoder == nullptr) {
+        return false;
+    }
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, &frame)) || frame == nullptr) {
+        return false;
+    }
+    UINT source_w = 0;
+    UINT source_h = 0;
+    if (FAILED(frame->GetSize(&source_w, &source_h)) || source_w == 0 || source_h == 0) {
+        return false;
+    }
+    const double scale =
+        std::max(static_cast<double>(target) / source_w, static_cast<double>(target) / source_h);
+    const UINT scaled_w =
+        std::max<UINT>(static_cast<UINT>(target), static_cast<UINT>(std::ceil(source_w * scale)));
+    const UINT scaled_h =
+        std::max<UINT>(static_cast<UINT>(target), static_cast<UINT>(std::ceil(source_h * scale)));
+    ComPtr<IWICBitmapScaler> scaler;
+    if (FAILED(factory->CreateBitmapScaler(&scaler)) || scaler == nullptr ||
+        FAILED(scaler->Initialize(frame.Get(), scaled_w, scaled_h,
+                                  WICBitmapInterpolationModeHighQualityCubic))) {
+        return false;
+    }
+    ComPtr<IWICBitmapClipper> clipper;
+    if (FAILED(factory->CreateBitmapClipper(&clipper)) || clipper == nullptr) {
+        return false;
+    }
+    const WICRect crop{static_cast<INT>((scaled_w - static_cast<UINT>(target)) / 2),
+                       static_cast<INT>((scaled_h - static_cast<UINT>(target)) / 2), target,
+                       target};
+    if (FAILED(clipper->Initialize(scaler.Get(), &crop))) {
+        return false;
+    }
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(factory->CreateFormatConverter(&converter)) || converter == nullptr ||
+        FAILED(converter->Initialize(clipper.Get(), GUID_WICPixelFormat32bppBGRA,
+                                     WICBitmapDitherTypeNone, nullptr, 0.0,
+                                     WICBitmapPaletteTypeCustom))) {
+        return false;
+    }
+    out.resize(static_cast<std::size_t>(target) * static_cast<std::size_t>(target) * 4);
+    if (FAILED(converter->CopyPixels(nullptr, static_cast<UINT>(target) * 4,
+                                     static_cast<UINT>(out.size()), out.data()))) {
+        return false;
+    }
+    for (std::size_t i = 3; i < out.size(); i += 4) {
+        out[i] = 255;
+    }
+    return true;
 }
 
 } // namespace
@@ -300,6 +396,13 @@ void ControlPanel::refresh_media_and_media_volume() {
     }
     brightness_available_ = platform::get_brightness(brightness_) && brightness_ >= 0;
     nearby_ = platform::get_nearby_sharing();
+}
+
+void ControlPanel::refresh_media() {
+    if (host_.media_state) {
+        media_ = host_.media_state();
+    }
+    dirty_ = true;
 }
 
 void ControlPanel::run_job(std::function<void(std::shared_ptr<WorkerState>)> job) {
@@ -547,9 +650,9 @@ island::ui::RectF ControlPanel::slider_track_rect(const std::string& id,
                                                   const island::ui::RectF& rect) const {
     const float y = rect.bottom - 27.0f;
     if (id == "sound") {
-        return island::ui::RectF{rect.left + 40.0f, y, rect.right - 46.0f, y + 6.0f};
+        return island::ui::RectF{rect.left + 42.0f, y, rect.right - 88.0f, y + 6.0f};
     }
-    return island::ui::RectF{rect.left + 40.0f, y, rect.right - 44.0f, y + 6.0f};
+    return island::ui::RectF{rect.left + 42.0f, y, rect.right - 48.0f, y + 6.0f};
 }
 
 bool ControlPanel::apply_slider(const std::string& id, const island::ui::RectF& rect, float x) {
@@ -832,29 +935,29 @@ void ControlPanel::render_toggle(island::ui::Renderer& renderer, const island::u
         draw_tile_surface(renderer, rect, radius, shape_exp, fill, border);
     }
 
-    const float badge = compact_tile ? rect.height() * 0.44f : kChipSize;
-    const float badge_x = rect.left + (compact_tile ? (rect.width() - badge) * 0.5f : 10.0f);
+    const float badge = compact_tile ? rect.height() * 0.46f : kChipSize;
+    const float badge_x = rect.left + (compact_tile ? (rect.width() - badge) * 0.5f : 6.0f);
     const float badge_y = rect.top + (rect.height() - badge) * 0.5f;
     const island::ui::RectF badge_rect{badge_x, badge_y, badge_x + badge, badge_y + badge};
     renderer.fill_squircle(badge_rect, badge * 0.5f, exponent, badge_fill);
-    renderer.draw_symbol(symbol, badge_rect, compact_tile ? badge * 0.46f : kChipGlyph,
+    renderer.draw_symbol(symbol, badge_rect, compact_tile ? badge * 0.50f : kChipGlyph,
                          badge_glyph);
 
     if (compact_tile) {
         return;
     }
-    const float text_left = badge_rect.right + 8.0f;
-    const float title_right = rect.right - 8.0f;
+    const float text_left = badge_rect.right + 5.0f;
+    const float title_right = rect.right - 4.0f;
     const float title_width = std::max(0.0f, title_right - text_left);
-    const float value_width = std::max(0.0f, rect.right - 8.0f - text_left);
+    const float value_width = std::max(0.0f, rect.right - 4.0f - text_left);
     renderer.draw_text(
         ellipsize(renderer, title, kTitleSize, theme.typography.title_weight, title_width),
-        island::ui::RectF{text_left, rect.top + 15.0f, title_right, rect.top + 33.0f}, kTitleSize,
+        island::ui::RectF{text_left, rect.top + 14.0f, title_right, rect.top + 32.0f}, kTitleSize,
         theme.typography.title_weight, title_ink);
     renderer.draw_text(
         pending ? std::wstring(L"\u2026")
                 : ellipsize(renderer, value, kValueSize, theme.typography.weight, value_width),
-        island::ui::RectF{text_left, rect.top + 33.0f, rect.right - 8.0f, rect.top + 50.0f},
+        island::ui::RectF{text_left, rect.top + 32.0f, rect.right - 4.0f, rect.top + 49.0f},
         kValueSize, theme.typography.weight, sub_ink);
     if (pending) {
         const island::ui::RectF track{text_left, rect.bottom - 11.0f, rect.right - 14.0f,
@@ -874,7 +977,8 @@ void ControlPanel::render_slider(island::ui::Renderer& renderer,
     const float shape_exp = tile_exponent(tile.w, tile.h, exponent);
     const core::Color ink = colors.text;
     const bool available = is_sound ? volume_available_ : brightness_available_;
-    if (available && glass_ != core::GlassMode::Off) {
+    // The sliders stay glass in Blur/Liquid even when the hardware reports no value (D-047).
+    if (glass_ != core::GlassMode::Off) {
         draw_glass_tile(renderer, rect, radius, shape_exp, theme, dark_, glass_, hovered, false);
     } else {
         const core::Color fill =
@@ -889,62 +993,54 @@ void ControlPanel::render_slider(island::ui::Renderer& renderer,
     }
     value = std::clamp(value, 0.0f, 1.0f);
 
-    const int percent = static_cast<int>(std::lround(value * 100.0f));
-    const std::wstring value_text =
-        !available ? L"Unavailable"
-                   : (is_sound && volume_muted_ ? L"Muted" : percent_text(percent));
-    // Value text keeps clear of the output chevron (sound).
-    const float value_right = rect.right - (is_sound ? 40.0f : 16.0f);
-    renderer.draw_text(
-        tile.id == "display" ? L"Display" : L"Sound",
-        island::ui::RectF{rect.left + 14.0f, rect.top + 9.0f, rect.right - 60.0f, rect.top + 27.0f},
-        kTitleSize, theme.typography.title_weight, ink);
-    renderer.draw_text(
-        value_text,
-        island::ui::RectF{value_right - 120.0f, rect.top + 10.0f, value_right, rect.top + 27.0f},
-        kValueSize, theme.typography.weight, with_alpha(ink, 0.72f), island::ui::TextAlign::Right);
+    renderer.draw_text(tile.id == "display" ? L"Display" : L"Sound",
+                       island::ui::RectF{rect.left + 16.0f, rect.top + 10.0f, rect.right - 48.0f,
+                                         rect.top + 28.0f},
+                       kTitleSize, theme.typography.title_weight,
+                       with_alpha(ink, available ? 1.0f : 0.78f));
 
     const island::ui::RectF track = slider_track_rect(tile.id, rect);
     const float track_mid = track.center().y;
     renderer.fill_squircle(track, track.height() * 0.5f, exponent,
-                           with_alpha(ink, available ? 0.22f : 0.10f));
+                           with_alpha(ink, available ? 0.24f : 0.12f));
     const float knob_x = track.left + track.width() * value;
-    const bool accent_fill = available && !(is_sound && volume_muted_);
+    const bool filled = available && !(is_sound && volume_muted_);
     if (knob_x > track.left + 1.0f) {
         renderer.fill_squircle(island::ui::RectF{track.left, track.top, knob_x, track.bottom},
                                track.height() * 0.5f, exponent,
-                               accent_fill ? colors.accent : with_alpha(ink, 0.35f));
+                               filled ? with_alpha(ink, 0.96f) : with_alpha(ink, 0.32f));
     }
     draw_tile_surface(
         renderer,
         island::ui::RectF{knob_x - 7.0f, track_mid - 7.0f, knob_x + 7.0f, track_mid + 7.0f}, 7.0f,
-        exponent, available ? white(0.96f) : with_alpha(ink, 0.5f), with_alpha(black(1.0f), 0.14f));
+        exponent, available ? white(0.97f) : with_alpha(ink, 0.45f),
+        with_alpha(black(1.0f), 0.14f));
 
+    const float icon_alpha = available ? 0.92f : 0.45f;
     if (is_sound) {
-        renderer.draw_symbol(L"\uE767",
-                             island::ui::RectF{rect.left + 12.0f, track_mid - 9.0f,
-                                               rect.left + 30.0f, track_mid + 9.0f},
-                             15.0f, with_alpha(ink, 0.85f));
+        // Plain speaker at the left, speaker-with-waves as the mute toggle, and the round
+        // output button at the far right (D-047, matching the reference).
+        renderer.draw_symbol(L"\uE995",
+                             island::ui::RectF{rect.left + 14.0f, track_mid - 11.0f,
+                                               rect.left + 36.0f, track_mid + 11.0f},
+                             20.0f, with_alpha(ink, icon_alpha));
         const island::ui::RectF mute = hits_.mute_button;
-        draw_tile_surface(renderer, mute, mute.height() * 0.5f, exponent,
-                          volume_muted_ ? colors.accent : (dark_ ? white(0.14f) : black(0.07f)),
-                          with_alpha(ink, 0.06f));
-        renderer.draw_symbol(volume_muted_ ? L"\uE74F" : L"\uE995", mute, 13.0f,
-                             volume_muted_ ? white(0.96f) : with_alpha(ink, 0.85f));
-        // Output device list (Windows sound settings) chevron.
+        renderer.draw_symbol(
+            volume_muted_ ? L"\uE74F" : L"\uE767", mute, 22.0f,
+            with_alpha(ink, volume_muted_ ? (available ? 0.98f : 0.45f) : icon_alpha));
         const island::ui::RectF output = hits_.output_button;
         draw_tile_surface(renderer, output, output.height() * 0.5f, exponent,
-                          with_alpha(ink, hovered ? 0.14f : 0.08f), with_alpha(ink, 0.05f));
-        renderer.draw_symbol(L"\uE70D", output, 8.0f, with_alpha(ink, 0.80f));
+                          with_alpha(ink, hovered ? 0.18f : 0.11f), with_alpha(ink, 0.06f));
+        renderer.draw_symbol(L"\uE772", output, 13.0f, with_alpha(ink, 0.85f));
     } else {
         renderer.draw_symbol(L"\uE706",
-                             island::ui::RectF{rect.left + 12.0f, track_mid - 8.0f,
-                                               rect.left + 30.0f, track_mid + 8.0f},
-                             14.0f, with_alpha(ink, 0.80f));
+                             island::ui::RectF{rect.left + 14.0f, track_mid - 11.0f,
+                                               rect.left + 36.0f, track_mid + 11.0f},
+                             18.0f, with_alpha(ink, icon_alpha));
         renderer.draw_symbol(L"\uE706",
-                             island::ui::RectF{rect.right - 34.0f, track_mid - 10.0f,
-                                               rect.right - 12.0f, track_mid + 10.0f},
-                             16.0f, with_alpha(ink, 0.85f));
+                             island::ui::RectF{rect.right - 42.0f, track_mid - 13.0f,
+                                               rect.right - 14.0f, track_mid + 13.0f},
+                             22.0f, with_alpha(ink, icon_alpha));
     }
 }
 
@@ -960,52 +1056,67 @@ void ControlPanel::render_media(island::ui::Renderer& renderer, const island::ui
         draw_tile_surface(renderer, rect, radius, exponent, fill, module_border(dark_));
     }
     const core::Color ink = colors.text;
-    const core::Color muted = with_alpha(colors.text, 0.68f);
-    const float art = 42.0f;
+    const core::Color muted = with_alpha(colors.text, 0.70f);
+    const float art = 48.0f;
+    const float art_radius = 14.0f;
     const island::ui::RectF art_rect{rect.left + 12.0f, rect.top + 12.0f, rect.left + 12.0f + art,
                                      rect.top + 12.0f + art};
-    const island::ui::RectF art_inner = art_rect.inset(1.0f);
-    renderer.fill_squircle(art_rect, art * 0.28f, exponent,
-                           media_.available ? colors.accent
-                                            : (dark_ ? white(0.14f) : black(0.08f)));
-    renderer.draw_symbol(L"\uE768", art_inner, art * 0.42f,
-                         media_.available ? colors.on_tint : with_alpha(ink, 0.55f));
-    const float text_left = art_rect.right + 10.0f;
-    const float title_right = rect.right - 10.0f;
-    const float title_width = std::max(0.0f, title_right - text_left);
-    const float text_width = std::max(0.0f, rect.right - 10.0f - text_left);
+
+    // Decode and cache the current track artwork once per distinct thumbnail (D-047).
+    const bool has_artwork =
+        media_.available && media_.artwork != nullptr && !media_.artwork->empty();
+    if (!has_artwork) {
+        artwork_source_.reset();
+        artwork_valid_ = false;
+    } else if (artwork_source_ != media_.artwork) {
+        artwork_source_ = media_.artwork;
+        artwork_valid_ = decode_artwork_cover(*artwork_source_, kArtworkPixels, artwork_pixels_);
+        ++artwork_generation_;
+    }
+    if (has_artwork && artwork_valid_) {
+        const std::wstring key = L"cp_media_art_" + std::to_wstring(artwork_generation_);
+        renderer.draw_icon(key, artwork_pixels_.data(), kArtworkPixels, kArtworkPixels, art_rect,
+                           art_radius, exponent);
+    } else {
+        renderer.fill_squircle(art_rect, art_radius, exponent,
+                               media_.available ? colors.accent
+                                                : (dark_ ? white(0.14f) : black(0.08f)));
+        renderer.draw_symbol(L"\uE768", art_rect, art * 0.46f,
+                             media_.available ? colors.on_tint : with_alpha(ink, 0.55f));
+    }
+
+    const float text_left = rect.left + 12.0f;
+    const float text_right = rect.right - 12.0f;
+    const float text_width = std::max(0.0f, text_right - text_left);
+    const float title_top = art_rect.bottom + 6.0f;
     const std::wstring title = media_.available ? media_.title : L"Not Playing";
     const std::wstring detail =
         media_.available ? (media_.detail.empty() ? L"Now playing" : media_.detail) : L"Media";
     renderer.draw_text(
-        ellipsize(renderer, title, kTitleSize, theme.typography.title_weight, title_width),
-        island::ui::RectF{text_left, rect.top + 14.0f, title_right, rect.top + 32.0f}, kTitleSize,
-        theme.typography.title_weight, ink);
+        ellipsize(renderer, title, kTitleSize, theme.typography.title_weight, text_width),
+        island::ui::RectF{text_left, title_top, text_right, title_top + 18.0f}, kTitleSize,
+        theme.typography.title_weight, with_alpha(ink, media_.available ? 1.0f : 0.85f));
     renderer.draw_text(
         ellipsize(renderer, detail, kValueSize, theme.typography.weight, text_width),
-        island::ui::RectF{text_left, rect.top + 33.0f, rect.right - 10.0f, rect.top + 49.0f},
-        kValueSize, theme.typography.weight, muted);
+        island::ui::RectF{text_left, title_top + 17.5f, text_right, title_top + 33.5f}, kValueSize,
+        theme.typography.weight, muted);
 
+    // Plain white glyph transport controls, no button pills (D-047 reference).
     const auto buttons = media_button_rects(rect);
     const std::array<const wchar_t*, 3> glyphs = {L"\uE892", media_.playing ? L"\uE769" : L"\uE768",
                                                   L"\uE893"};
     for (int i = 0; i < 3; ++i) {
         const island::ui::RectF& b = buttons[static_cast<std::size_t>(i)];
-        const bool primary = i == 1 && media_.available;
-        draw_tile_surface(renderer, b, b.height() * 0.5f, exponent,
-                          primary ? (dark_ ? white(0.20f) : black(0.10f))
-                                  : (dark_ ? white(0.09f) : black(0.05f)),
-                          with_alpha(ink, 0.06f));
-        renderer.draw_symbol(glyphs[static_cast<std::size_t>(i)], b, primary ? 15.0f : 12.0f,
-                             media_.available ? with_alpha(ink, 0.95f) : with_alpha(ink, 0.38f));
+        const float size = i == 1 ? 23.0f : 19.0f;
+        renderer.draw_symbol(glyphs[static_cast<std::size_t>(i)], b, size,
+                             media_.available ? with_alpha(ink, 0.96f) : with_alpha(ink, 0.38f));
     }
 }
 
 void ControlPanel::render_round(island::ui::Renderer& renderer, const island::ui::RectF& rect,
                                 const core::Theme& theme, const core::ColorSet& colors,
-                                float exponent, const std::wstring& symbol,
-                                const std::wstring& title, bool dim, bool error, bool selected,
-                                bool hovered, bool pressed) {
+                                float exponent, const std::wstring& symbol, bool dim, bool error,
+                                bool selected, bool hovered, bool pressed) {
     (void)exponent;
     const float radius = std::min(rect.width(), rect.height()) * 0.5f;
     const core::Color ink = colors.text;
@@ -1029,18 +1140,10 @@ void ControlPanel::render_round(island::ui::Renderer& renderer, const island::ui
         // Round tiles are true circles: exponent 2 with a half-side radius.
         draw_tile_surface(renderer, rect, radius, 2.0f, fill, border);
     }
-    const float icon = std::min(rect.width(), rect.height()) * 0.32f;
-    const float top = rect.top + rect.height() * 0.15f;
-    renderer.draw_symbol(symbol,
-                         island::ui::RectF{rect.left, top, rect.right, top + rect.height() * 0.42f},
-                         icon, dim ? with_alpha(ink, 0.5f) : with_alpha(ink, 0.95f));
-    renderer.draw_text(ellipsize(renderer, title, kRoundLabelSize, theme.typography.title_weight,
-                                 rect.width() - 4.0f),
-                       island::ui::RectF{rect.left + 2.0f, rect.bottom - 21.0f, rect.right - 2.0f,
-                                         rect.bottom - 5.0f},
-                       kRoundLabelSize, theme.typography.title_weight,
-                       dim ? with_alpha(ink, 0.55f) : with_alpha(ink, 0.90f),
-                       island::ui::TextAlign::Center);
+    // 1x1 tiles show only the centered glyph (D-047): no label.
+    const float side = std::min(rect.width(), rect.height());
+    renderer.draw_symbol(symbol, rect, side * 0.46f,
+                         dim ? with_alpha(ink, 0.52f) : with_alpha(ink, 0.95f));
 }
 
 void ControlPanel::render_tile(island::ui::Renderer& renderer, const shell::ControlPanelTile& tile,
@@ -1061,11 +1164,8 @@ void ControlPanel::render_tile(island::ui::Renderer& renderer, const shell::Cont
     if (tile.id == "display" || tile.id == "sound") {
         const island::ui::RectF track = slider_track_rect(tile.id, rect);
         if (tile.id == "sound") {
-            hits_.mute_button = island::ui::RectF{rect.right - 38.0f, track.center().y - 12.0f,
-                                                  rect.right - 14.0f, track.center().y + 12.0f};
-            // 24 DIP hit target; the chevron glyph stays 8 DIP inside it.
-            hits_.output_button = island::ui::RectF{rect.right - 34.0f, rect.top + 5.0f,
-                                                    rect.right - 10.0f, rect.top + 29.0f};
+            hits_.mute_button = sound_mute_rect(rect);
+            hits_.output_button = sound_output_rect(rect);
         }
         render_slider(renderer, tile, rect, theme, colors, exponent, tile.id == "sound", hovered);
         return;
@@ -1088,15 +1188,15 @@ void ControlPanel::render_tile(island::ui::Renderer& renderer, const shell::Cont
             error ? L"Error" : (ext.title.empty() ? to_wide(tile.id) : ext.title);
         if (compact_tile) {
             render_round(renderer, rect, theme, colors, exponent,
-                         ext.symbol.empty() ? L"\uE90F" : ext.symbol, title, false, error, ring,
-                         hovered, pressed);
+                         ext.symbol.empty() ? L"\uE90F" : ext.symbol, false, error, ring, hovered,
+                         pressed);
             return;
         }
         const float radius = tile_radius(rect, tile.w, tile.h);
         const float shape_exp = tile_exponent(tile.w, tile.h, exponent);
         const float badge = kChipSize;
         const island::ui::RectF badge_rect{
-            rect.left + 10.0f, rect.top + (rect.height() - badge) * 0.5f, rect.left + 10.0f + badge,
+            rect.left + 6.0f, rect.top + (rect.height() - badge) * 0.5f, rect.left + 6.0f + badge,
             rect.top + (rect.height() - badge) * 0.5f + badge};
         const core::Color active_ink = active_blue(colors.accent, dark_);
         if (!error && !ext.on && glass_ != core::GlassMode::Off) {
@@ -1122,10 +1222,10 @@ void ControlPanel::render_tile(island::ui::Renderer& renderer, const shell::Cont
                                       : (dark_ ? white(0.16f) : black(0.08f)));
         renderer.draw_symbol(ext.symbol.empty() ? L"\uE90F" : ext.symbol, badge_rect, kChipGlyph,
                              ext.on ? active_ink : colors.text);
-        const float text_left = badge_rect.right + 8.0f;
-        const float title_right = rect.right - 8.0f;
+        const float text_left = badge_rect.right + 5.0f;
+        const float title_right = rect.right - 4.0f;
         const float title_width = std::max(0.0f, title_right - text_left);
-        const float text_width = std::max(0.0f, rect.right - 8.0f - text_left);
+        const float text_width = std::max(0.0f, rect.right - 4.0f - text_left);
         const core::Color text_color = ext.on ? active_ink : colors.text;
         const std::wstring value =
             error ? ext.error
@@ -1137,7 +1237,7 @@ void ControlPanel::render_tile(island::ui::Renderer& renderer, const shell::Cont
             kTitleSize, theme.typography.title_weight, text_color);
         renderer.draw_text(
             ellipsize(renderer, value, kValueSize, theme.typography.weight, text_width),
-            island::ui::RectF{text_left, rect.top + 33.0f, rect.right - 8.0f, rect.top + 50.0f},
+            island::ui::RectF{text_left, rect.top + 33.0f, rect.right - 4.0f, rect.top + 50.0f},
             kValueSize, theme.typography.weight, with_alpha(text_color, 0.80f));
         return;
     }
@@ -1186,9 +1286,8 @@ void ControlPanel::render_tile(island::ui::Renderer& renderer, const shell::Cont
         return;
     }
     const BuiltinInfo* info = builtin_info(tile.id);
-    render_round(
-        renderer, rect, theme, colors, exponent, info != nullptr ? info->symbol : L"\uE90F",
-        info != nullptr ? info->title : to_wide(tile.id), false, false, ring, hovered, pressed);
+    render_round(renderer, rect, theme, colors, exponent,
+                 info != nullptr ? info->symbol : L"\uE90F", false, false, ring, hovered, pressed);
 }
 
 void ControlPanel::render(island::ui::Renderer& renderer, const core::Theme& theme, bool dark,

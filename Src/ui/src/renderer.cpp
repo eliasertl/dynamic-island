@@ -305,7 +305,7 @@ void Renderer::draw_symbol(const std::wstring& glyph, const RectF& layout_rect, 
 }
 
 void Renderer::draw_icon(const std::wstring& key, const uint8_t* bgra, int width, int height,
-                         const RectF& dest_rect) {
+                         const RectF& dest_rect, float corner_radius, float exponent) {
     ID2D1DeviceContext* context = device_->d2d_context();
     if (context == nullptr || bgra == nullptr || width <= 0 || height <= 0 || key.empty()) {
         return;
@@ -329,6 +329,22 @@ void Renderer::draw_icon(const std::wstring& key, const uint8_t* bgra, int width
         it = icon_cache_.emplace(key, std::move(bitmap)).first;
     }
     if (it->second == nullptr) {
+        return;
+    }
+    ID2D1PathGeometry* geometry = nullptr;
+    if (corner_radius > 0.0f) {
+        geometry = get_squircle_geometry(dest_rect, corner_radius, exponent);
+    }
+    if (geometry != nullptr) {
+        const D2D1_LAYER_PARAMETERS1 layer = D2D1::LayerParameters1(
+            D2D1::InfiniteRect(), geometry, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            D2D1::IdentityMatrix(), 1.0f, nullptr, D2D1_LAYER_OPTIONS1_NONE);
+        context->PushLayer(&layer, nullptr);
+        context->DrawBitmap(
+            it->second.Get(),
+            D2D1::RectF(dest_rect.left, dest_rect.top, dest_rect.right, dest_rect.bottom), 1.0f,
+            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        context->PopLayer();
         return;
     }
     context->DrawBitmap(
