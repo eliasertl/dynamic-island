@@ -85,7 +85,8 @@ private:
                                        float size, int weight, TextAlign align,
                                        const std::wstring& family, bool wrap = false);
     ID2D1Effect* ensure_liquid_effect();
-    ID2D1LinearGradientBrush* ensure_blur_shadow_mask(bool horizontal, float fraction);
+    ID2D1LinearGradientBrush* ensure_blur_shadow_mask(bool horizontal, float start, float end,
+                                                      float fraction);
     void fail_liquid_shader(const std::string& reason);
 
     platform::GfxDevice* device_ = nullptr;
@@ -97,6 +98,10 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Image> liquid_image_;
     Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> blur_shadow_h_;
     Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> blur_shadow_v_;
+    float blur_shadow_h_start_ = 0.0f;
+    float blur_shadow_h_end_ = 0.0f;
+    float blur_shadow_v_start_ = 0.0f;
+    float blur_shadow_v_end_ = 0.0f;
     float blur_shadow_h_fraction_ = -1.0f;
     float blur_shadow_v_fraction_ = -1.0f;
     bool liquid_shader_failed_ = false;
