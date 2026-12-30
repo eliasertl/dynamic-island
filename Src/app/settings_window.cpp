@@ -326,7 +326,13 @@ void SettingsWindow::render_sidebar(RenderCtx& ctx) {
             active ? ctx.theme.typography.title_weight : ctx.theme.typography.weight,
             active ? ctx.colors.on_tint : ctx.colors.text);
         const std::string target = name;
-        add_hit(rect, [this, target] { set_pane(target); });
+        add_hit(rect, [this, target] {
+            if (actions_.set_pane) {
+                actions_.set_pane(target);
+            } else {
+                set_pane(target);
+            }
+        });
         y += 38.0f;
     }
 }
@@ -822,11 +828,8 @@ void SettingsWindow::render_updates(RenderCtx& ctx) {
                        L"No installer is available for this release.", ctx.colors.text_muted, true);
             ctx.y += 24.0f;
         }
-    } else {
-        draw_small(ctx, ctx.left, ctx.y, ctx.right - ctx.left, L"You are on the latest version.",
-                   ctx.colors.text_muted);
-        ctx.y += 24.0f;
     }
+    // When no newer version exists, the status line under the button already says so.
 }
 
 void SettingsWindow::render_about(RenderCtx& ctx) {
