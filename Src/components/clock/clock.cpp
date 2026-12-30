@@ -19,7 +19,13 @@ void ClockComponent::update() const {
     SYSTEMTIME now{};
     GetLocalTime(&now);
     wchar_t time[16]{};
-    swprintf_s(time, L"%02u:%02u", now.wHour, now.wMinute);
+    const auto format = services_.options.find("format");
+    if (format != services_.options.end() && format->second == "12h") {
+        const unsigned hour = now.wHour % 12 == 0 ? 12 : now.wHour % 12;
+        swprintf_s(time, L"%u:%02u %s", hour, now.wMinute, now.wHour < 12 ? L"AM" : L"PM");
+    } else {
+        swprintf_s(time, L"%02u:%02u", now.wHour, now.wMinute);
+    }
     wchar_t date[32]{};
     swprintf_s(date, L"%s, %s %u", kDays[now.wDayOfWeek % 7],
                kMonths[(now.wMonth == 0 ? 1 : now.wMonth) - 1], now.wDay);

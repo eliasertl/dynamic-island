@@ -7,6 +7,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -27,6 +28,8 @@ struct ComponentServices {
     std::function<void()> request_redraw; // thread-safe
     std::filesystem::path data_dir;
     std::filesystem::path cache_dir;
+    /// Options from Settings > Components for this component (for example format, units).
+    std::map<std::string, std::string> options;
 };
 
 /// What a component shows in its slot and in a live activity.

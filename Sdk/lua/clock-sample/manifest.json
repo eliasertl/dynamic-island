@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "com.example.lua-clock",
+  "name": "Lua Clock",
+  "description": "Sandboxed Lua sample widget that shows the local time and counts clicks.",
+  "author": "dynamic-island",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "type": "controlPanelWidget",
+  "entry": {
+    "kind": "lua",
+    "file": "main.lua"
+  },
+  "sizes": ["small"],
+  "permissions": [],
+  "actions": [
+    {
+      "id": "reset",
+      "title": "Reset clicks",
+      "subtitle": "Lua Clock",
+      "symbol": "clock"
+    }
+  ]
+}

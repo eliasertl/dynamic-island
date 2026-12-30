@@ -27,14 +27,18 @@ public:
         std::function<void(float x, float y)> right_click;              // DIPs
         std::function<void(float delta, float x, float y)> mouse_wheel; // wheel notches, DIPs
         std::function<void()> focus_lost;
+        /// Called on WM_CLOSE instead of destroying the window (Settings hides on close).
+        std::function<void()> close_requested;
         std::function<void()> tick;
         std::function<void(UINT message, WPARAM wparam, LPARAM lparam)> message;
     };
 
     Window() = default;
+    /// resizable adds a sizing border (the Settings window): the client area covers the whole
+    /// window and the edges resize it.
     static std::unique_ptr<Window> create(HINSTANCE instance, const std::wstring& class_name,
                                           const std::wstring& title, platform::GfxDevice& gfx,
-                                          std::string& error);
+                                          std::string& error, bool resizable = false);
     ~Window();
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;
@@ -45,6 +49,9 @@ public:
     void set_callbacks(Callbacks callbacks) {
         callbacks_ = std::move(callbacks);
     }
+    /// Resizable windows only: the top band drags the window, except for the right reserve
+    /// (close button). DIPs.
+    void set_drag_area(float height_dip, float right_reserve_dip);
     void configure_surface(int width_px, int height_px, float dpi);
     void show(int x, int y, int width_px, int height_px);
     void hide();
@@ -79,6 +86,9 @@ private:
     FrameScheduler scheduler_;
     Callbacks callbacks_;
     float dpi_ = 96.0f;
+    bool resizable_ = false;
+    float drag_height_dip_ = 0.0f;
+    float drag_right_reserve_dip_ = 0.0f;
 };
 
 } // namespace island::ui

@@ -1,6 +1,6 @@
 # Repo Layout
 
-Status: refined in M3
+Status: refined in M4
 
 This file maps every folder in the repository and says who owns it. Every folder exists from M0. Empty folders hold a `.gitkeep` file until the first real file lands.
 
@@ -13,25 +13,27 @@ dynamic-island/
   README.md  LICENSE  .gitignore  .editorconfig  .clang-format  VERSION
   CMake/                    CMake helpers, version header template, vcpkg triplet overlay
   Src/
-    app/                    exe entry: startup, single instance, autostart, watchdog, tray
-    core/                   config, paths, logging, JSON helpers, events, version, profiles
+    app/                    exe entry: startup, single instance, autostart, watchdog, tray; launcher,
+                            Control Panel flyout (control_panel.*) and Settings window (settings_window.*)
+    core/                   config, paths, logging, JSON helpers, events, version, profiles (profiles.*)
     platform/win/           Win32/COM wrappers: D2D/DComp, DWM, shell, WinHTTP, credentials, WinEvent
     ui/                     island_ui toolkit: windows, renderer, layout, animation, controls, effects
     shell/                  island mode, bar mode, dock client, notification overlay, Control Panel
-                            flyout, Settings window
+                            flyout grid model (control_panel.*)
     components/             one folder per built-in component (clock, media, sysmon, volume, tray,
                             clipboard, battery, obs, vlc, weather, notes, timers, layout, calendar,
                             inbox, rss, todo, shelf, sensors, worldclock, toggles, focus, recording,
                             transfers, nowplaying, launcher)
-    widgets/                manifest, data sources (HTTP/CLI), Lua host, native plugin host, actions
+    widgets/                manifest, data sources (HTTP/CLI/file/API), sandboxed Lua host, native C ABI
+                            host, extension manager, permissions, update check/download (M4)
     notifications/          listener adapter, suppression, own API, adapters, history
     launcher/               Win-key tap detection, search providers, ranking, actions
     ipc/                    protocol, named pipe, shared memory
   Hook/                     island-hook.dll source: injection entry, taskbar hooks, dock drawing
   Injector/                 injection library used by the app
   Sdk/
-    lua/                    Lua widget examples + API notes
-    cpp/                    C ABI header + placeholder sample plugin
+    lua/                    Lua widget sample (clock-sample) + API notes; not pre-installed
+    cpp/                    C ABI header (island_extension.h) + native sample plugin; not pre-installed
   Cli/                      dynamic-island-cli source
   Packaging/msix/           sparse package manifest + assets (identity for notifications)
   Packaging/installer/      installer script (M8)
@@ -53,7 +55,7 @@ dynamic-island/
 
 ## Ownership rules
 
-- One target owns each folder. `Src/core` builds `island_core`, `Src/platform` builds `island_platform`, `Src/ui` builds `island_ui`, `Src/shell` builds `island_shell`, `Src/components` builds `island_components` (one folder per built-in component), `Src/launcher` builds `island_launcher` (M3: trigger, key hook, action registry, search providers, ranking, history), `Src/ipc` builds `island_ipc`. The feature folders (`widgets`, `notifications`) build their libs with their milestones. `Src/app` builds `dynamic-island.exe`. `Hook/` builds `island-hook.dll` and `island_hook_core`. `Injector/` builds the injection library. `Cli/` builds `dynamic-island-cli.exe`.
+- One target owns each folder. `Src/core` builds `island_core` (including profiles in `Src/core/profiles.*`), `Src/platform` builds `island_platform`, `Src/ui` builds `island_ui`, `Src/shell` builds `island_shell` (surface geometry and the Control Panel grid model), `Src/components` builds `island_components` (one folder per built-in component, including `controlpanel`), `Src/launcher` builds `island_launcher` (M3: trigger, key hook, action registry, search providers, ranking, history), `Src/widgets` builds `island_widgets` (M4: manifest, Lua/native hosts, extension manager, updates), `Src/ipc` builds `island_ipc`. `Src/notifications` builds its lib with M6. `Src/app` builds `dynamic-island.exe` (entry, launcher window, Control Panel flyout, Settings window). `Hook/` builds `island-hook.dll` and `island_hook_core`. `Injector/` builds the injection library. `Cli/` builds `dynamic-island-cli.exe`. The two sample extension DLLs (`island_sample_extension`, `island_bad_abi_extension`) build from `Sdk/cpp/sample-extension/` and `Tests/fixtures/native-bad-abi/` into `build/<preset>/samples/`.
 - The dependency rule from `Docs/Architecture.md` is binding: `core` depends on nothing internal, `platform` on `core`, `ui` on `core` + `platform`, feature libs on `core` + `platform` + `ui`, `app` wires everything, and `Hook/` never depends on `ui` or feature libs.
 - `Src/shell/` holds surfaces only. Business logic for a component lives in `Src/components/<name>/`.
 - `Src/components/<name>/` owns one built-in component. A component folder does not depend on another component folder. Shared helpers go in `core`, `platform` or `ui`.

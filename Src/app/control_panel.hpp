@@ -1,0 +1,168 @@
+#pragma once
+
+#include "island/core/config.hpp"
+#include "island/core/theme.hpp"
+#include "island/platform/quick_settings.hpp"
+#include "island/shell/control_panel.hpp"
+#include "island/ui/renderer.hpp"
+
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace island::app {
+
+/// One extension widget shown as a tile in the Control Panel flyout.
+struct ExtensionTile {
+    std::string id;
+    std::wstring title;
+    std::wstring value;
+    std::wstring detail;
+    std::wstring symbol;
+    bool on = false;
+    std::wstring error;
+};
+
+/// Media tile data from the media component.
+struct MediaTileState {
+    bool available = false;
+    bool playing = false;
+    std::wstring title;
+    std::wstring detail;
+};
+
+/// Everything the Control Panel flyout needs from the app.
+struct ControlPanelHost {
+    std::filesystem::path layouts_dir;
+    std::function<void()> wake; // thread-safe: posts to the UI thread and calls poll()
+    std::function<void()> open_settings;
+    std::function<void()> toggle_notes;
+    std::function<void()> toggle_launcher;
+    std::function<void()> start_timers;
+    std::function<MediaTileState()> media_state;
+    std::function<void(int command)> media_command; // 0 toggle, 1 next, 2 previous
+    std::function<std::vector<std::string>()> extension_ids;
+    std::function<ExtensionTile(const std::string&)> extension_tile;
+    std::function<void(const std::string&)> extension_click;
+    std::function<void()> extension_action;
+};
+
+/// State and input for the Control Panel flyout window. The App owns the window and backdrop;
+/// this class owns grid layout, widget state, rearrange-by-drag and painting.
+class ControlPanel {
+public:
+    ControlPanel();
+    ~ControlPanel();
+    ControlPanel(const ControlPanel&) = delete;
+    ControlPanel& operator=(const ControlPanel&) = delete;
+
+    void init(ControlPanelHost host, float dpi);
+    void set_dpi(float dpi);
+    void set_dark(bool dark) {
+        dark_ = dark;
+    }
+
+    /// Reload layouts\controlpanel.json and widget states. Called when the flyout opens and on
+    /// settings or file changes.
+    void reload();
+    /// Start reading radios and Focus state on a worker thread; wake() is called when done.
+    void refresh_states();
+    /// Join finished worker results on the UI thread.
+    void poll();
+    /// Signal from extension runtimes: repaint.
+    void mark_dirty() {
+        dirty_ = true;
+    }
+
+    const shell::ControlPanelLayout& layout() const {
+        return layout_;
+    }
+    bool edit_mode() const {
+        return edit_mode_;
+    }
+    void set_edit_mode(bool edit);
+    /// Close transient state (edit mode, drags) when the flyout hides.
+    void reset_transient();
+
+    float width_dip() const;
+    float height_dip() const;
+    shell::DesktopGrid grid() const;
+
+    void render(ui::Renderer& renderer, const core::Theme& theme, bool dark,
+                core::GlassMode glass, float dpi);
+    void on_mouse_down(float x, float y);
+    void on_mouse_move(float x, float y);
+    void on_mouse_up(float x, float y);
+    /// Esc clears edit mode; returns true when it consumed the key.
+    bool on_key(unsigned int vk);
+    /// Last error from a failed widget action (shown nowhere yet; logged).
+    const std::wstring& last_error() const {
+        return last_error_;
+    }
+
+private:
+    struct WorkerState;
+    struct Hits {
+        island::ui::RectF panel;
+        island::ui::RectF edit_button;
+        island::ui::RectF content_top;
+    };
+
+    bool is_extension_id(const std::string& id) const;
+    void run_job(std::function<void(std::shared_ptr<WorkerState>)> job);
+    void toggle_radio(const std::string& id);
+    void load_layout();
+    void save_layout();
+    void refresh_media_and_media_volume();
+    void toggle_widget(const std::string& id, const island::ui::RectF& rect);
+    void launch_windows_app(const wchar_t* target);
+    void render_tile(island::ui::Renderer& renderer, const shell::ControlPanelTile& tile,
+                     const island::ui::RectF& rect, const core::Theme& theme,
+                     const core::ColorSet& colors, float exponent);
+    void render_toggle(island::ui::Renderer& renderer, const island::ui::RectF& rect,
+                       const core::Theme& theme, const core::ColorSet& colors, float exponent,
+                       const std::wstring& symbol, const std::wstring& title,
+                       const std::wstring& value, bool on, bool available, bool compact_tile,
+                       bool pending);
+    void render_slider(island::ui::Renderer& renderer, const shell::ControlPanelTile& tile,
+                       const island::ui::RectF& rect, const core::Theme& theme,
+                       const core::ColorSet& colors, float exponent, bool is_sound);
+    island::ui::RectF slider_track_rect(const island::ui::RectF& rect, bool is_sound) const;
+    bool apply_slider(const std::string& id, const island::ui::RectF& rect, float x);
+
+    ControlPanelHost host_;
+    float dpi_ = 96.0f;
+    bool dark_ = false;
+    bool dirty_ = true;
+    shell::ControlPanelLayout layout_;
+    bool edit_mode_ = false;
+    bool layout_loaded_ = false;
+
+    platform::ToggleState wifi_, bluetooth_, airplane_, focus_, darkmode_, nightlight_;
+    bool brightness_available_ = false;
+    int brightness_ = -1;
+    bool volume_available_ = false;
+    float volume_ = 0.0f;
+    bool volume_muted_ = false;
+    MediaTileState media_;
+    std::string pending_; // tile waiting on a duration action (progress indicator)
+
+    std::string drag_tile_;
+    bool dragging_ = false;
+    bool drag_moved_ = false;
+    island::ui::PointF drag_start_{};
+    int drag_start_col_ = 0;
+    int drag_start_row_ = 0;
+    std::string slider_drag_;
+
+    std::shared_ptr<WorkerState> worker_;
+    std::thread worker_thread_;
+    Hits hits_{};
+    std::wstring last_error_;
+};
+
+} // namespace island::app

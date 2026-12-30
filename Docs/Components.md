@@ -1,6 +1,6 @@
 # Components
 
-Status: refined in M3 - online components and device components stay draft until their milestone
+Status: refined in M4 - online components and device components stay draft until their milestone
 
 Components are built-in features that ship with the app. Each one has a folder in `Src/components/<name>/` and can be disabled in Settings > Components. A built-in is a component, never an extension.
 
@@ -36,6 +36,7 @@ Components are built-in features that ship with the app. Each one has a folder i
 | Transfers (`transfers`) | Downloads and transfer progress | Island live activity, Control Panel widget | Own HTTP downloads, CLI/HTTP notifications, extension-reported transfers | M7 | on |
 | Now playing (`nowplaying`) | Now playing details and audio output switcher | Island, bar, Control Panel flyout | Media sessions (SMTC) and Core Audio | M7 | on |
 | Launcher (`launcher`) | App launcher overlay with search and actions | Launcher overlay | Win32 apps, packaged apps, files, settings, action registry | M2 basic, M3 full | on |
+| Control Panel (`controlpanel`) | The `Control Panel` line slot: clicking it (or `Ctrl+Alt+C`) toggles the Control Panel flyout | Island, pill, bar | Built-in app feature (flyout is in `Src/app/control_panel.*` and `Src/shell/control_panel.*`) | M4 | on |
 
 Notes:
 
@@ -68,6 +69,17 @@ These are out of scope. Do not build them, and do not add them to the component 
 - Modes: all three modes show the same one line of components (clock, weather, media, notes, Apps, timers, Layout, volume, battery, sysmon, worldclock; disabled components are hidden). Only the width and look of the line differ: `bar` is a solid full-width strip across the top; `island` is a centered pill (height 30 DIP) sized to its content; `pill` is the same centered pill. `island` and `bar` reserve their strip at the top edge (top app bar) so maximized windows stop below the line; `pill` floats over windows and reserves no space. Island and pill are flush with the top edge with square top corners and round bottom corners. The pill is always one line; a notification or the notes flyout drops below the line as a 360 DIP card (the window widens around it in island/pill) and animates open and closed: the card grows out of the line and shrinks back into it while its content stays drawn. The launcher is a separate centered 820x500 DIP window (D-040). Flyout cards open centered under their own widget (the notes flyout under `Notes`); the card is clamped to the monitor with an 8 DIP gap on each side (the same gap as between the line and the card), so a widget at the left or right screen edge never clips its card. The pill stays centered on the monitor while the window grows around pill and card. A newly opened card starts collapsed at its own position and grows straight down from under its widget (it does not slide in from the pill center or from the last card's place); only a card replacing another open card transitions between the two. Notifications keep the bar position setting (bar) or center under the pill (island/pill). Live activity states show inline inside their slots. In normal display the line is packed to the content width of each enabled item with equal 4 DIP gaps, so spacing between items looks the same. The layout file supplies the item order and an optional `minWidth` per slot (set by edit-mode resize). Edit mode (`E`) draws the layout slots with drag and resize handles: dragging left/right changes the item order, dragging the bottom-right handle sets the item's minimum width, and `y` and height stay on the line. On release the row is tidied (8 DIP side padding, 4 DIP gaps) and saved.
 - Status items render icon first with a compact value. The battery shows one inline line (icon, percent, remaining time or state) with no progress bar. Components are mouse only: no `Tab` focus cycle and no focus highlight. Every component renders through theme tokens and squircles; corner radii come from the theme radius tokens, and the island notification content uses the concentric radius (outer minus the 8 DIP content inset).
 - Surface shapes: the pill (island and pill) is flush with the top edge and has square top corners with round bottom corners, because the shape is drawn one radius above the window top and the window clips the top corners. The bar is a solid full-width strip with no corner radius.
+
+## M4 component notes
+
+- `controlpanel` (folder `controlpanel`): renders as a normal chip with glyph E7E7 and the text `Control Panel`. It is in the default layouts for island, pill and bar. Clicking the slot toggles the Control Panel flyout (the `controlpanel` branch in `App::on_mouse_down`); the flyout itself is documented in `Docs/Design.md`. The flyout's Settings tile opens the Settings window, Notes opens the notes card, Launcher opens the launcher window and Timers activates the timer default. Disabling the component removes the slot; the flyout hotkey still works.
+- Component options live in `settings.json` as `componentOptions` and are edited in Settings > Components with cycle buttons (`ComponentServices::options`):
+  - `clock`: `format` = `24h` (default) or `12h`.
+  - `weather`: `units` = `c` (default) or `f`.
+  - `sysmon`: `metrics` = comma list of `cpu`, `ram`, `gpu`, `disk`, `net` (default `cpu,ram,gpu`; Settings offers presets).
+  - `worldclock`: `cities` = comma list of up to three of `tokyo`, `london`, `new-york`, `berlin`, `paris`, `sydney`, `los-angeles`, `utc` (default `tokyo,london,new-york`; Settings offers presets).
+  - `timers`: `minutes` = default timer length 1 to 180 (default `5`; Settings offers 1, 3, 5, 10, 15, 30, 60).
+  Changing an option saves the setting and restarts the affected components. Unknown option values fall back to the defaults inside the component.
 
 ## Rules for components
 

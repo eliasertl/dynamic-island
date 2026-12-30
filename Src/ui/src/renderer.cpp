@@ -141,9 +141,11 @@ ID2D1PathGeometry* Renderer::get_squircle_geometry(const RectF& rect, float radi
     return raw;
 }
 
-IDWriteTextFormat* Renderer::get_text_format(float size, int weight, const std::wstring& family) {
+IDWriteTextFormat* Renderer::get_text_format(float size, int weight, const std::wstring& family,
+                                             bool wrap) {
     const std::wstring selected_family = family.empty() ? font_family_ : family;
-    const auto key = std::make_tuple(round_int(size * 10.0f), weight, selected_family);
+    const auto key =
+        std::make_tuple(round_int(size * 10.0f), weight, selected_family, wrap ? 1 : 0);
     auto it = format_cache_.find(key);
     if (it != format_cache_.end()) {
         return it->second.Get();
@@ -168,8 +170,9 @@ IDWriteTextFormat* Renderer::get_text_format(float size, int weight, const std::
     if (FAILED(hr) || format == nullptr) {
         return nullptr;
     }
-    format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-    format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    format->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+    format->SetParagraphAlignment(wrap ? DWRITE_PARAGRAPH_ALIGNMENT_NEAR
+                                       : DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     IDWriteTextFormat* raw = format.Get();
     format_cache_.emplace(key, std::move(format));
     return raw;
@@ -177,7 +180,7 @@ IDWriteTextFormat* Renderer::get_text_format(float size, int weight, const std::
 
 IDWriteTextLayout* Renderer::get_text_layout(const std::wstring& text, const RectF& layout_rect,
                                              float size, int weight, TextAlign align,
-                                             const std::wstring& family) {
+                                             const std::wstring& family, bool wrap) {
     const int width_key = round_int(layout_rect.width() * 10.0f);
     std::wstring key = text;
     key.push_back(L'\x1f');
@@ -189,6 +192,7 @@ IDWriteTextLayout* Renderer::get_text_layout(const std::wstring& text, const Rec
     key += L"\x1f";
     key += std::to_wstring(static_cast<int>(align));
     key += L"\x1f";
+    key += wrap ? L"w" : L"n";
     key += family;
     auto it = layout_cache_.find(key);
     if (it != layout_cache_.end()) {
@@ -197,7 +201,7 @@ IDWriteTextLayout* Renderer::get_text_layout(const std::wstring& text, const Rec
     if (layout_cache_.size() > 64) {
         layout_cache_.clear();
     }
-    IDWriteTextFormat* format = get_text_format(size, weight, family);
+    IDWriteTextFormat* format = get_text_format(size, weight, family, wrap);
     IDWriteFactory* factory = device_->dwrite_factory();
     if (format == nullptr || factory == nullptr) {
         return nullptr;
@@ -246,10 +250,31 @@ void Renderer::draw_dot(const PointF& center, float radius, const core::Color& c
     context->FillEllipse(ellipse, brush_.Get());
 }
 
-void Renderer::draw_text(const std::wstring& text, const RectF& layout_rect, float size, int weight,
-                         const core::Color& color, TextAlign align, const std::wstring& family) {
+void Renderer::push_clip(const RectF& rect) {
     ID2D1DeviceContext* context = device_->d2d_context();
-    IDWriteTextLayout* layout = get_text_layout(text, layout_rect, size, weight, align, family);
+    if (context == nullptr) {
+        return;
+    }
+    context->PushAxisAlignedClip(D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom),
+                                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    ++clip_depth_;
+}
+
+void Renderer::pop_clip() {
+    ID2D1DeviceContext* context = device_->d2d_context();
+    if (context == nullptr || clip_depth_ <= 0) {
+        return;
+    }
+    context->PopAxisAlignedClip();
+    --clip_depth_;
+}
+
+void Renderer::draw_text(const std::wstring& text, const RectF& layout_rect, float size, int weight,
+                         const core::Color& color, TextAlign align, const std::wstring& family,
+                         bool wrap) {
+    ID2D1DeviceContext* context = device_->d2d_context();
+    IDWriteTextLayout* layout =
+        get_text_layout(text, layout_rect, size, weight, align, family, wrap);
     if (context == nullptr || layout == nullptr || brush_ == nullptr) {
         return;
     }

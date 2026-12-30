@@ -108,8 +108,8 @@ void collect_app_paths(std::vector<RawShortcut>& out) {
 
 bool activate_packaged_app(const std::wstring& aumid) {
     IApplicationActivationManager* manager = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_ApplicationActivationManager, nullptr,
-                                   CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&manager)))) {
+    if (SUCCEEDED(CoCreateInstance(CLSID_ApplicationActivationManager, nullptr, CLSCTX_LOCAL_SERVER,
+                                   IID_PPV_ARGS(&manager)))) {
         DWORD process_id = 0;
         const HRESULT hr =
             manager->ActivateApplication(aumid.c_str(), nullptr, AO_NONE, &process_id);
@@ -165,8 +165,8 @@ void collect_packaged_apps(std::vector<LauncherEntry>& out) {
             entry.run = open_packaged(app_id);
             entry.quick_actions.push_back(make_quick(
                 L"Open", name, result_type_symbol(ResultType::App), open_packaged(app_id)));
-            entry.quick_actions.push_back(make_quick(
-                L"App settings", L"Settings", L"\uE713", [](std::wstring& error) {
+            entry.quick_actions.push_back(
+                make_quick(L"App settings", L"Settings", L"\uE713", [](std::wstring& error) {
                     if (!open_shell_target(L"ms-settings:appsfeatures")) {
                         error = L"Could not open app settings";
                         return false;
@@ -225,8 +225,8 @@ std::wstring resolve_lnk_target(const std::filesystem::path& lnk) {
 std::vector<LauncherEntry> make_app_entries(std::vector<RawShortcut> shortcuts) {
     std::map<std::wstring, std::vector<RawShortcut>> groups;
     for (RawShortcut& shortcut : shortcuts) {
-        const std::wstring key =
-            shortcut.target.empty() ? lower_text(shortcut.path.wstring()) : lower_text(shortcut.target);
+        const std::wstring key = shortcut.target.empty() ? lower_text(shortcut.path.wstring())
+                                                         : lower_text(shortcut.target);
         groups[key].push_back(std::move(shortcut));
     }
     std::vector<LauncherEntry> entries;
@@ -245,13 +245,12 @@ std::vector<LauncherEntry> make_app_entries(std::vector<RawShortcut> shortcuts) 
         entry.type = ResultType::App;
         entry.run = open_path_run(main.path);
         entry.secondary = open_path_run(main.path, L"runas");
-        entry.quick_actions.push_back(make_quick(L"Open", main.title,
-                                                 result_type_symbol(ResultType::App),
-                                                 entry.run));
-        entry.quick_actions.push_back(make_quick(L"Open file location", L"Explorer", L"\uE838",
-                                                 open_location_of(main.path)));
-        entry.quick_actions.push_back(make_quick(L"Run as administrator", L"Elevated start",
-                                                 L"\uE7EF", entry.secondary));
+        entry.quick_actions.push_back(
+            make_quick(L"Open", main.title, result_type_symbol(ResultType::App), entry.run));
+        entry.quick_actions.push_back(
+            make_quick(L"Open file location", L"Explorer", L"\uE838", open_location_of(main.path)));
+        entry.quick_actions.push_back(
+            make_quick(L"Run as administrator", L"Elevated start", L"\uE7EF", entry.secondary));
         cap_entry(entry);
         entries.push_back(std::move(entry));
 
@@ -268,13 +267,12 @@ std::vector<LauncherEntry> make_app_entries(std::vector<RawShortcut> shortcuts) 
             other.type = ResultType::App;
             other.run = open_path_run(shortcut.path);
             other.secondary = open_path_run(shortcut.path, L"runas");
-            other.quick_actions.push_back(make_quick(L"Open", other.title,
-                                                     result_type_symbol(ResultType::App),
-                                                     other.run));
-            other.quick_actions.push_back(make_quick(L"Open file location", L"Explorer",
-                                                     L"\uE838", open_location_of(shortcut.path)));
-            other.quick_actions.push_back(make_quick(L"Run as administrator", L"Elevated start",
-                                                     L"\uE7EF", other.secondary));
+            other.quick_actions.push_back(
+                make_quick(L"Open", other.title, result_type_symbol(ResultType::App), other.run));
+            other.quick_actions.push_back(make_quick(L"Open file location", L"Explorer", L"\uE838",
+                                                     open_location_of(shortcut.path)));
+            other.quick_actions.push_back(
+                make_quick(L"Run as administrator", L"Elevated start", L"\uE7EF", other.secondary));
             cap_entry(other);
             entries.push_back(std::move(other));
         }
@@ -309,8 +307,8 @@ void AppProvider::refresh() {
     std::set<std::wstring> seen;
     entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
                                   [&](const LauncherEntry& entry) {
-                                      const std::wstring key =
-                                          lower_text(entry.title) + L"|" + lower_text(entry.subtitle);
+                                      const std::wstring key = lower_text(entry.title) + L"|" +
+                                                               lower_text(entry.subtitle);
                                       return !seen.insert(key).second;
                                   }),
                    entries_.end());

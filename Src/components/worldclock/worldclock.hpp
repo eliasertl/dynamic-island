@@ -2,6 +2,8 @@
 
 #include "island/components/component.hpp"
 
+#include <vector>
+
 namespace island::components {
 
 /// World clock for Tokyo, London and New York using the C++20 time zone database.
@@ -10,6 +12,7 @@ public:
     std::string_view id() const override {
         return "worldclock";
     }
+    void start(ComponentServices services) override;
     Snapshot snapshot() const override;
     int next_tick_ms() const override;
     void tick() override;
@@ -21,6 +24,8 @@ private:
     mutable std::wstring detail_;
     mutable bool failed_ = false;
     mutable bool valid_ = false;
+    // Indices into the known zone table: Settings > Components option "cities".
+    std::vector<int> zones_ = {0, 1, 2};
 };
 
 } // namespace island::components

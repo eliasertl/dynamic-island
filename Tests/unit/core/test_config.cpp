@@ -155,3 +155,79 @@ TEST_CASE("glass mode strings round trip", "[core][config]") {
     REQUIRE(app_mode_from_string("bar") == AppMode::Bar);
     REQUIRE_FALSE(app_mode_from_string("dock").has_value());
 }
+
+TEST_CASE("M4 settings fields parse, validate and save", "[core][config]") {
+    const Settings defaults;
+    REQUIRE(defaults.flyout_trigger == "Ctrl+Alt+C");
+    REQUIRE(defaults.last_pane == "Appearance");
+    REQUIRE(defaults.active_profile == "default");
+    REQUIRE(defaults.glass_strength < 0.0f);
+    REQUIRE_FALSE(defaults.extension_enabled("com.example.one"));
+
+    const SettingsResult result = parse_settings(R"({
+        "version": 1,
+        "flyoutTrigger": "Ctrl+Shift+F",
+        "componentOptions": {"clock": {"format": "12h"}, "timers": {"minutes": "10"}},
+        "extensions": {"com.example.one": true},
+        "extensionPermissions": {"com.example.one": {"files.extension": false}},
+        "lastPane": "Updates",
+        "activeProfile": "Work",
+        "glassStrength": 0.4
+    })");
+    REQUIRE(result.ok);
+    REQUIRE(result.settings.flyout_trigger == "Ctrl+Shift+F");
+    REQUIRE(result.settings.option("clock", "format") == "12h");
+    REQUIRE(result.settings.option("clock", "units", "c") == "c");
+    REQUIRE(result.settings.option("timers", "minutes") == "10");
+    REQUIRE(result.settings.extension_enabled("com.example.one"));
+    REQUIRE_FALSE(
+        result.settings.extension_permission_granted("com.example.one", "files.extension"));
+    REQUIRE(result.settings.extension_permission_granted("com.example.one", "network.http"));
+    REQUIRE(result.settings.last_pane == "Updates");
+    REQUIRE(result.settings.active_profile == "Work");
+    REQUIRE(result.settings.glass_strength == 0.4f);
+
+    REQUIRE_FALSE(parse_settings(R"({"flyoutTrigger": ""})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"componentOptions": []})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"componentOptions": {"clock": []}})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"componentOptions": {"clock": {"format": 24}}})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"extensions": []})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"extensions": {"com.example.one": "on"}})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"activeProfile": "a/b"})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"glassStrength": 1.5})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"glassStrength": -0.5})").ok);
+    REQUIRE(parse_settings(R"({"glassStrength": -1})").ok);
+
+    const std::filesystem::path temp =
+        std::filesystem::temp_directory_path() / "island_test_settings_m4.json";
+    Settings settings;
+    settings.flyout_trigger = "Ctrl+Alt+F";
+    settings.component_options["weather"]["units"] = "f";
+    settings.extensions["com.example.two"] = true;
+    settings.extensions["com.example.off"] = false;
+    settings.extension_permissions["com.example.two"]["network.http"] = false;
+    settings.last_pane = "Shortcuts";
+    settings.active_profile = "Office";
+    settings.glass_strength = 0.7f;
+    std::string error;
+    REQUIRE(save_settings(temp, settings, error));
+    Settings reloaded;
+    REQUIRE(load_settings(temp, reloaded, error));
+    REQUIRE(reloaded.flyout_trigger == "Ctrl+Alt+F");
+    REQUIRE(reloaded.option("weather", "units") == "f");
+    REQUIRE(reloaded.extension_enabled("com.example.two"));
+    REQUIRE_FALSE(reloaded.extension_enabled("com.example.off"));
+    REQUIRE_FALSE(reloaded.extension_permission_granted("com.example.two", "network.http"));
+    REQUIRE(reloaded.extension_permission_granted("com.example.two", "files.extension"));
+    REQUIRE(reloaded.last_pane == "Shortcuts");
+    REQUIRE(reloaded.active_profile == "Office");
+    REQUIRE(reloaded.glass_strength == 0.7f);
+    std::error_code ec;
+    std::filesystem::remove(temp, ec);
+
+    // The default glass strength (-1 = use the theme value) round trips too.
+    REQUIRE(save_settings(temp, Settings{}, error));
+    REQUIRE(load_settings(temp, reloaded, error));
+    REQUIRE(reloaded.glass_strength < 0.0f);
+    std::filesystem::remove(temp, ec);
+}

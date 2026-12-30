@@ -280,7 +280,12 @@ Snapshot WeatherComponent::snapshot() const {
     s.symbol = shared_->has_data ? weather_symbol(shared_->code) : L"\uE753";
     if (shared_->has_data) {
         wchar_t value[32]{};
-        swprintf_s(value, L"%.0f\u00B0C", shared_->temperature_c);
+        const auto units = services_.options.find("units");
+        if (units != services_.options.end() && units->second == "f") {
+            swprintf_s(value, L"%.0f\u00B0F", shared_->temperature_c * 9.0 / 5.0 + 32.0);
+        } else {
+            swprintf_s(value, L"%.0f\u00B0C", shared_->temperature_c);
+        }
         s.value = value;
         s.compact = value;
         std::wstring detail = shared_->city;

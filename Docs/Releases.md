@@ -70,7 +70,7 @@ The agent creates a release only after the user confirms it in the chat. If GitH
 - The Update button offers an update only when the release has `dynamic-island-Setup-<version>.exe`.
   - Asset present: the button downloads and starts the installer.
   - Asset missing: the panel shows the release notes and says that no installer is available.
-- Checks run on demand (always), once at startup, and at most once a day.
+- Checks are manual only (D-042): a check runs only when the user clicks `Check for updates`. There is no startup check and no daily or timer check.
 - Nothing installs silently. The user clicks Update; the installer starts; the user finishes it.
 - Network errors show a clear message and do not block the Settings window.
 

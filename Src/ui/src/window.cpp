@@ -19,10 +19,11 @@ constexpr int kFrameTimerMs = 15;
 
 std::unique_ptr<Window> Window::create(HINSTANCE instance, const std::wstring& class_name,
                                        const std::wstring& title, platform::GfxDevice& gfx,
-                                       std::string& error) {
+                                       std::string& error, bool resizable) {
     auto window = std::unique_ptr<Window>(new Window());
     window->instance_ = instance;
     window->gfx_ = &gfx;
+    window->resizable_ = resizable;
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -35,7 +36,7 @@ std::unique_ptr<Window> Window::create(HINSTANCE instance, const std::wstring& c
         return nullptr;
     }
 
-    constexpr DWORD style = WS_POPUP;
+    const DWORD style = WS_POPUP | (resizable ? WS_THICKFRAME : 0);
     constexpr DWORD ex_style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
     HWND hwnd = CreateWindowExW(ex_style, class_name.c_str(), title.c_str(), style, 0, 0, 1, 1,
                                 nullptr, nullptr, instance, window.get());
@@ -64,6 +65,11 @@ Window::~Window() {
         DestroyWindow(hwnd_);
     }
     hwnd_ = nullptr;
+}
+
+void Window::set_drag_area(float height_dip, float right_reserve_dip) {
+    drag_height_dip_ = height_dip;
+    drag_right_reserve_dip_ = right_reserve_dip;
 }
 
 void Window::configure_surface(int width_px, int height_px, float dpi) {
@@ -220,9 +226,68 @@ LRESULT Window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
             callbacks_.message(message, wparam, lparam);
         }
         return 0;
+    case WM_NCCALCSIZE:
+        if (resizable_) {
+            return 0; // the client area is the whole window; the edges resize it
+        }
+        break;
+    case WM_NCHITTEST:
+        if (resizable_) {
+            RECT rect{};
+            GetWindowRect(hwnd_, &rect);
+            const int x = GET_X_LPARAM(lparam);
+            const int y = GET_Y_LPARAM(lparam);
+            const int border = 6;
+            const bool left = x < rect.left + border && x >= rect.left - border;
+            const bool right = x < rect.right + border && x >= rect.right - border;
+            const bool top = y < rect.top + border && y >= rect.top - border;
+            const bool bottom = y < rect.bottom + border && y >= rect.bottom - border;
+            if (bottom && right) {
+                return HTBOTTOMRIGHT;
+            }
+            if (bottom && left) {
+                return HTBOTTOMLEFT;
+            }
+            if (top && right) {
+                return HTTOPRIGHT;
+            }
+            if (top && left) {
+                return HTTOPLEFT;
+            }
+            if (left) {
+                return HTLEFT;
+            }
+            if (right) {
+                return HTRIGHT;
+            }
+            if (top) {
+                return HTTOP;
+            }
+            if (bottom) {
+                return HTBOTTOM;
+            }
+            if (drag_height_dip_ > 0.0f) {
+                const float scale = dpi_ / 96.0f;
+                if (y < rect.top + static_cast<int>(drag_height_dip_ * scale) &&
+                    x < rect.right - static_cast<int>(drag_right_reserve_dip_ * scale)) {
+                    return HTCAPTION;
+                }
+            }
+            return HTCLIENT;
+        }
+        break;
+    case WM_HOTKEY:
+        if (callbacks_.message) {
+            callbacks_.message(message, wparam, lparam);
+            return 0;
+        }
+        break;
     case WM_SIZE:
         if (wparam != SIZE_MINIMIZED) {
             configure_surface(LOWORD(lparam), HIWORD(lparam), dpi_);
+            if (callbacks_.message) {
+                callbacks_.message(message, wparam, lparam);
+            }
         }
         return 0;
     case WM_DPICHANGED: {
@@ -304,6 +369,10 @@ LRESULT Window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         return 0;
     case WM_CLOSE:
+        if (callbacks_.close_requested) {
+            callbacks_.close_requested();
+            return 0;
+        }
         DestroyWindow(hwnd_);
         return 0;
     case WM_DESTROY:
@@ -317,6 +386,7 @@ LRESULT Window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         return DefWindowProcW(hwnd_, message, wparam, lparam);
     }
+    return DefWindowProcW(hwnd_, message, wparam, lparam);
 }
 
 } // namespace island::ui

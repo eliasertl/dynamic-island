@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 
 namespace island::components {
 namespace {
@@ -15,8 +16,15 @@ constexpr int64_t kPomodoroMs = 25 * 60 * 1000;
 
 int64_t TimersComponent::total_ms() const {
     switch (mode_) {
-    case Mode::Timer:
+    case Mode::Timer: {
+        // Settings > Components option "minutes" (default 5, range 1 to 180).
+        const auto it = services_.options.find("minutes");
+        if (it != services_.options.end()) {
+            const int minutes = std::clamp(std::atoi(it->second.c_str()), 1, 180);
+            return static_cast<int64_t>(minutes) * 60 * 1000;
+        }
         return kTimerMs;
+    }
     case Mode::Stopwatch:
         return 0;
     case Mode::Pomodoro:

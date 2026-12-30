@@ -24,7 +24,7 @@ The hook is injected into `explorer.exe` of the same user with no admin rights. 
 
 ## Targets and dependency rule
 
-M1 builds `island_core`, `island_platform`, `island_ui`, `dynamic-island.exe`, `dynamic-island-cli.exe` and `island_tests`. M2 adds `island_shell` (island, pill and bar surface geometry, slot placement, layout animation) and `island_components` (built-in M2 components). M3 adds `island_launcher` (Win-key tap detection hook, rebindable trigger, action registry, search providers, ranking, launcher history). The other targets are added with their milestone.
+M1 builds `island_core`, `island_platform`, `island_ui`, `dynamic-island.exe`, `dynamic-island-cli.exe` and `island_tests`. M2 adds `island_shell` (island, pill and bar surface geometry, slot placement, layout animation) and `island_components` (built-in M2 components). M3 adds `island_launcher` (Win-key tap detection hook, rebindable trigger, action registry, search providers, ranking, launcher history). M4 adds `island_widgets` (manifest, sandboxed Lua host, native C ABI host, extension manager, update check/download) and the two sample extension DLL targets. The other targets are added with their milestone.
 
 | Target | Kind | Owns |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ M1 builds `island_core`, `island_platform`, `island_ui`, `dynamic-island.exe`, `
 | `island_shell` | static lib | Surface geometry for island, pill and bar modes, component slot placement, notification card placement, surface layout animation. Depends on `island_core`, `island_platform`, `island_ui`. |
 | `island_components` | static lib | Built-in components from `Src/components/<name>/` (M2: clock, media, sysmon, volume, battery, notes, timers, worldclock, weather, layout, launcher). Depends on `island_core`, `island_platform`, `island_ui`. |
 | `island_ipc` | static lib | Protocol, named-pipe transport, shared memory. Depends on `island_core`. |
-| `island_widgets` | static lib | Manifest, data sources (HTTP/CLI), Lua host, native plugin host, actions, permissions. Depends on `island_core`, `island_platform`, `island_ui`. |
+| `island_widgets` | static lib | Manifest parsing/validation, extension manager (`extensions\<id>\`), data sources (HTTP/CLI/file/API, off the UI thread), sandboxed Lua host, native C ABI host, permissions, release parsing and installer download (M4). Depends on `island_ui` (and `unofficial::lua::lua`). |
 | `island_notifications` | static lib | Listener adapter, suppression, own API, adapters, history. Depends on `island_core`, `island_platform`, `island_ui`. |
 | `island_launcher` | static lib | Win-key tap detection, search providers, ranking, actions. Depends on `island_core`, `island_platform`, `island_ui`. |
 | `island_hook_core` | static lib | Hook logic that can be tested outside Explorer: taskbar hooks, dock model, tray model. Depends on `island_core`, `island_platform` only. |
@@ -77,8 +77,8 @@ See `Docs/Performance.md` for the binding budget.
 | Top bar | `Src/shell/` | M2 (done) |
 | Notification overlay (below the bar in bar mode) | `Src/shell/` | M2 (basic, done), M6 (full) |
 | Launcher overlay (centered 820x500 DIP window) | `Src/launcher/` + `Src/app/` | M3 (done, D-040) |
-| Control Panel flyout | `Src/shell/` | M4 |
-| Settings window | `Src/shell/` | M4 |
+| Control Panel flyout (topmost window anchored under the line slot) | `Src/shell/` (grid model) + `Src/app/` (window) | M4 (done) |
+| Settings window (resizable 860x600 DIP window) | `Src/app/` (`settings_window.*`) | M4 (done) |
 | Dock (inside Explorer) | `Hook/` | M5 |
 | Desktop widgets (below normal windows) | `Src/shell/`, `Src/widgets/` | M8 |
 
@@ -96,6 +96,15 @@ See `Docs/Performance.md` for the binding budget.
 - The app opens the centered launcher window from the `Apps` slot or from the hook (via a posted window message), attaches to the foreground thread to take focus and runs the search. It is a second `island::ui::Window` (`DynamicIslandLauncherWindow`) with its own renderer and composition surface: fixed 820x500 DIP, centered on the monitor of the foreground window, always dark glass with the theme panel radius, about 200 ms fade and slight scale, click-outside close on focus loss (D-040). It has its own live capture backdrop via the shared `DesktopCapture` and is excluded from capture in blur/liquid. The app scan runs on a worker thread at startup (and when the launcher opens after 60 s); the file scan runs on a worker thread on open. Both post results back to the UI, so a slow provider never delays the others. `Src/app/` owns the window rendering and input. Shell icons load on a separate worker thread (`App` icon loader) and are drawn with `Renderer::draw_icon` (D-039).
 - Provider limits: an app has one main entry plus up to 10 shortcut entries and up to 4 quick actions; caps are enforced while entries are built and by `cap_entry`. File entries use the resolved target path as id so Recent and scanned files dedupe.
 - `launcherTrigger` is stored in `settings.json` and hot-reloads; the app validates it with `parse_trigger` and falls back to `Win` with a warning on bad input.
+
+## Control Panel and Settings window (M4)
+
+- `island_shell` (`Src/shell/control_panel.*`) owns the flyout grid model: tile struct, default tiles, `layouts\controlpanel.json` parse/load/save, overlap/fit checks, free-slot search, drag move with swap or nearest free spot, cell/clamping helpers and grid size (4 columns, 7 default rows, up to 12 rows with extension tiles).
+- The app (`Src/app/control_panel.*`, class `island::app::ControlPanel`) owns the flyout state and painting: radio/Focus/Night light/Dark mode on a worker thread (WinRT), brightness and volume through the platform APIs, media state from the media component, extension tiles through host callbacks, utility launches (`ShellExecuteW` / `shell:AppsFolder`), slider drags, rearrange drags with save, and the `Edit Controls`/`Done` button. `App` owns the flyout `island_ui::Window` (`DynamicIslandControlPanelWindow`), anchors it under the `controlpanel` line slot and clamps it to the monitor. `Ctrl+Alt+C` is registered on the main window with `RegisterHotKey` (`WM_HOTKEY`); the trigger text is validated with `launcher::parse_trigger` and must contain a key plus modifiers.
+- `Src/app/settings_window.*` (`island::app::SettingsWindow`) is the custom-drawn Settings content: panes list, title band, controls (buttons, segmented controls, toggles, sliders, text fields), scrolling with clip and scrollbar, hit testing. `App` owns the resizable `DynamicIslandSettingsWindow`, builds `SettingsData` on each paint from live state and receives `SettingsActions` callbacks. All four windows (line, launcher, Control Panel, Settings) share the capture exclusion and the live backdrop (`App::backdrop_targets`/`update_backdrops_live`, one desktop frame per tick).
+- `Window::create(..., resizable)` adds `WS_THICKFRAME`; `WM_NCCALCSIZE` returns 0 and `WM_NCHITTEST` reports a 6 px resize border, and `Callbacks::close_requested` lets WM_CLOSE hide a window instead of destroying it. `Renderer` gains `push_clip`/`pop_clip` and wrapped text.
+- Profiles and export/import live in `island_core` (`Src/core/profiles.*`). Extension runtimes are owned by `App`: `ExtensionManager` scans `extensions\<id>\`, `reload_extension_runtimes` loads enabled `controlPanelWidget` manifests (Lua or native) and applies `extensionPermissions`; runtime notifications are posted to the UI thread (`kMessageExtensions`). Update checks and downloads run on a worker thread (`kMessageUpdate`) and the installer is started with `ShellExecuteW` only after the user clicks Update.
+- Local flags `--controlpanel` and `--settings` open the flyout or the Settings window for smoke runs.
 
 ## Lifecycle
 
@@ -148,10 +157,12 @@ The hook writes the crash flag before attaching detours and clears it on clean e
 
 ## Widgets and extensions runtime
 
-- One manifest format (JSON). Two authoring paths: JSON manifest plus optional sandboxed Lua 5.4, or a native DLL with a versioned C ABI.
-- The runtime lives in `island_widgets` and runs in the app process. Native plugins are loaded only after the user enables them; safe mode skips all extensions.
-- Data sources (HTTP, CLI, file) have timeouts and run off the UI thread.
-- Components and extensions expose actions to the launcher through one action registry.
+- One manifest format (JSON, schema version 1, host API version 1). Two authoring paths: JSON manifest plus sandboxed Lua (vcpkg resolves Lua 5.5.1, guarded for 5.5), or a native C ABI v1 DLL (`Sdk/cpp/island_extension.h`).
+- The runtime lives in `island_widgets` and runs in the app process. Native plugins are loaded only after the user enables them; safe mode (M5) skips all extensions. In M4 only `controlPanelWidget` extensions are loaded and shown as flyout tiles; other types are managed but not run.
+- Lua limits: no `os`/`io`/`package`/`debug`/`load`/`dofile`/`loadfile`/coroutines; 16 MB memory cap; 10M instructions per call through a debug hook; a limit hit becomes a widget error state and 3 consecutive hits disable the widget.
+- Data sources (HTTP, CLI, file, API) have timeouts and run off the UI thread; CLI runs only the declared program with no shell.
+- Permissions are declared, shown on install/enable and revocable; revocations are stored in `settings.extensionPermissions`.
+- Components expose actions to the launcher through one action registry; extension actions are not registered yet.
 - Details: `Docs/Widgets-and-Extensions.md`.
 
 ## Multi-monitor

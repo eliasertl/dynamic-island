@@ -51,7 +51,10 @@ public:
     void draw_dot(const PointF& center, float radius, const core::Color& color);
     void draw_text(const std::wstring& text, const RectF& layout_rect, float size, int weight,
                    const core::Color& color, TextAlign align = TextAlign::Left,
-                   const std::wstring& family = {});
+                   const std::wstring& family = {}, bool wrap = false);
+    /// Clip subsequent draws to a rectangle (Settings window scrolling). Pair with pop_clip().
+    void push_clip(const RectF& rect);
+    void pop_clip();
     /// Width in DIPs of a single line of text at this size and weight.
     float measure_text(const std::wstring& text, float size, int weight,
                        const std::wstring& family = {});
@@ -71,10 +74,11 @@ public:
 
 private:
     ID2D1PathGeometry* get_squircle_geometry(const RectF& rect, float radius, float exponent);
-    IDWriteTextFormat* get_text_format(float size, int weight, const std::wstring& family);
+    IDWriteTextFormat* get_text_format(float size, int weight, const std::wstring& family,
+                                       bool wrap = false);
     IDWriteTextLayout* get_text_layout(const std::wstring& text, const RectF& layout_rect,
                                        float size, int weight, TextAlign align,
-                                       const std::wstring& family);
+                                       const std::wstring& family, bool wrap = false);
     ID2D1Effect* ensure_liquid_effect();
     void fail_liquid_shader(const std::string& reason);
 
@@ -88,6 +92,7 @@ private:
     bool liquid_shader_failed_ = false;
     bool liquid_params_valid_ = false;
     bool frame_effect_active_ = false;
+    int clip_depth_ = 0;
     LiquidGlassParams liquid_params_{};
     std::wstring font_family_ = L"Segoe UI Variable Text";
     float dpi_ = 96.0f;
@@ -95,7 +100,7 @@ private:
     int backdrop_pad_px_ = 0;
     std::map<std::tuple<int, int, int, int, int, float>, Microsoft::WRL::ComPtr<ID2D1PathGeometry>>
         geometry_cache_;
-    std::map<std::tuple<int, int, std::wstring>, Microsoft::WRL::ComPtr<IDWriteTextFormat>>
+    std::map<std::tuple<int, int, std::wstring, int>, Microsoft::WRL::ComPtr<IDWriteTextFormat>>
         format_cache_;
     std::map<std::wstring, Microsoft::WRL::ComPtr<IDWriteTextLayout>> layout_cache_;
     std::map<std::wstring, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> icon_cache_;

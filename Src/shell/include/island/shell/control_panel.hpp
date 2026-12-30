@@ -1,0 +1,102 @@
+#pragma once
+
+#include "island/ui/shapes.hpp"
+
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace island::shell {
+
+/// Grid geometry for the Control Panel flyout: cell size and gaps follow the live desktop
+/// grid; every tile snaps to whole cells.
+inline constexpr int kControlPanelColumns = 4;
+inline constexpr int kControlPanelRows = 7;
+/// Extension widgets grow the grid below the default rows, up to this many rows.
+inline constexpr int kControlPanelMaxRows = 12;
+inline constexpr float kControlPanelPad = 8.0f; // DIP from panel edge to the grid
+
+/// Cell size and gap in DIPs of the desktop icon grid (from the platform).
+struct DesktopGrid {
+    float cell_size = 64.0f;
+    float gap = 8.0f;
+};
+
+struct ControlPanelTile {
+    std::string id;
+    int col = 0;
+    int row = 0;
+    int w = 1;
+    int h = 1;
+
+    int right() const {
+        return col + w;
+    }
+    int bottom() const {
+        return row + h;
+    }
+};
+
+/// Control Panel flyout layout saved as layouts\controlpanel.json.
+struct ControlPanelLayout {
+    int version = 1;
+    std::vector<ControlPanelTile> tiles;
+};
+
+/// Built-in widgets in their default cells, like the Control Center reference:
+/// connectivity tiles, media, toggles, display and sound sliders, then utility buttons.
+ControlPanelLayout default_control_panel_layout();
+
+struct ControlPanelLayoutResult {
+    bool ok = false;
+    ControlPanelLayout layout;
+    std::string error;
+};
+
+ControlPanelLayoutResult parse_control_panel_layout(std::string_view json);
+bool load_control_panel_layout(const std::filesystem::path& file, ControlPanelLayout& out,
+                               std::string& error);
+bool save_control_panel_layout(const std::filesystem::path& file, const ControlPanelLayout& layout,
+                               std::string& error);
+bool control_panel_layouts_equal(const ControlPanelLayout& a, const ControlPanelLayout& b);
+
+const ControlPanelTile* find_control_tile(const ControlPanelLayout& layout, std::string_view id);
+ControlPanelTile* find_control_tile(ControlPanelLayout& layout, std::string_view id);
+
+/// True when the two tiles share at least one grid cell.
+bool tiles_overlap(const ControlPanelTile& a, const ControlPanelTile& b);
+
+/// True when every tile is inside the grid and overlaps no other tile.
+bool control_panel_fits(const ControlPanelLayout& layout);
+
+/// Find a free spot of w x h cells for a tile (row-major, skipping ignore_id's own cells).
+bool find_free_control_slot(const ControlPanelLayout& layout, int w, int h,
+                            std::string_view ignore_id, int& col, int& row);
+
+/// Append a 1x1 tile for every id not in the layout yet at the first free cell. Returns true
+/// when the layout changed.
+bool ensure_control_tiles(ControlPanelLayout& layout, const std::vector<std::string>& ids);
+
+/// Move (or add) a tile to a cell. The target snaps into the grid. If another tile already
+/// occupies the target, the two tiles swap when the other tile fits at the dragged tile's old
+/// origin; otherwise the dragged tile snaps to the nearest free spot of its size.
+/// Returns true when the layout changed.
+bool move_control_tile(ControlPanelLayout& layout, const std::string& id, int col, int row);
+
+/// Tile rectangle in DIPs relative to the flyout window origin.
+ui::RectF control_tile_rect(const ControlPanelTile& tile, float origin_x, float origin_y,
+                            float cell, float gap);
+
+/// Grid cell under a point in DIPs, clamped to the grid so a tile of w x h cells still fits.
+void control_cell_at(float x, float y, float origin_x, float origin_y, float cell, float gap, int w,
+                     int h, int& col, int& row);
+
+/// Rows the layout needs: at least the 7 default rows, more when extension tiles sit below.
+int control_panel_rows(const ControlPanelLayout& layout);
+
+/// Flyout size in DIPs for a grid cell size and gap (4 columns, 8 DIP padding).
+float control_panel_width(float cell, float gap);
+float control_panel_height(float cell, float gap, int rows = kControlPanelRows);
+
+} // namespace island::shell

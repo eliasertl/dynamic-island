@@ -23,7 +23,7 @@ Research notes for M4 (update panel) and M7 (accounts). Reference mod: see AGENT
 
 ### GitHub releases API and update flow
 
-- `GET https://api.github.com/repos/eliasertl/dynamic-island/releases/latest` over WinHTTP. Unauthenticated rate limit is 60 requests per hour per IP; our check is at most once a day plus startup and on demand, so that is enough. Add `User-Agent` and `Accept: application/vnd.github+json`.
+- `GET https://api.github.com/repos/eliasertl/dynamic-island/releases/latest` over WinHTTP. Unauthenticated rate limit is 60 requests per hour per IP; our check is manual only (D-042: on button click, never at startup or on a timer), so that is plenty. Add `User-Agent` and `Accept: application/vnd.github+json`.
 - Response has `tag_name`, `name`, `body`, `published_at`, `assets[]` with `name` and `browser_download_url`, `draft`, `prerelease`.
 - Update asset selection: exact name `dynamic-island-Setup-<version>.exe` where `<version>` is the release tag without the leading `v`. Ignore other assets (including the portable zip). If no asset matches, show notes and "no installer available".
 - Version comparison: SemVer compare of `tag_name` vs `VERSION`. Offer update only when the release version is newer.
@@ -36,14 +36,14 @@ Research notes for M4 (update panel) and M7 (accounts). Reference mod: see AGENT
 - Exact IMAP client approach with allowed dependencies (Schannel + Winsock) and TLS certificate validation.
 - GitHub API rate limits and whether `releases/latest` skips drafts and prereleases (it does; verify).
 - Credential Manager access from the app process and from the installer; roaming behavior.
-- How the release body (Markdown) is shown in the Update panel (plain text or minimal Markdown rendering).
+- How the release body (Markdown) is shown in the Update panel (resolved in M4: minimal Markdown rendering of headings, bullets, paragraphs and code blocks, inline `**` and backticks stripped; `island::widgets::parse_markdown`).
 
 ## Constraints
 
 - User-owned OAuth client only. No shared client ID/secret in the repo or the binary.
 - Secrets only in Windows Credential Manager; export/import never includes secrets.
 - Loopback only for OAuth and the local API; random port; `state` check; PKCE S256.
-- Update check: at most once a day plus startup and on demand. Nothing installs silently.
+- Update check: manual only (D-042), on button click; no startup or daily check. Nothing installs silently.
 - No installer asset = no update offered; the portable zip is manual only.
 - Setup steps are in `Docs/Setup-Accounts.md` and shown in the UI when credentials are missing.
 

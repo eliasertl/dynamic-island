@@ -30,6 +30,7 @@ configure_file(
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(Catch2 3 CONFIG REQUIRED)
+find_package(unofficial-lua CONFIG REQUIRED)
 
 # fxc from the Windows SDK compiles the liquid glass HLSL shader at build time.
 set(_island_fxc_hints)
@@ -83,6 +84,7 @@ add_library(island_core STATIC
     Src/core/src/layout.cpp
     Src/core/src/log.cpp
     Src/core/src/paths.cpp
+    Src/core/src/profiles.cpp
     Src/core/src/text.cpp
     Src/core/src/theme.cpp
     Src/core/src/version.cpp)
@@ -102,15 +104,18 @@ add_library(island_platform STATIC
     Src/platform/win/src/gfx.cpp
     Src/platform/win/src/http.cpp
     Src/platform/win/src/perf.cpp
+    Src/platform/win/src/quick_settings.cpp
     Src/platform/win/src/screen_capture.cpp
     Src/platform/win/src/single_instance.cpp
     Src/platform/win/src/system.cpp
     Src/platform/win/src/volume.cpp)
 target_include_directories(island_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Src/platform/include")
+target_include_directories(island_platform PRIVATE "${ISLAND_CPPWINRT_INCLUDE}")
 target_link_libraries(island_platform PUBLIC
     island_core
     advapi32 d2d1 d3d11 dcomp dwrite dxva2 dxgi dxguid gdi32 ole32 pdh psapi user32
-    winhttp winmm)
+    winhttp winmm
+    PRIVATE windowsapp)
 island_configure_target(island_platform)
 
 # island_ui: retained toolkit on Direct2D/DirectWrite/DirectComposition.
@@ -130,6 +135,7 @@ add_dependencies(island_ui island_liquid_glass_shader)
 
 # island_shell: surface geometry and layout animation for island and bar modes.
 add_library(island_shell STATIC
+    Src/shell/src/control_panel.cpp
     Src/shell/src/surface.cpp)
 target_include_directories(island_shell PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Src/shell/include")
 target_link_libraries(island_shell PUBLIC island_ui)
@@ -150,10 +156,46 @@ target_include_directories(island_launcher PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/S
 target_link_libraries(island_launcher PUBLIC island_ui PRIVATE ole32 shell32 advapi32 user32)
 island_configure_target(island_launcher)
 
+# island_widgets: manifest, sandboxed Lua host, native C ABI host, extension manager, updates (M4).
+add_library(island_widgets STATIC
+    Src/widgets/src/extension.cpp
+    Src/widgets/src/extension_manager.cpp
+    Src/widgets/src/manifest.cpp
+    Src/widgets/src/updates.cpp)
+target_include_directories(island_widgets PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Src/widgets/include")
+target_include_directories(island_widgets PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Sdk/cpp")
+target_link_libraries(island_widgets PUBLIC island_ui unofficial::lua::lua)
+island_configure_target(island_widgets)
+
+# Native C ABI sample extension: builds Sdk/cpp/sample-extension/plugin.cpp into plugin.dll
+# next to its manifest so tests and the extension manager can install it from one folder.
+add_library(island_sample_extension SHARED Sdk/cpp/sample-extension/plugin.cpp)
+set_target_properties(island_sample_extension PROPERTIES
+    OUTPUT_NAME "plugin"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/samples/native"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/samples/native"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/samples/native")
+island_configure_target(island_sample_extension)
+add_custom_command(TARGET island_sample_extension POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/Sdk/cpp/sample-extension/manifest.json"
+        "$<TARGET_FILE_DIR:island_sample_extension>/manifest.json"
+    COMMENT "Copying native sample manifest")
+
+# Test-only plugin that reports a wrong ABI version to prove the host refuses it.
+add_library(island_bad_abi_extension SHARED Tests/fixtures/native-bad-abi/plugin.cpp)
+set_target_properties(island_bad_abi_extension PROPERTIES
+    OUTPUT_NAME "plugin"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/samples/bad-abi"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/samples/bad-abi"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/samples/bad-abi")
+island_configure_target(island_bad_abi_extension)
+
 # island_components: built-in M2 components.
 add_library(island_components STATIC
     Src/components/battery/battery.cpp
     Src/components/clock/clock.cpp
+    Src/components/controlpanel/controlpanel.cpp
     Src/components/launcher/launcher.cpp
     Src/components/layout/layout.cpp
     Src/components/media/media.cpp
@@ -173,11 +215,14 @@ island_configure_target(island_components)
 
 # dynamic-island.exe: app entry.
 add_executable(dynamic-island WIN32
+    Src/app/control_panel.cpp
     Src/app/main.cpp
     Src/app/perf_overlay.cpp
     Src/app/perf_overlay.hpp
+    Src/app/settings_window.cpp
     Src/app/app.manifest)
-target_link_libraries(dynamic-island PRIVATE island_ui island_shell island_components island_launcher)
+target_link_libraries(dynamic-island PRIVATE island_ui island_shell island_components island_launcher
+    island_widgets)
 island_configure_target(dynamic-island)
 add_custom_command(TARGET dynamic-island POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_directory
@@ -198,19 +243,29 @@ if(BUILD_TESTING)
         Tests/unit/components/test_timers.cpp
         Tests/unit/core/test_config.cpp
         Tests/unit/core/test_layout.cpp
+        Tests/unit/core/test_profiles.cpp
         Tests/unit/core/test_theme.cpp
         Tests/unit/core/test_version.cpp
         Tests/unit/launcher/test_icons.cpp
         Tests/unit/launcher/test_search.cpp
         Tests/unit/launcher/test_trigger.cpp
+        Tests/unit/platform/test_quick_settings.cpp
         Tests/unit/platform/test_screen_capture.cpp
+        Tests/unit/shell/test_control_panel.cpp
         Tests/unit/shell/test_surface.cpp
         Tests/unit/ui/test_frame_scheduler.cpp
         Tests/unit/ui/test_layout.cpp
-        Tests/unit/ui/test_shapes.cpp)
+        Tests/unit/ui/test_shapes.cpp
+        Tests/unit/widgets/test_manifest.cpp
+        Tests/unit/widgets/test_lua.cpp
+        Tests/unit/widgets/test_extensions.cpp
+        Tests/unit/widgets/test_updates.cpp)
     target_link_libraries(island_tests PRIVATE island_core island_ui island_shell island_components
-        island_launcher Catch2::Catch2WithMain)
-    target_compile_definitions(island_tests PRIVATE ISLAND_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+        island_launcher island_widgets Catch2::Catch2WithMain)
+    add_dependencies(island_tests island_sample_extension island_bad_abi_extension)
+    target_compile_definitions(island_tests PRIVATE ISLAND_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+        ISLAND_SAMPLE_EXTENSION_DIR="$<TARGET_FILE_DIR:island_sample_extension>"
+        ISLAND_BAD_ABI_EXTENSION_DIR="$<TARGET_FILE_DIR:island_bad_abi_extension>")
     island_configure_target(island_tests)
     add_test(NAME island_tests COMMAND $<TARGET_FILE:island_tests>)
 endif()

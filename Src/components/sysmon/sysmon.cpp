@@ -226,8 +226,53 @@ Snapshot SysmonComponent::snapshot() const {
     } else {
         wcscpy_s(disk_text, L"Disk n/a");
     }
-    swprintf_s(value, L"CPU %.0f%%  RAM %.0f%%  %s", cpu_percent_, ram_percent_, gpu_text);
-    swprintf_s(compact, L"C %.0f%%  R %.0f%%  %s", cpu_percent_, ram_percent_, gpu_short);
+    // Settings > Components option "metrics": comma list of cpu, ram, gpu, disk, net.
+    std::string metrics = "cpu,ram,gpu";
+    if (const auto it = services_.options.find("metrics");
+        it != services_.options.end() && !it->second.empty()) {
+        metrics = it->second;
+    }
+    auto enabled = [&](const char* name) { return metrics.find(name) != std::string::npos; };
+    std::wstring value_text;
+    std::wstring compact_text;
+    auto append = [&](const wchar_t* full, const wchar_t* short_text) {
+        if (!value_text.empty()) {
+            value_text += L"  ";
+            compact_text += L"  ";
+        }
+        value_text += full;
+        compact_text += short_text;
+    };
+    wchar_t part[32]{};
+    if (enabled("cpu")) {
+        swprintf_s(part, L"CPU %.0f%%", cpu_percent_);
+        wchar_t short_part[32]{};
+        swprintf_s(short_part, L"C %.0f%%", cpu_percent_);
+        append(part, short_part);
+    }
+    if (enabled("ram")) {
+        swprintf_s(part, L"RAM %.0f%%", ram_percent_);
+        wchar_t short_part[32]{};
+        swprintf_s(short_part, L"R %.0f%%", ram_percent_);
+        append(part, short_part);
+    }
+    if (enabled("gpu")) {
+        append(gpu_text, gpu_short);
+    }
+    if (enabled("disk")) {
+        append(disk_text, disk_text);
+    }
+    if (enabled("net")) {
+        wchar_t net_text[64]{};
+        swprintf_s(net_text, L"Net \u2193%.0f \u2191%.0f KB/s", net_down_kbps_, net_up_kbps_);
+        append(net_text, net_text);
+    }
+    if (value_text.empty()) {
+        value_text = L"System monitor";
+        compact_text = L"Sysmon";
+    }
+    swprintf_s(value, L"%s", value_text.c_str());
+    swprintf_s(compact, L"%s", compact_text.c_str());
     if (net_down_kbps_ >= 1024.0 || net_up_kbps_ >= 1024.0) {
         swprintf_s(detail, L"Net \u2193 %.1f MB/s \u2191 %.1f MB/s  %s", net_down_kbps_ / 1024.0,
                    net_up_kbps_ / 1024.0, disk_text);

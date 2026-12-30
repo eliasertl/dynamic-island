@@ -2,6 +2,7 @@
 #include "island/core/layout.hpp"
 #include "island/core/log.hpp"
 #include "island/core/paths.hpp"
+#include "island/core/profiles.hpp"
 #include "island/core/text.hpp"
 #include "island/core/theme.hpp"
 #include "island/core/version.hpp"
@@ -16,18 +17,26 @@
 #include "island/platform/file_watcher.hpp"
 #include "island/platform/gfx.hpp"
 #include "island/platform/perf.hpp"
+#include "island/platform/quick_settings.hpp"
 #include "island/platform/screen_capture.hpp"
 #include "island/platform/single_instance.hpp"
 #include "island/platform/system.hpp"
+#include "island/shell/control_panel.hpp"
 #include "island/shell/surface.hpp"
 #include "island/ui/renderer.hpp"
 #include "island/ui/shapes.hpp"
 #include "island/ui/window.hpp"
 
+#include "island/widgets/extension.hpp"
+#include "island/widgets/extension_manager.hpp"
+#include "island/widgets/manifest.hpp"
+#include "island/widgets/updates.hpp"
+
 #include "island/components/render_chip.hpp"
 
 #include "battery/battery.hpp"
 #include "clock/clock.hpp"
+#include "controlpanel/controlpanel.hpp"
 #include "launcher/launcher.hpp"
 #include "layout/layout.hpp"
 #include "media/media.hpp"
@@ -38,10 +47,13 @@
 #include "weather/weather.hpp"
 #include "worldclock/worldclock.hpp"
 
+#include "control_panel.hpp"
 #include "perf_overlay.hpp"
+#include "settings_window.hpp"
 
 #include <objbase.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <spdlog/spdlog.h>
 #include <timeapi.h>
 #include <windows.h>
@@ -68,6 +80,8 @@ namespace {
 
 constexpr wchar_t kWindowClass[] = L"DynamicIslandTestWindow";
 constexpr wchar_t kLauncherWindowClass[] = L"DynamicIslandLauncherWindow";
+constexpr wchar_t kControlPanelWindowClass[] = L"DynamicIslandControlPanelWindow";
+constexpr wchar_t kSettingsWindowClass[] = L"DynamicIslandSettingsWindow";
 constexpr wchar_t kMutexName[] = L"Local\\DynamicIsland.SingleInstance";
 constexpr UINT kMessageReload = WM_APP + 2;
 constexpr UINT kMessageRedraw = WM_APP + 3;
@@ -75,6 +89,12 @@ constexpr UINT kMessageLauncherOpen = WM_APP + 7;
 constexpr UINT kMessageLauncherFiles = WM_APP + 8;
 constexpr UINT kMessageLauncherApps = WM_APP + 9;
 constexpr UINT kMessageLauncherIcons = WM_APP + 10;
+constexpr UINT kMessageUpdate = WM_APP + 11;
+constexpr UINT kMessageExtensions = WM_APP + 12;
+constexpr UINT kMessageControlPanelWake = WM_APP + 13;
+constexpr int kFlyoutHotkeyId = 1;
+constexpr float kSettingsDefaultWidth = 860.0f;
+constexpr float kSettingsDefaultHeight = 600.0f;
 constexpr UINT_PTR kOverlayTimerId = 2;
 constexpr UINT_PTR kExitTimerId = 3;
 constexpr UINT_PTR kGlassTimerId = 4;
@@ -127,6 +147,8 @@ struct AppOptions {
     bool show_notification = false;
     bool start_edit = false;
     bool start_launcher = false;
+    bool start_control_panel = false;
+    bool start_settings = false;
     std::wstring launcher_query;
     std::optional<island::core::GlassMode> glass;
     std::optional<island::core::AppMode> mode;
@@ -148,6 +170,10 @@ bool parse_options(int argc, wchar_t** argv, AppOptions& options, std::wstring& 
             options.start_edit = true;
         } else if (arg == L"--launcher") {
             options.start_launcher = true;
+        } else if (arg == L"--controlpanel") {
+            options.start_control_panel = true;
+        } else if (arg == L"--settings") {
+            options.start_settings = true;
         } else if (arg == L"--launcher-query") {
             if (i + 1 >= argc) {
                 error = L"--launcher-query needs text";
@@ -286,7 +312,19 @@ private:
     bool prepare_backdrop(island::ui::Window& window, HWND hwnd, int x, int y, bool& primed,
                           float window_dpi, BackdropJob& job);
     bool apply_backdrop(BackdropJob& job, const island::platform::ScreenCapture& raw);
-    void update_backdrops_live(bool main, bool launcher);
+    struct BackdropTarget {
+        island::ui::Window* window = nullptr;
+        HWND hwnd = nullptr;
+        int x = 0;
+        int y = 0;
+        float dpi = 96.0f;
+        bool* primed = nullptr;
+        bool* fresh = nullptr;
+        bool* excluded = nullptr;
+        bool visible = false;
+    };
+    std::vector<BackdropTarget> backdrop_targets();
+    void update_backdrops_live();
     bool update_backdrop_for(island::ui::Window& window, HWND hwnd, int x, int y, bool& primed,
                              float window_dpi);
     int glass_pad_px(const island::core::Theme& theme, float window_dpi) const;
@@ -363,6 +401,54 @@ private:
     void save_layout(island::core::AppMode mode);
     void apply_settings_changes(const island::core::Settings& previous);
 
+    // M4: Control Panel flyout, Settings window, extensions and updates.
+    void init_m4();
+    bool register_flyout_hotkey(const std::string& text, std::string& error);
+    void unregister_flyout_hotkey();
+    void toggle_control_panel();
+    void open_control_panel();
+    void close_control_panel();
+    void layout_control_panel_window();
+    void request_control_panel_redraw();
+    void render_control_panel_window(island::ui::Renderer& renderer, float paint_dpi);
+    void on_control_panel_key(UINT vk);
+    void on_control_panel_mouse_down(float x, float y);
+    void on_control_panel_mouse_move(float x, float y);
+    void on_control_panel_mouse_up(float x, float y);
+    void on_control_panel_focus_lost();
+    void on_control_panel_wake();
+    void open_settings_window();
+    void close_settings_window();
+    void layout_settings_window(bool initial);
+    void request_settings_redraw();
+    void render_settings_window(island::ui::Renderer& renderer, float paint_dpi);
+    void on_settings_key(UINT vk);
+    void on_settings_char(wchar_t ch);
+    void on_settings_mouse_down(float x, float y);
+    void on_settings_mouse_move(float x, float y);
+    void on_settings_mouse_up(float x, float y);
+    void on_settings_wheel(float delta, float x, float y);
+    void on_settings_message(UINT message, WPARAM wparam, LPARAM lparam);
+    island::app::SettingsData build_settings_data();
+    island::app::SettingsActions make_settings_actions();
+    std::vector<std::string> list_theme_names();
+    bool load_theme_by_name(const std::string& name);
+    void apply_theme_to_renderers();
+    void change_mode(island::core::AppMode mode);
+    void apply_live_settings(const island::core::Settings& previous);
+    void scan_extensions(bool reload_runtimes);
+    void reload_extension_runtimes();
+    void unload_extension_runtimes();
+    island::app::ExtensionTile extension_tile(const std::string& id);
+    void on_extensions_wake();
+    void start_update_check();
+    void start_update_download();
+    void on_update_ready();
+    std::wstring pick_extension_source();
+    std::wstring pick_save_zip();
+    std::wstring pick_open_zip();
+    void redraw_all_windows();
+
     void update_hit_region();
     island::ui::RectF overlay_panel_rect(const island::shell::SurfaceLayout& surface);
     void render_edit_slots(island::ui::Renderer& renderer,
@@ -435,6 +521,68 @@ private:
     int window_y_ = 0;
     int window_width_px_ = 0;
     int window_height_px_ = 0;
+
+    std::unique_ptr<island::ui::Window> control_panel_window_;
+    HWND control_panel_hwnd_ = nullptr;
+    bool control_panel_shown_ = false;
+    bool control_panel_focus_guard_ = false;
+    bool control_panel_dismissed_by_click_ = false;
+    float control_panel_dpi_ = 96.0f;
+    int control_panel_x_ = 0;
+    int control_panel_y_ = 0;
+    int control_panel_width_px_ = 0;
+    int control_panel_height_px_ = 0;
+    bool control_panel_capture_excluded_ = false;
+    bool control_panel_backdrop_primed_ = false;
+    bool control_panel_backdrop_fresh_ = false;
+    island::app::ControlPanel control_panel_;
+    bool flyout_hotkey_registered_ = false;
+    std::string registered_flyout_text_;
+
+    std::unique_ptr<island::ui::Window> settings_window_;
+    HWND settings_hwnd_ = nullptr;
+    bool settings_shown_ = false;
+    bool settings_placed_ = false;
+    float settings_dpi_ = 96.0f;
+    int settings_x_ = 0;
+    int settings_y_ = 0;
+    int settings_width_px_ = 0;
+    int settings_height_px_ = 0;
+    bool settings_capture_excluded_ = false;
+    bool settings_backdrop_primed_ = false;
+    bool settings_backdrop_fresh_ = false;
+    island::app::SettingsWindow settings_ui_;
+    std::wstring extension_message_;
+    std::wstring profile_message_;
+
+    std::unique_ptr<island::widgets::ExtensionManager> extensions_;
+    struct ExtensionRuntimeEntry {
+        std::string id;
+        std::unique_ptr<island::widgets::ExtensionRuntime> runtime;
+        std::map<std::string, bool> granted; // permission -> granted
+    };
+    std::vector<ExtensionRuntimeEntry> extension_runtimes_;
+
+    struct UpdateState {
+        island::app::UpdateView::Status status = island::app::UpdateView::Status::Idle;
+        std::wstring message;
+        island::widgets::ReleaseInfo release;
+        bool has_release = false;
+        bool downloading = false;
+        std::wstring downloaded_file;
+    };
+    UpdateState update_;
+    struct UpdateJob {
+        std::mutex mutex;
+        bool download = false;
+        bool done = false;
+        bool ok = false;
+        std::string error;
+        island::widgets::ReleaseInfo release;
+        std::filesystem::path file;
+    };
+    std::shared_ptr<UpdateJob> update_job_;
+    std::thread update_thread_;
 
     std::unique_ptr<island::ui::Window> launcher_window_;
     HWND launcher_hwnd_ = nullptr;
@@ -752,6 +900,7 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
 
     create_components();
     sync_components();
+    init_m4();
     refresh_surface(false);
     window_->show(window_x_, window_y_, window_width_px_, window_height_px_);
     window_shown_ = true;
@@ -780,6 +929,12 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
     }
     if (options_.start_edit) {
         set_edit_mode(true);
+    }
+    if (options_.start_control_panel) {
+        open_control_panel();
+    }
+    if (options_.start_settings) {
+        open_settings_window();
     }
     if (options_.start_launcher) {
         open_launcher();
@@ -829,6 +984,11 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
         launcher_apps_thread_.join();
     }
     stop_launcher_icon_loader();
+    unregister_flyout_hotkey();
+    unload_extension_runtimes();
+    if (update_thread_.joinable()) {
+        update_thread_.join();
+    }
     for (ComponentEntry& entry : components_) {
         if (entry.started && entry.component) {
             entry.component->stop();
@@ -837,6 +997,10 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
     }
     components_.clear();
     remove_app_bar();
+    settings_window_.reset();
+    settings_hwnd_ = nullptr;
+    control_panel_window_.reset();
+    control_panel_hwnd_ = nullptr;
     launcher_window_.reset();
     launcher_hwnd_ = nullptr;
     window_.reset();
@@ -867,6 +1031,7 @@ void App::create_components() {
     add(std::make_unique<WeatherComponent>());
     add(std::make_unique<LayoutComponent>());
     add(std::make_unique<LauncherComponent>());
+    add(std::make_unique<ControlPanelComponent>());
 }
 
 void App::sync_components() {
@@ -881,6 +1046,10 @@ void App::sync_components() {
                     PostMessageW(hwnd, kMessageRedraw, 0, 0);
                 }
             };
+            const auto options = settings_.component_options.find(entry.id);
+            if (options != settings_.component_options.end()) {
+                services.options = options->second;
+            }
             entry.component->start(std::move(services));
             entry.started = true;
             update_due(entry);
@@ -1169,11 +1338,15 @@ void App::refresh_presentation() {
         effective_theme_.dark_colors = colors;
         effective_theme_.light_colors = colors;
     }
-    if (window_ && window_->renderer()) {
-        window_->renderer()->invalidate_text_cache();
+    if (settings_.glass_strength >= 0.0f) {
+        effective_theme_.glass.strength = std::clamp(settings_.glass_strength, 0.0f, 1.0f);
     }
-    if (launcher_window_ && launcher_window_->renderer()) {
-        launcher_window_->renderer()->invalidate_text_cache();
+    island::ui::Window* windows[] = {window_.get(), launcher_window_.get(),
+                                     control_panel_window_.get(), settings_window_.get()};
+    for (island::ui::Window* w : windows) {
+        if (w != nullptr && w->renderer() != nullptr) {
+            w->renderer()->invalidate_text_cache();
+        }
     }
 }
 
@@ -1181,19 +1354,37 @@ void App::apply_capture_exclusion() {
     if (hwnd_ == nullptr || gfx_ == nullptr) {
         return;
     }
+    auto reset_backdrops = [this] {
+        backdrop_primed_ = false;
+        backdrop_fresh_ = false;
+        launcher_backdrop_primed_ = false;
+        launcher_backdrop_fresh_ = false;
+        control_panel_backdrop_primed_ = false;
+        control_panel_backdrop_fresh_ = false;
+        settings_backdrop_primed_ = false;
+        settings_backdrop_fresh_ = false;
+        island::ui::Window* windows[] = {window_.get(), launcher_window_.get(),
+                                         control_panel_window_.get(), settings_window_.get()};
+        for (island::ui::Window* w : windows) {
+            if (w != nullptr && w->renderer() != nullptr) {
+                w->renderer()->clear_backdrop();
+            }
+        }
+    };
     if (settings_.glass_mode == island::core::GlassMode::Off) {
-        if (capture_excluded_ || launcher_capture_excluded_ || desktop_capture_.active()) {
-            SetWindowDisplayAffinity(hwnd_, WDA_NONE);
-            if (launcher_hwnd_ != nullptr) {
-                SetWindowDisplayAffinity(launcher_hwnd_, WDA_NONE);
+        if (capture_excluded_ || launcher_capture_excluded_ || control_panel_capture_excluded_ ||
+            settings_capture_excluded_ || desktop_capture_.active()) {
+            for (HWND handle : {hwnd_, launcher_hwnd_, control_panel_hwnd_, settings_hwnd_}) {
+                if (handle != nullptr) {
+                    SetWindowDisplayAffinity(handle, WDA_NONE);
+                }
             }
             desktop_capture_.stop();
             capture_excluded_ = false;
             launcher_capture_excluded_ = false;
-            backdrop_primed_ = false;
-            backdrop_fresh_ = false;
-            launcher_backdrop_primed_ = false;
-            launcher_backdrop_fresh_ = false;
+            control_panel_capture_excluded_ = false;
+            settings_capture_excluded_ = false;
+            reset_backdrops();
             spdlog::info("window capture exclusion off");
         }
         update_glass_timer();
@@ -1211,12 +1402,18 @@ void App::apply_capture_exclusion() {
         }
         spdlog::info("window excluded from capture for live glass backdrop");
     }
-    if (launcher_hwnd_ != nullptr && !launcher_capture_excluded_) {
-        launcher_capture_excluded_ = island::platform::exclude_window_from_capture(launcher_hwnd_);
-        if (!launcher_capture_excluded_) {
-            spdlog::warn("launcher window capture exclusion failed; its glass uses a flat tint");
+    auto exclude_extra = [](HWND handle, bool& flag, const char* name) {
+        if (handle == nullptr || flag) {
+            return;
         }
-    }
+        flag = island::platform::exclude_window_from_capture(handle);
+        if (!flag) {
+            spdlog::warn("{} window capture exclusion failed; its glass uses a flat tint", name);
+        }
+    };
+    exclude_extra(launcher_hwnd_, launcher_capture_excluded_, "launcher");
+    exclude_extra(control_panel_hwnd_, control_panel_capture_excluded_, "control panel");
+    exclude_extra(settings_hwnd_, settings_capture_excluded_, "settings");
     if (!desktop_capture_.active()) {
         std::string capture_error;
         if (desktop_capture_.start(gfx_->d3d_device(),
@@ -1224,17 +1421,21 @@ void App::apply_capture_exclusion() {
                                    capture_error)) {
             backdrop_primed_ = false;
             launcher_backdrop_primed_ = false;
+            control_panel_backdrop_primed_ = false;
+            settings_backdrop_primed_ = false;
             started = true;
             spdlog::info("live glass backdrop capture active");
         } else {
-            SetWindowDisplayAffinity(hwnd_, WDA_NONE);
-            if (launcher_hwnd_ != nullptr) {
-                SetWindowDisplayAffinity(launcher_hwnd_, WDA_NONE);
+            for (HWND handle : {hwnd_, launcher_hwnd_, control_panel_hwnd_, settings_hwnd_}) {
+                if (handle != nullptr) {
+                    SetWindowDisplayAffinity(handle, WDA_NONE);
+                }
             }
             capture_excluded_ = false;
             launcher_capture_excluded_ = false;
-            backdrop_primed_ = false;
-            launcher_backdrop_primed_ = false;
+            control_panel_capture_excluded_ = false;
+            settings_capture_excluded_ = false;
+            reset_backdrops();
             spdlog::warn("live glass backdrop unavailable ({}); blur and liquid use a flat tint",
                          capture_error);
         }
@@ -1309,12 +1510,7 @@ void App::on_glass_tick() {
             return;
         }
     }
-    const bool update_main = !window_->animating();
-    const bool update_launcher =
-        launcher_window_ != nullptr && launcher_shown_ && !launcher_window_->animating();
-    if (update_main || update_launcher) {
-        update_backdrops_live(update_main, update_launcher);
-    }
+    update_backdrops_live();
     const double now = now_seconds();
     const bool desktop_static = now - last_glass_frame_seconds_ > kGlassStaticSeconds;
     set_glass_timer_interval(desktop_static ? kGlassSlowTimerMs : kGlassFastTimerMs);
@@ -1341,28 +1537,56 @@ bool App::update_launcher_backdrop() {
                                launcher_backdrop_primed_, launcher_dpi_);
 }
 
-void App::update_backdrops_live(bool main, bool launcher) {
-    BackdropJob jobs[2];
-    bool active_job[2] = {false, false};
-    if (main) {
-        active_job[0] = prepare_backdrop(*window_, hwnd_, window_x_, window_y_, backdrop_primed_,
-                                         dpi_, jobs[0]);
+std::vector<App::BackdropTarget> App::backdrop_targets() {
+    std::vector<BackdropTarget> targets;
+    if (window_ != nullptr) {
+        targets.push_back({window_.get(), hwnd_, window_x_, window_y_, dpi_, &backdrop_primed_,
+                           &backdrop_fresh_, &capture_excluded_, true});
     }
-    if (launcher && launcher_window_ != nullptr) {
-        if (!launcher_capture_excluded_) {
-            if (launcher_window_->renderer() != nullptr) {
-                launcher_window_->renderer()->clear_backdrop();
-            }
-        } else {
-            active_job[1] =
-                prepare_backdrop(*launcher_window_, launcher_hwnd_, launcher_x_, launcher_y_,
-                                 launcher_backdrop_primed_, launcher_dpi_, jobs[1]);
+    if (launcher_window_ != nullptr) {
+        targets.push_back({launcher_window_.get(), launcher_hwnd_, launcher_x_, launcher_y_,
+                           launcher_dpi_, &launcher_backdrop_primed_, &launcher_backdrop_fresh_,
+                           &launcher_capture_excluded_, launcher_shown_});
+    }
+    if (control_panel_window_ != nullptr) {
+        targets.push_back({control_panel_window_.get(), control_panel_hwnd_, control_panel_x_,
+                           control_panel_y_, control_panel_dpi_, &control_panel_backdrop_primed_,
+                           &control_panel_backdrop_fresh_, &control_panel_capture_excluded_,
+                           control_panel_shown_});
+    }
+    if (settings_window_ != nullptr && settings_hwnd_ != nullptr) {
+        RECT rect{};
+        GetWindowRect(settings_hwnd_, &rect);
+        targets.push_back({settings_window_.get(), settings_hwnd_, rect.left, rect.top,
+                           settings_dpi_, &settings_backdrop_primed_, &settings_backdrop_fresh_,
+                           &settings_capture_excluded_, settings_shown_});
+    }
+    return targets;
+}
+
+void App::update_backdrops_live() {
+    const std::vector<BackdropTarget> targets = backdrop_targets();
+    const std::size_t count = std::min<std::size_t>(targets.size(), 4);
+    BackdropJob jobs[4];
+    bool active_job[4] = {false, false, false, false};
+    for (std::size_t i = 0; i < count; ++i) {
+        const BackdropTarget& target = targets[i];
+        if (!target.visible || target.window->animating()) {
+            continue;
         }
+        if (!*target.excluded) {
+            if (target.window->renderer() != nullptr) {
+                target.window->renderer()->clear_backdrop();
+            }
+            continue;
+        }
+        active_job[i] = prepare_backdrop(*target.window, target.hwnd, target.x, target.y,
+                                         *target.primed, target.dpi, jobs[i]);
     }
-    // One desktop frame feeds both windows, so the launcher backdrop stays live too.
+    // One desktop frame feeds every visible window, so all backdrops stay live together.
     std::vector<RECT> rects;
-    std::vector<int> slots;
-    for (int i = 0; i < 2; ++i) {
+    std::vector<std::size_t> slots;
+    for (std::size_t i = 0; i < count; ++i) {
         if (active_job[i]) {
             rects.push_back(jobs[i].capture_rect);
             slots.push_back(i);
@@ -1378,7 +1602,7 @@ void App::update_backdrops_live(bool main, bool launcher) {
             }
         }
     }
-    for (int i = 0; i < 2; ++i) {
+    for (std::size_t i = 0; i < count; ++i) {
         if (!active_job[i] || jobs[i].updated) {
             continue;
         }
@@ -1396,13 +1620,11 @@ void App::update_backdrops_live(bool main, bool launcher) {
             }
         }
     }
-    if (jobs[0].updated) {
-        backdrop_fresh_ = true;
-        window_->request_redraw();
-    }
-    if (jobs[1].updated) {
-        launcher_backdrop_fresh_ = true;
-        launcher_window_->request_redraw();
+    for (std::size_t i = 0; i < count; ++i) {
+        if (jobs[i].updated) {
+            *targets[i].fresh = true;
+            targets[i].window->request_redraw();
+        }
     }
 }
 
@@ -3196,6 +3418,8 @@ void App::on_mouse_down(float x, float y) {
     const island::shell::SurfaceLayout& surface = animator_.current();
     const bool dismissed_by_click = launcher_dismissed_by_click_;
     launcher_dismissed_by_click_ = false;
+    const bool flyout_dismissed = control_panel_dismissed_by_click_;
+    control_panel_dismissed_by_click_ = false;
     if (edit_mode_) {
         const bool island_mode = is_island_like(settings_.mode);
         island::core::Layout& layout = layout_for(settings_.mode);
@@ -3238,6 +3462,15 @@ void App::on_mouse_down(float x, float y) {
                 close_notes();
             } else {
                 open_notes();
+            }
+            return;
+        }
+        if (item.id == "controlpanel") {
+            if (control_panel_shown_) {
+                close_control_panel();
+            } else if (!flyout_dismissed) {
+                // The click that dismissed the flyout must not open it again at once.
+                open_control_panel();
             }
             return;
         }
@@ -3373,6 +3606,24 @@ void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
         on_launcher_icons_ready();
         return;
     }
+    if (message == WM_HOTKEY) {
+        if (static_cast<int>(wparam) == kFlyoutHotkeyId) {
+            toggle_control_panel();
+        }
+        return;
+    }
+    if (message == kMessageControlPanelWake) {
+        on_control_panel_wake();
+        return;
+    }
+    if (message == kMessageExtensions) {
+        on_extensions_wake();
+        return;
+    }
+    if (message == kMessageUpdate) {
+        on_update_ready();
+        return;
+    }
     if (message == WM_SETTINGCHANGE) {
         refresh_presentation();
         if (!animations_on_ && window_ != nullptr && window_->animating()) {
@@ -3390,6 +3641,9 @@ void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
         if (window_ != nullptr) {
             refresh_surface(false);
         }
+        request_control_panel_redraw();
+        request_settings_redraw();
+        request_launcher_redraw();
         return;
     }
     if (message == WM_DPICHANGED) {
@@ -3415,6 +3669,10 @@ void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
         if (launcher_shown_) {
             layout_launcher_window(MonitorFromWindow(launcher_hwnd_, MONITOR_DEFAULTTONEAREST));
         }
+        if (control_panel_shown_) {
+            layout_control_panel_window();
+            request_control_panel_redraw();
+        }
         return;
     }
     if (message == WM_DISPLAYCHANGE) {
@@ -3429,6 +3687,1391 @@ void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
         refresh_surface(false);
         if (launcher_shown_) {
             layout_launcher_window(MonitorFromWindow(launcher_hwnd_, MONITOR_DEFAULTTONEAREST));
+        }
+        if (control_panel_shown_) {
+            layout_control_panel_window();
+            request_control_panel_redraw();
+        }
+    }
+}
+
+void App::redraw_all_windows() {
+    if (window_ != nullptr) {
+        window_->request_redraw();
+    }
+    if (launcher_window_ != nullptr) {
+        launcher_window_->request_redraw();
+    }
+    request_control_panel_redraw();
+    request_settings_redraw();
+}
+
+void App::apply_theme_to_renderers() {
+    const std::wstring family = to_wide(theme_.typography.family);
+    island::ui::Window* windows[] = {window_.get(), launcher_window_.get(),
+                                     control_panel_window_.get(), settings_window_.get()};
+    for (island::ui::Window* w : windows) {
+        if (w != nullptr && w->renderer() != nullptr) {
+            w->renderer()->set_font_family(family);
+            w->renderer()->invalidate_text_cache();
+        }
+    }
+}
+
+std::vector<std::string> App::list_theme_names() {
+    std::set<std::string> names;
+    names.insert(settings_.theme);
+    std::error_code ec;
+    for (const std::filesystem::path& dir : {paths_.themes_dir, paths_.assets_dir / "themes"}) {
+        if (!std::filesystem::exists(dir, ec)) {
+            continue;
+        }
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (ec || !entry.is_regular_file(ec) || entry.path().extension() != ".json") {
+                continue;
+            }
+            names.insert(entry.path().stem().string());
+        }
+    }
+    return std::vector<std::string>(names.begin(), names.end());
+}
+
+bool App::load_theme_by_name(const std::string& name) {
+    island::core::Theme loaded;
+    std::string error;
+    if (!load_active_theme(paths_, name, loaded, error)) {
+        spdlog::warn("theme '{}' load failed: {}", name, error);
+        return false;
+    }
+    theme_ = loaded;
+    refresh_presentation();
+    apply_theme_to_renderers();
+    backdrop_primed_ = false;
+    backdrop_fresh_ = false;
+    launcher_backdrop_primed_ = false;
+    launcher_backdrop_fresh_ = false;
+    control_panel_backdrop_primed_ = false;
+    control_panel_backdrop_fresh_ = false;
+    settings_backdrop_primed_ = false;
+    settings_backdrop_fresh_ = false;
+    island::ui::Window* windows[] = {window_.get(), launcher_window_.get(),
+                                     control_panel_window_.get(), settings_window_.get()};
+    for (island::ui::Window* w : windows) {
+        if (w != nullptr && w->renderer() != nullptr) {
+            w->renderer()->clear_backdrop();
+        }
+    }
+    if (control_panel_window_ != nullptr && control_panel_shown_) {
+        layout_control_panel_window();
+        request_control_panel_redraw();
+    }
+    request_settings_redraw();
+    if (window_ != nullptr) {
+        refresh_surface(false);
+    }
+    request_launcher_redraw();
+    spdlog::info("theme switched to '{}'", theme_.name);
+    return true;
+}
+
+void App::change_mode(island::core::AppMode mode) {
+    if (settings_.mode == mode) {
+        return;
+    }
+    settings_.mode = mode;
+    edit_mode_ = false;
+    drag_mode_ = DragMode::None;
+    notes_open_ = false;
+    focused_id_.clear();
+    if (control_panel_shown_) {
+        close_control_panel();
+    }
+    save_settings();
+    update_app_bar();
+    refresh_surface(false);
+    request_settings_redraw();
+    spdlog::info("mode -> {}", island::core::to_string(settings_.mode));
+}
+
+void App::apply_live_settings(const island::core::Settings& previous) {
+    apply_settings_changes(previous);
+    request_settings_redraw();
+}
+
+void App::scan_extensions(bool reload) {
+    if (extensions_ == nullptr) {
+        return;
+    }
+    extensions_->scan();
+    std::vector<std::pair<std::string, bool>> flags;
+    for (const island::widgets::ExtensionInfo& info : extensions_->entries()) {
+        flags.emplace_back(info.manifest.id, settings_.extension_enabled(info.manifest.id));
+    }
+    for (const auto& [id, enabled] : flags) {
+        std::string error;
+        extensions_->set_enabled(id, enabled, error);
+    }
+    if (reload) {
+        reload_extension_runtimes();
+    }
+}
+
+void App::unload_extension_runtimes() {
+    extension_runtimes_.clear();
+}
+
+void App::reload_extension_runtimes() {
+    extension_runtimes_.clear();
+    if (extensions_ == nullptr) {
+        return;
+    }
+    const HWND hwnd = hwnd_;
+    const auto alive = alive_;
+    auto notify = [alive, hwnd] {
+        if (alive && alive->load() && hwnd != nullptr) {
+            PostMessageW(hwnd, kMessageExtensions, 0, 0);
+        }
+    };
+    for (const island::widgets::ExtensionInfo& info : extensions_->entries()) {
+        if (!info.error.empty() ||
+            info.manifest.type != island::widgets::ExtensionType::ControlPanelWidget ||
+            !settings_.extension_enabled(info.manifest.id)) {
+            continue;
+        }
+        std::string error;
+        std::unique_ptr<island::widgets::ExtensionRuntime> runtime =
+            island::widgets::ExtensionRuntime::create(info.manifest, info.dir, notify, error);
+        if (runtime == nullptr) {
+            spdlog::warn("extension '{}' failed to load: {}", info.manifest.id, error);
+            continue;
+        }
+        ExtensionRuntimeEntry entry;
+        entry.id = info.manifest.id;
+        for (const std::string& permission : info.manifest.permissions) {
+            const bool granted =
+                settings_.extension_permission_granted(info.manifest.id, permission);
+            entry.granted[permission] = granted;
+            runtime->set_permission(permission, granted);
+        }
+        entry.runtime = std::move(runtime);
+        entry.runtime->refresh();
+        extension_runtimes_.push_back(std::move(entry));
+        spdlog::info("extension '{}' loaded", info.manifest.id);
+    }
+    control_panel_.mark_dirty();
+    request_control_panel_redraw();
+}
+
+island::app::ExtensionTile App::extension_tile(const std::string& id) {
+    island::app::ExtensionTile tile;
+    tile.id = id;
+    for (ExtensionRuntimeEntry& entry : extension_runtimes_) {
+        if (entry.id != id || entry.runtime == nullptr) {
+            continue;
+        }
+        const island::widgets::WidgetState state = entry.runtime->state();
+        tile.title = state.title.empty() ? to_wide(entry.runtime->manifest().name) : state.title;
+        tile.value = state.value;
+        tile.detail = state.detail;
+        tile.symbol = state.symbol;
+        tile.on = state.on;
+        tile.error = state.error;
+        return tile;
+    }
+    return tile;
+}
+
+void App::on_extensions_wake() {
+    for (ExtensionRuntimeEntry& entry : extension_runtimes_) {
+        if (entry.runtime != nullptr) {
+            entry.runtime->poll();
+        }
+    }
+    control_panel_.mark_dirty();
+    request_control_panel_redraw();
+}
+
+void App::on_control_panel_wake() {
+    control_panel_.poll();
+    request_control_panel_redraw();
+}
+
+bool App::register_flyout_hotkey(const std::string& text, std::string& error) {
+    const auto parsed = island::launcher::parse_trigger(to_wide(text));
+    if (!parsed) {
+        error = "unknown key or combination";
+        return false;
+    }
+    if (parsed->key == 0) {
+        error = "add a key to the modifiers, for example Ctrl+Alt+C";
+        return false;
+    }
+    UINT mods = MOD_NOREPEAT;
+    if (parsed->ctrl) {
+        mods |= MOD_CONTROL;
+    }
+    if (parsed->alt) {
+        mods |= MOD_ALT;
+    }
+    if (parsed->shift) {
+        mods |= MOD_SHIFT;
+    }
+    if (parsed->win) {
+        mods |= MOD_WIN;
+    }
+    if (hwnd_ == nullptr || RegisterHotKey(hwnd_, kFlyoutHotkeyId, mods, parsed->key) == FALSE) {
+        error = "Windows refused the hotkey (it may be in use by another app)";
+        return false;
+    }
+    flyout_hotkey_registered_ = true;
+    registered_flyout_text_ = text;
+    spdlog::info("control panel hotkey {} registered", text);
+    return true;
+}
+
+void App::unregister_flyout_hotkey() {
+    if (flyout_hotkey_registered_ && hwnd_ != nullptr) {
+        UnregisterHotKey(hwnd_, kFlyoutHotkeyId);
+    }
+    flyout_hotkey_registered_ = false;
+    registered_flyout_text_.clear();
+}
+
+void App::request_control_panel_redraw() {
+    if (control_panel_window_ != nullptr && control_panel_shown_) {
+        control_panel_window_->request_redraw();
+    }
+}
+
+void App::layout_control_panel_window() {
+    if (control_panel_window_ == nullptr || control_panel_hwnd_ == nullptr) {
+        return;
+    }
+    control_panel_dpi_ = dpi_;
+    control_panel_.set_dpi(control_panel_dpi_);
+    const float scale = control_panel_dpi_ / 96.0f;
+    const int width_px =
+        std::max(1, static_cast<int>(std::lround(control_panel_.width_dip() * scale)));
+    const int height_px =
+        std::max(1, static_cast<int>(std::lround(control_panel_.height_dip() * scale)));
+
+    // Anchor under the Control Panel line slot, then clamp inside the monitor.
+    island::shell::SurfaceLayout base;
+    if (is_island_like(settings_.mode)) {
+        base.width = row_content_width();
+        base.main = island::ui::RectF{0.0f, 0.0f, base.width, island::shell::kIslandCompactHeight};
+    } else {
+        base.width = monitor_width_dip();
+        base.main = island::ui::RectF{0.0f, 0.0f, base.width, island::shell::kBarHeight};
+    }
+    float anchor_dip = base.width * 0.5f;
+    for (const RowSlot& item : row_slots(base)) {
+        if (item.id == "controlpanel") {
+            anchor_dip = (item.rect.left + item.rect.right) * 0.5f;
+            break;
+        }
+    }
+    int x = window_x_ + static_cast<int>(std::lround(anchor_dip * scale)) - width_px / 2;
+    int y = window_y_ + static_cast<int>(std::lround((base.main.bottom + 8.0f) * scale));
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    if (GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        const RECT& area = monitor.rcMonitor;
+        x = std::clamp(
+            x, static_cast<int>(area.left),
+            std::max(static_cast<int>(area.left), static_cast<int>(area.right) - width_px));
+        y = std::clamp(
+            y, static_cast<int>(area.top),
+            std::max(static_cast<int>(area.top), static_cast<int>(area.bottom) - height_px));
+    }
+    const bool resized =
+        width_px != control_panel_width_px_ || height_px != control_panel_height_px_;
+    control_panel_x_ = x;
+    control_panel_y_ = y;
+    control_panel_width_px_ = width_px;
+    control_panel_height_px_ = height_px;
+    SetWindowPos(control_panel_hwnd_, nullptr, x, y, width_px, height_px,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    control_panel_window_->configure_surface(width_px, height_px, control_panel_dpi_);
+    if (resized) {
+        control_panel_backdrop_primed_ = false;
+        control_panel_backdrop_fresh_ = false;
+    }
+}
+
+void App::open_control_panel() {
+    if (control_panel_window_ == nullptr || control_panel_hwnd_ == nullptr) {
+        return;
+    }
+    if (launcher_open_ || launcher_shown_) {
+        close_launcher();
+    }
+    control_panel_.reset_transient();
+    control_panel_.set_dpi(dpi_);
+    control_panel_.reload();
+    layout_control_panel_window();
+    if (settings_.glass_mode != island::core::GlassMode::Off && !control_panel_capture_excluded_) {
+        control_panel_capture_excluded_ =
+            island::platform::exclude_window_from_capture(control_panel_hwnd_);
+    }
+    control_panel_backdrop_primed_ = false;
+    control_panel_backdrop_fresh_ = false;
+    if (control_panel_window_->renderer() != nullptr) {
+        control_panel_window_->renderer()->clear_backdrop();
+    }
+    control_panel_shown_ = true;
+    control_panel_dismissed_by_click_ = false;
+    control_panel_window_->show(control_panel_x_, control_panel_y_, control_panel_width_px_,
+                                control_panel_height_px_);
+    control_panel_window_->focus();
+    control_panel_focus_guard_ = true;
+    request_control_panel_redraw();
+}
+
+void App::close_control_panel() {
+    if (!control_panel_shown_) {
+        return;
+    }
+    control_panel_shown_ = false;
+    control_panel_focus_guard_ = false;
+    control_panel_.reset_transient();
+    const bool was_foreground =
+        control_panel_hwnd_ != nullptr && GetForegroundWindow() == control_panel_hwnd_;
+    if (control_panel_window_ != nullptr) {
+        control_panel_window_->hide();
+    }
+    if (was_foreground && window_ != nullptr) {
+        window_->focus();
+    }
+}
+
+void App::toggle_control_panel() {
+    if (control_panel_shown_) {
+        close_control_panel();
+    } else {
+        open_control_panel();
+    }
+}
+
+void App::render_control_panel_window(island::ui::Renderer& renderer, float paint_dpi) {
+    (void)paint_dpi;
+    control_panel_.set_dark(dark_variant_);
+    control_panel_.render(renderer, effective_theme_, dark_variant_, settings_.glass_mode,
+                          control_panel_dpi_);
+}
+
+void App::on_control_panel_key(UINT vk) {
+    if (vk == VK_ESCAPE) {
+        if (control_panel_.on_key(vk)) {
+            return;
+        }
+        close_control_panel();
+        return;
+    }
+    control_panel_.on_key(vk);
+}
+
+void App::on_control_panel_mouse_down(float x, float y) {
+    control_panel_.on_mouse_down(x, y);
+    request_control_panel_redraw();
+}
+
+void App::on_control_panel_mouse_move(float x, float y) {
+    control_panel_.on_mouse_move(x, y);
+    request_control_panel_redraw();
+}
+
+void App::on_control_panel_mouse_up(float x, float y) {
+    control_panel_.on_mouse_up(x, y);
+    request_control_panel_redraw();
+}
+
+void App::on_control_panel_focus_lost() {
+    if (!control_panel_shown_ || !control_panel_focus_guard_) {
+        return;
+    }
+    control_panel_focus_guard_ = false;
+    control_panel_dismissed_by_click_ = true;
+    close_control_panel();
+}
+
+void App::request_settings_redraw() {
+    if (settings_window_ != nullptr && settings_shown_) {
+        settings_window_->request_redraw();
+    }
+}
+
+void App::layout_settings_window(bool initial) {
+    if (settings_window_ == nullptr || settings_hwnd_ == nullptr || !initial) {
+        return;
+    }
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    RECT area{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    const HMONITOR handle = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+    if (GetMonitorInfoW(handle, &monitor)) {
+        area = monitor.rcMonitor;
+    }
+    settings_dpi_ = dpi_ > 0.0f ? dpi_ : 96.0f;
+    const float scale = settings_dpi_ / 96.0f;
+    const int monitor_width = area.right - area.left;
+    const int monitor_height = area.bottom - area.top;
+    int width_px = std::max(1, static_cast<int>(std::lround(kSettingsDefaultWidth * scale)));
+    int height_px = std::max(1, static_cast<int>(std::lround(kSettingsDefaultHeight * scale)));
+    width_px = std::min(width_px, std::max(1, monitor_width - 40));
+    height_px = std::min(height_px, std::max(1, monitor_height - 80));
+    settings_x_ = area.left + (monitor_width - width_px) / 2;
+    settings_y_ = area.top + (monitor_height - height_px) / 2;
+    settings_width_px_ = width_px;
+    settings_height_px_ = height_px;
+    SetWindowPos(settings_hwnd_, nullptr, settings_x_, settings_y_, width_px, height_px,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    settings_window_->configure_surface(width_px, height_px, settings_dpi_);
+    settings_backdrop_primed_ = false;
+    settings_backdrop_fresh_ = false;
+}
+
+void App::open_settings_window() {
+    if (settings_window_ == nullptr || settings_hwnd_ == nullptr) {
+        return;
+    }
+    if (control_panel_shown_) {
+        close_control_panel();
+    }
+    settings_ui_.set_pane(settings_.last_pane);
+    settings_ui_.reset();
+    if (!settings_placed_) {
+        settings_dpi_ = dpi_;
+        layout_settings_window(true);
+        settings_placed_ = true;
+    } else {
+        // Keep the size and the place the user moved the window to.
+        RECT rect{};
+        if (GetWindowRect(settings_hwnd_, &rect)) {
+            settings_x_ = rect.left;
+            settings_y_ = rect.top;
+            settings_width_px_ = std::max(1, static_cast<int>(rect.right - rect.left));
+            settings_height_px_ = std::max(1, static_cast<int>(rect.bottom - rect.top));
+        }
+        settings_dpi_ = settings_window_->dpi();
+        settings_window_->configure_surface(settings_width_px_, settings_height_px_, settings_dpi_);
+    }
+    if (settings_.glass_mode != island::core::GlassMode::Off && !settings_capture_excluded_) {
+        settings_capture_excluded_ = island::platform::exclude_window_from_capture(settings_hwnd_);
+    }
+    settings_backdrop_primed_ = false;
+    settings_backdrop_fresh_ = false;
+    if (settings_window_->renderer() != nullptr) {
+        settings_window_->renderer()->clear_backdrop();
+    }
+    settings_shown_ = true;
+    settings_window_->show(settings_x_, settings_y_, settings_width_px_, settings_height_px_);
+    settings_window_->focus();
+    request_settings_redraw();
+}
+
+void App::close_settings_window() {
+    if (!settings_shown_) {
+        return;
+    }
+    settings_shown_ = false;
+    if (settings_window_ != nullptr) {
+        settings_window_->hide();
+    }
+    settings_ui_.reset();
+}
+
+void App::render_settings_window(island::ui::Renderer& renderer, float paint_dpi) {
+    (void)paint_dpi;
+    const float dpi = settings_dpi_ > 0.0f ? settings_dpi_ : 96.0f;
+    const float width_dip = static_cast<float>(std::max(1, settings_width_px_)) * 96.0f / dpi;
+    const float height_dip = static_cast<float>(std::max(1, settings_height_px_)) * 96.0f / dpi;
+    const island::app::SettingsData data = build_settings_data();
+    settings_ui_.render(renderer, width_dip, height_dip, effective_theme_, dark_variant_,
+                        settings_.glass_mode, dpi, data);
+}
+
+void App::on_settings_key(UINT vk) {
+    settings_ui_.on_key(vk);
+    request_settings_redraw();
+}
+
+void App::on_settings_char(wchar_t ch) {
+    settings_ui_.on_char(ch);
+    request_settings_redraw();
+}
+
+void App::on_settings_mouse_down(float x, float y) {
+    settings_ui_.on_mouse_down(x, y);
+    request_settings_redraw();
+}
+
+void App::on_settings_mouse_move(float x, float y) {
+    settings_ui_.on_mouse_move(x, y);
+    request_settings_redraw();
+}
+
+void App::on_settings_mouse_up(float x, float y) {
+    settings_ui_.on_mouse_up(x, y);
+    request_settings_redraw();
+}
+
+void App::on_settings_wheel(float delta, float x, float y) {
+    settings_ui_.on_wheel(delta, x, y);
+    request_settings_redraw();
+}
+
+void App::on_settings_message(UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_SIZE) {
+        if (wparam == SIZE_MINIMIZED) {
+            return;
+        }
+        const int width_px = LOWORD(lparam);
+        const int height_px = HIWORD(lparam);
+        if (width_px <= 0 || height_px <= 0) {
+            return;
+        }
+        const bool resized = width_px != settings_width_px_ || height_px != settings_height_px_;
+        settings_width_px_ = width_px;
+        settings_height_px_ = height_px;
+        this->settings_dpi_ = settings_window_ != nullptr ? settings_window_->dpi() : dpi_;
+        if (resized) {
+            settings_backdrop_primed_ = false;
+            settings_backdrop_fresh_ = false;
+            if (settings_window_ != nullptr && settings_window_->renderer() != nullptr) {
+                settings_window_->renderer()->clear_backdrop();
+            }
+            request_settings_redraw();
+        }
+        return;
+    }
+    if (message == WM_DPICHANGED) {
+        const UINT dpi = HIWORD(wparam);
+        if (dpi > 0) {
+            settings_dpi_ = static_cast<float>(dpi);
+        }
+        settings_backdrop_primed_ = false;
+        settings_backdrop_fresh_ = false;
+        if (settings_window_ != nullptr && settings_window_->renderer() != nullptr) {
+            settings_window_->renderer()->clear_backdrop();
+            settings_window_->renderer()->invalidate_text_cache();
+        }
+        request_settings_redraw();
+    }
+}
+
+island::app::SettingsData App::build_settings_data() {
+    island::app::SettingsData data;
+    data.settings = settings_;
+    data.version = to_wide(island::core::version());
+    data.themes = list_theme_names();
+    data.profiles = island::core::list_profiles(paths_.data_dir);
+    data.safe_mode = false;
+
+    struct ComponentDef {
+        const char* id;
+        const char* title;
+    };
+    static const ComponentDef component_defs[] = {
+        {"clock", "Clock"},           {"weather", "Weather"},
+        {"sysmon", "System monitor"}, {"volume", "Volume"},
+        {"battery", "Battery"},       {"notes", "Notes"},
+        {"timers", "Timers"},         {"worldclock", "World clock"},
+        {"media", "Media"},           {"controlpanel", "Control Panel"},
+        {"launcher", "Launcher"},
+    };
+    for (const ComponentDef& def : component_defs) {
+        island::app::ComponentView view;
+        view.id = def.id;
+        view.title = def.title;
+        view.enabled = settings_.component_enabled(view.id);
+        auto option = [&](const std::string& key, const char* label,
+                          std::vector<std::string> choices, const char* fallback) {
+            island::app::ComponentOptionView opt;
+            opt.component = view.id;
+            opt.key = key;
+            opt.label = label;
+            opt.choices = std::move(choices);
+            opt.value = settings_.option(view.id, key, fallback);
+            if (std::find(opt.choices.begin(), opt.choices.end(), opt.value) == opt.choices.end()) {
+                opt.choices.insert(opt.choices.begin(), opt.value);
+            }
+            view.options.push_back(std::move(opt));
+        };
+        if (view.id == "clock") {
+            option("format", "Format", {"24h", "12h"}, "24h");
+        } else if (view.id == "weather") {
+            option("units", "Units", {"c", "f"}, "c");
+        } else if (view.id == "sysmon") {
+            option("metrics", "Metrics",
+                   {"cpu,ram,gpu", "cpu,ram", "cpu,ram,gpu,disk", "cpu,ram,gpu,disk,net"},
+                   "cpu,ram,gpu");
+        } else if (view.id == "worldclock") {
+            option("cities", "Cities",
+                   {"tokyo,london,new-york", "london,new-york", "berlin,paris,london",
+                    "tokyo,london,sydney"},
+                   "tokyo,london,new-york");
+        } else if (view.id == "timers") {
+            option("minutes", "Default minutes", {"1", "3", "5", "10", "15", "30", "60"}, "5");
+        }
+        data.components.push_back(std::move(view));
+    }
+
+    if (extensions_ != nullptr) {
+        for (const island::widgets::ExtensionInfo& info : extensions_->entries()) {
+            island::app::ExtensionView view;
+            view.id = info.manifest.id;
+            view.name = info.manifest.name;
+            view.version = info.manifest.version;
+            view.type = std::string(island::widgets::to_string(info.manifest.type));
+            view.author = info.manifest.author;
+            view.description = info.manifest.description;
+            view.error = info.error;
+            view.enabled = settings_.extension_enabled(view.id);
+            for (const std::string& permission : info.manifest.permissions) {
+                const bool granted = settings_.extension_permission_granted(view.id, permission);
+                view.permissions.emplace_back(permission, granted);
+            }
+            data.extensions.push_back(std::move(view));
+        }
+    }
+    data.extension_message = extension_message_;
+    data.profile_message = profile_message_;
+
+    island::app::UpdateView& update = data.update;
+    update.status = update_.status;
+    update.message = update_.message;
+    update.has_release = update_.has_release;
+    update.downloading = update_.downloading;
+    update.downloaded_file = update_.downloaded_file;
+    if (update_.has_release) {
+        const island::widgets::ReleaseInfo& release = update_.release;
+        update.version = to_wide(release.version);
+        update.date = release.published_at.size() >= 10
+                          ? to_wide(release.published_at.substr(0, 10))
+                          : to_wide(release.published_at);
+        update.notes = island::widgets::parse_markdown(release.body);
+        update.newer = island::widgets::is_newer(release.version, island::core::version());
+        update.installer_available = !release.installer_url.empty();
+    }
+    return data;
+}
+
+island::app::SettingsActions App::make_settings_actions() {
+    island::app::SettingsActions actions;
+    actions.request_redraw = [this] { request_settings_redraw(); };
+    actions.close_window = [this] { close_settings_window(); };
+    actions.set_pane = [this](const std::string& pane) {
+        settings_.last_pane = pane;
+        save_settings();
+        settings_ui_.set_pane(pane);
+        request_settings_redraw();
+    };
+    actions.set_glass_mode = [this](island::core::GlassMode mode) {
+        if (settings_.glass_mode == mode) {
+            return;
+        }
+        const island::core::Settings previous = settings_;
+        settings_.glass_mode = mode;
+        save_settings();
+        apply_live_settings(previous);
+        redraw_all_windows();
+    };
+    actions.set_glass_strength = [this](float value) {
+        value = std::clamp(value, 0.0f, 1.0f);
+        if (std::fabs(settings_.glass_strength - value) < 0.002f) {
+            return;
+        }
+        settings_.glass_strength = value;
+        save_settings();
+        refresh_presentation();
+        redraw_all_windows();
+    };
+    actions.set_theme = [this](const std::string& choice) {
+        std::vector<std::string> names = list_theme_names();
+        if (names.empty()) {
+            return;
+        }
+        std::size_t index = 0;
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            if (names[i] == settings_.theme) {
+                index = i;
+                break;
+            }
+        }
+        if (choice == "__next__") {
+            index = (index + 1) % names.size();
+        } else if (choice == "__prev__") {
+            index = (index + names.size() - 1) % names.size();
+        } else {
+            for (std::size_t i = 0; i < names.size(); ++i) {
+                if (names[i] == choice) {
+                    index = i;
+                    break;
+                }
+            }
+        }
+        if (names[index] != settings_.theme && load_theme_by_name(names[index])) {
+            settings_.theme = names[index];
+            save_settings();
+            redraw_all_windows();
+        }
+    };
+    actions.set_mode = [this](island::core::AppMode mode) { change_mode(mode); };
+    actions.set_bar_position = [this](island::core::BarNotificationPosition position) {
+        if (settings_.bar_notification_position == position) {
+            return;
+        }
+        settings_.bar_notification_position = position;
+        save_settings();
+        refresh_surface(true);
+        request_settings_redraw();
+    };
+    actions.set_launcher_trigger = [this](const std::string& text) {
+        if (text == settings_.launcher_trigger) {
+            return;
+        }
+        if (!island::launcher::parse_trigger(to_wide(text))) {
+            spdlog::warn("launcher trigger '{}' is invalid; keeping '{}'", text,
+                         settings_.launcher_trigger);
+            request_settings_redraw();
+            return;
+        }
+        settings_.launcher_trigger = text;
+        save_settings();
+        apply_launcher_trigger();
+        request_settings_redraw();
+    };
+    actions.set_flyout_trigger = [this](const std::string& text) {
+        if (text == settings_.flyout_trigger) {
+            return;
+        }
+        const std::string old_text = settings_.flyout_trigger;
+        unregister_flyout_hotkey();
+        std::string error;
+        if (!register_flyout_hotkey(text, error)) {
+            spdlog::warn("flyout trigger '{}' rejected: {}", text, error);
+            std::string fallback_error;
+            if (!register_flyout_hotkey(old_text, fallback_error)) {
+                spdlog::warn("could not restore flyout hotkey '{}': {}", old_text, fallback_error);
+            }
+            request_settings_redraw();
+            return;
+        }
+        settings_.flyout_trigger = text;
+        save_settings();
+        request_settings_redraw();
+    };
+    actions.set_component_option = [this](const std::string& component_id, const std::string& key,
+                                          const std::string& value) {
+        const island::core::Settings previous = settings_;
+        settings_.component_options[component_id][key] = value;
+        save_settings();
+        apply_live_settings(previous);
+    };
+    actions.set_component_enabled = [this](const std::string& id, bool enabled) {
+        const island::core::Settings previous = settings_;
+        settings_.components[id] = enabled;
+        save_settings();
+        apply_live_settings(previous);
+    };
+    actions.set_overlay = [this](bool on) {
+        if (settings_.performance_overlay == on) {
+            return;
+        }
+        const island::core::Settings previous = settings_;
+        settings_.performance_overlay = on;
+        save_settings();
+        apply_live_settings(previous);
+    };
+    actions.profile_switch = [this](const std::string& name) {
+        const island::core::ProfileResult result =
+            island::core::switch_profile(paths_.data_dir, name);
+        if (!result.ok) {
+            MessageBoxW(settings_hwnd_, to_wide(result.error).c_str(), L"Switch profile",
+                        MB_OK | MB_ICONWARNING);
+            return;
+        }
+        reload_from_disk();
+        settings_ui_.set_pane(settings_.last_pane);
+        request_settings_redraw();
+    };
+    actions.profile_create = [this](const std::string& name) {
+        const island::core::ProfileResult result =
+            island::core::create_profile(paths_.data_dir, name);
+        profile_message_ = result.ok ? std::wstring() : to_wide(result.error);
+        request_settings_redraw();
+    };
+    actions.profile_rename = [this](const std::string& from, const std::string& to) {
+        const island::core::ProfileResult result =
+            island::core::rename_profile(paths_.data_dir, from, to);
+        profile_message_ = result.ok ? std::wstring() : to_wide(result.error);
+        reload_from_disk();
+        request_settings_redraw();
+    };
+    actions.profile_duplicate = [this](const std::string& from) {
+        const std::vector<std::string> existing = island::core::list_profiles(paths_.data_dir);
+        std::string name = from + " Copy";
+        for (int n = 2;
+             std::find(existing.begin(), existing.end(), name) != existing.end() && n < 100; ++n) {
+            name = from + " Copy " + std::to_string(n);
+        }
+        const island::core::ProfileResult result =
+            island::core::duplicate_profile(paths_.data_dir, from, name);
+        profile_message_ = result.ok ? std::wstring() : to_wide(result.error);
+        request_settings_redraw();
+    };
+    actions.profile_delete = [this](const std::string& name) {
+        if (name == "default") {
+            profile_message_ = L"The default profile cannot be deleted.";
+            request_settings_redraw();
+            return;
+        }
+        if (name == settings_.active_profile) {
+            profile_message_ = L"Switch to another profile before deleting this one.";
+            request_settings_redraw();
+            return;
+        }
+        const island::core::ProfileResult result =
+            island::core::delete_profile(paths_.data_dir, name);
+        profile_message_ = result.ok ? std::wstring() : to_wide(result.error);
+        request_settings_redraw();
+    };
+    actions.export_profile = [this] {
+        const std::wstring zip = pick_save_zip();
+        if (zip.empty()) {
+            return;
+        }
+        const island::core::ProfileResult result =
+            island::core::export_profile(paths_.data_dir, zip);
+        if (!result.ok) {
+            MessageBoxW(settings_hwnd_, to_wide(result.error).c_str(), L"Export profile",
+                        MB_OK | MB_ICONWARNING);
+        }
+        request_settings_redraw();
+    };
+    actions.import_profile = [this] {
+        const std::wstring zip = pick_open_zip();
+        if (zip.empty()) {
+            return;
+        }
+        const island::core::ImportCheck check = island::core::inspect_profile_zip(zip);
+        if (!check.ok) {
+            MessageBoxW(settings_hwnd_, to_wide(check.error).c_str(), L"Import profile",
+                        MB_OK | MB_ICONWARNING);
+            return;
+        }
+        const std::wstring question =
+            L"Import the profile '" + to_wide(check.profile) +
+            L"'?\n\nThis overwrites settings, layouts and themes. Accounts and secrets are not "
+            L"changed.";
+        if (MessageBoxW(settings_hwnd_, question.c_str(), L"Import profile",
+                        MB_YESNO | MB_ICONQUESTION) != IDYES) {
+            return;
+        }
+        const island::core::ProfileResult result =
+            island::core::import_profile(zip, paths_.data_dir);
+        if (!result.ok) {
+            MessageBoxW(settings_hwnd_, to_wide(result.error).c_str(), L"Import profile",
+                        MB_OK | MB_ICONWARNING);
+            return;
+        }
+        reload_from_disk();
+        settings_ui_.set_pane(settings_.last_pane);
+        request_settings_redraw();
+    };
+    actions.extension_install = [this] {
+        if (extensions_ == nullptr) {
+            return;
+        }
+        const std::wstring source = pick_extension_source();
+        if (source.empty()) {
+            return;
+        }
+        std::string error;
+        if (extensions_->install(source, error)) {
+            extension_message_ = L"Extension installed. Enable it to use it.";
+            scan_extensions(true);
+        } else {
+            extension_message_ = L"Install failed: " + to_wide(error);
+        }
+        request_settings_redraw();
+    };
+    actions.extension_remove = [this](const std::string& id) {
+        if (extensions_ == nullptr) {
+            return;
+        }
+        const std::wstring question = L"Remove the extension '" + to_wide(id) + L"'?";
+        if (MessageBoxW(settings_hwnd_, question.c_str(), L"Remove extension",
+                        MB_YESNO | MB_ICONQUESTION) != IDYES) {
+            return;
+        }
+        std::string error;
+        if (extensions_->remove(id, error)) {
+            settings_.extensions.erase(id);
+            save_settings();
+            extension_message_ = L"Extension removed.";
+            scan_extensions(true);
+            if (control_panel_shown_) {
+                control_panel_.reload();
+            }
+        } else {
+            extension_message_ = L"Remove failed: " + to_wide(error);
+        }
+        request_settings_redraw();
+    };
+    actions.extension_enable = [this](const std::string& id, bool enabled) {
+        if (enabled && extensions_ != nullptr) {
+            const island::widgets::ExtensionInfo* info = extensions_->find(id);
+            if (info != nullptr && !info->error.empty()) {
+                extension_message_ = L"This extension has a manifest error and cannot be enabled.";
+                request_settings_redraw();
+                return;
+            }
+            if (info != nullptr && !info->manifest.permissions.empty()) {
+                std::wstring question =
+                    L"Enable '" + to_wide(info->manifest.name.empty() ? id : info->manifest.name) +
+                    L"'?\n\nIt asks for these permissions:\n";
+                for (const std::string& permission : info->manifest.permissions) {
+                    question += L"  \u2022 " + to_wide(permission) + L"\n";
+                }
+                question += L"\nYou can change each permission later in Settings > Extensions.";
+                if (MessageBoxW(settings_hwnd_, question.c_str(), L"Enable extension",
+                                MB_YESNO | MB_ICONQUESTION) != IDYES) {
+                    return;
+                }
+            }
+        }
+        settings_.extensions[id] = enabled;
+        save_settings();
+        scan_extensions(false);
+        reload_extension_runtimes();
+        if (control_panel_shown_) {
+            control_panel_.reload();
+        }
+        request_settings_redraw();
+    };
+    actions.extension_permission = [this](const std::string& id, const std::string& permission,
+                                          bool granted) {
+        settings_.extension_permissions[id][permission] = granted;
+        save_settings();
+        for (ExtensionRuntimeEntry& entry : extension_runtimes_) {
+            if (entry.id == id && entry.runtime != nullptr) {
+                entry.granted[permission] = granted;
+                entry.runtime->set_permission(permission, granted);
+                entry.runtime->refresh();
+                break;
+            }
+        }
+        request_settings_redraw();
+    };
+    actions.update_check = [this] { start_update_check(); };
+    actions.update_install = [this] { start_update_download(); };
+    return actions;
+}
+
+void App::start_update_check() {
+    if (update_.status == island::app::UpdateView::Status::Checking || update_.downloading) {
+        return;
+    }
+    if (update_thread_.joinable()) {
+        update_thread_.join();
+    }
+    update_.status = island::app::UpdateView::Status::Checking;
+    update_.message = L"Checking for updates...";
+    update_.has_release = false;
+    update_.downloaded_file.clear();
+    auto job = std::make_shared<UpdateJob>();
+    job->download = false;
+    update_job_ = job;
+    const HWND hwnd = hwnd_;
+    const auto alive = alive_;
+    update_thread_ = std::thread([job, hwnd, alive] {
+        island::widgets::ReleaseInfo info;
+        std::string error;
+        const bool ok = island::widgets::fetch_latest_release(info, error);
+        {
+            std::lock_guard<std::mutex> lock(job->mutex);
+            job->release = std::move(info);
+            job->ok = ok;
+            job->error = error;
+            job->done = true;
+        }
+        if (alive && alive->load() && hwnd != nullptr) {
+            PostMessageW(hwnd, kMessageUpdate, 0, 0);
+        }
+    });
+    request_settings_redraw();
+}
+
+void App::start_update_download() {
+    if (update_.downloading || !update_.has_release || update_.release.installer_url.empty()) {
+        return;
+    }
+    if (update_thread_.joinable()) {
+        update_thread_.join();
+    }
+    update_.downloading = true;
+    update_.message = L"Downloading the installer...";
+    auto job = std::make_shared<UpdateJob>();
+    job->download = true;
+    job->release = update_.release;
+    job->file = island::widgets::default_updates_dir();
+    update_job_ = job;
+    const HWND hwnd = hwnd_;
+    const auto alive = alive_;
+    update_thread_ = std::thread([job, hwnd, alive] {
+        std::filesystem::path file;
+        std::string error;
+        const bool ok = island::widgets::download_installer(
+            job->release, island::widgets::default_updates_dir(), file, error);
+        {
+            std::lock_guard<std::mutex> lock(job->mutex);
+            job->file = file;
+            job->ok = ok;
+            job->error = error;
+            job->done = true;
+        }
+        if (alive && alive->load() && hwnd != nullptr) {
+            PostMessageW(hwnd, kMessageUpdate, 0, 0);
+        }
+    });
+    request_settings_redraw();
+}
+
+void App::on_update_ready() {
+    if (update_job_ == nullptr) {
+        return;
+    }
+    bool done = false;
+    bool ok = false;
+    bool download = false;
+    std::string error;
+    island::widgets::ReleaseInfo release;
+    std::filesystem::path file;
+    {
+        std::lock_guard<std::mutex> lock(update_job_->mutex);
+        done = update_job_->done;
+        ok = update_job_->ok;
+        download = update_job_->download;
+        error = update_job_->error;
+        release = update_job_->release;
+        file = update_job_->file;
+    }
+    if (!done) {
+        return;
+    }
+    if (update_thread_.joinable()) {
+        update_thread_.join();
+    }
+    update_job_.reset();
+    if (download) {
+        update_.downloading = false;
+        if (ok) {
+            update_.status = island::app::UpdateView::Status::Done;
+            update_.message = L"Installer downloaded. Starting it now.";
+            update_.downloaded_file = file.wstring();
+            const HINSTANCE started =
+                ShellExecuteW(nullptr, L"open", file.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            if (reinterpret_cast<INT_PTR>(started) <= 32) {
+                update_.status = island::app::UpdateView::Status::Error;
+                update_.message = L"The installer could not be started: " + file.wstring();
+            }
+        } else {
+            update_.status = island::app::UpdateView::Status::Error;
+            update_.message = L"Download failed: " + to_wide(error);
+        }
+    } else if (ok && release.valid) {
+        update_.has_release = true;
+        update_.release = std::move(release);
+        update_.status = island::app::UpdateView::Status::Done;
+        update_.message =
+            island::widgets::is_newer(update_.release.version, island::core::version())
+                ? L"A newer version is available."
+                : L"You are on the latest version.";
+    } else {
+        update_.status = island::app::UpdateView::Status::Error;
+        update_.has_release = false;
+        update_.message = L"Could not check for updates: " + to_wide(error);
+    }
+    request_settings_redraw();
+}
+
+std::wstring App::pick_save_zip() {
+    IFileSaveDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&dialog)))) {
+        return {};
+    }
+    const COMDLG_FILTERSPEC filter[] = {{L"Profile archive (*.zip)", L"*.zip"}};
+    dialog->SetFileTypes(1, filter);
+    dialog->SetDefaultExtension(L"zip");
+    dialog->SetFileName(L"dynamic-island-profile.zip");
+    std::wstring result;
+    if (SUCCEEDED(dialog->Show(settings_hwnd_ != nullptr ? settings_hwnd_ : hwnd_))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item)) && item != nullptr) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path != nullptr) {
+                result = path;
+                CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dialog->Release();
+    return result;
+}
+
+std::wstring App::pick_open_zip() {
+    IFileOpenDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&dialog)))) {
+        return {};
+    }
+    const COMDLG_FILTERSPEC filter[] = {{L"Profile archive (*.zip)", L"*.zip"}};
+    dialog->SetFileTypes(1, filter);
+    DWORD options = 0;
+    dialog->GetOptions(&options);
+    dialog->SetOptions(options | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
+    std::wstring result;
+    if (SUCCEEDED(dialog->Show(settings_hwnd_ != nullptr ? settings_hwnd_ : hwnd_))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item)) && item != nullptr) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path != nullptr) {
+                result = path;
+                CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dialog->Release();
+    return result;
+}
+
+std::wstring App::pick_extension_source() {
+    IFileOpenDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&dialog)))) {
+        return {};
+    }
+    const COMDLG_FILTERSPEC filter[] = {
+        {L"Extension (*.zip)", L"*.zip"},
+        {L"Extension folder (pick manifest.json)", L"manifest.json"}};
+    dialog->SetFileTypes(2, filter);
+    DWORD options = 0;
+    dialog->GetOptions(&options);
+    dialog->SetOptions(options | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
+    dialog->SetTitle(L"Install extension from a zip or a folder");
+    std::wstring result;
+    if (SUCCEEDED(dialog->Show(settings_hwnd_ != nullptr ? settings_hwnd_ : hwnd_))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item)) && item != nullptr) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path != nullptr) {
+                result = path;
+                CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dialog->Release();
+    if (!result.empty()) {
+        const std::filesystem::path picked(result);
+        if (_wcsicmp(picked.filename().c_str(), L"manifest.json") == 0) {
+            result = picked.parent_path().wstring();
+        }
+    }
+    return result;
+}
+
+void App::init_m4() {
+    std::string error;
+    extensions_ =
+        std::make_unique<island::widgets::ExtensionManager>(paths_.data_dir / "extensions");
+    scan_extensions(false);
+    reload_extension_runtimes();
+
+    control_panel_window_ = island::ui::Window::create(
+        instance_, kControlPanelWindowClass, L"dynamic-island control panel", *gfx_, error);
+    if (control_panel_window_ == nullptr) {
+        spdlog::error("control panel window creation failed: {}", error);
+    } else {
+        control_panel_hwnd_ = control_panel_window_->hwnd();
+        control_panel_dpi_ = control_panel_window_->dpi();
+        control_panel_window_->renderer()->set_font_family(to_wide(theme_.typography.family));
+        island::ui::Window::Callbacks callbacks;
+        callbacks.prepare = [this] {
+            if (control_panel_backdrop_fresh_) {
+                control_panel_backdrop_fresh_ = false;
+                return;
+            }
+            if (control_panel_window_ != nullptr) {
+                update_backdrop_for(*control_panel_window_, control_panel_hwnd_, control_panel_x_,
+                                    control_panel_y_, control_panel_backdrop_primed_,
+                                    control_panel_dpi_);
+            }
+        };
+        callbacks.paint = [this](island::ui::Renderer& renderer, float paint_dpi) {
+            render_control_panel_window(renderer, paint_dpi);
+        };
+        callbacks.key_down = [this](UINT vk) { on_control_panel_key(vk); };
+        callbacks.mouse_down = [this](float x, float y) { on_control_panel_mouse_down(x, y); };
+        callbacks.mouse_move = [this](float x, float y) { on_control_panel_mouse_move(x, y); };
+        callbacks.mouse_up = [this](float x, float y) { on_control_panel_mouse_up(x, y); };
+        callbacks.focus_lost = [this] { on_control_panel_focus_lost(); };
+        callbacks.close_requested = [this] { close_control_panel(); };
+        control_panel_window_->set_callbacks(std::move(callbacks));
+    }
+
+    island::app::ControlPanelHost host;
+    host.layouts_dir = paths_.layouts_dir;
+    const HWND hwnd = hwnd_;
+    const auto alive = alive_;
+    host.wake = [alive, hwnd] {
+        if (alive && alive->load() && hwnd != nullptr) {
+            PostMessageW(hwnd, kMessageControlPanelWake, 0, 0);
+        }
+    };
+    host.open_settings = [this] {
+        close_control_panel();
+        open_settings_window();
+    };
+    host.toggle_notes = [this] {
+        close_control_panel();
+        if (notes_open_) {
+            close_notes();
+        } else {
+            open_notes();
+            if (window_ != nullptr) {
+                window_->focus();
+            }
+        }
+    };
+    host.toggle_launcher = [this] {
+        close_control_panel();
+        if (launcher_open_) {
+            close_launcher();
+        } else {
+            open_launcher();
+        }
+    };
+    host.start_timers = [this] {
+        close_control_panel();
+        if (auto* timers = component("timers")) {
+            timers->activate();
+            for (ComponentEntry& entry : components_) {
+                if (entry.id == "timers") {
+                    update_due(entry);
+                }
+            }
+            focused_id_ = "timers";
+            refresh_surface(true);
+            if (window_ != nullptr) {
+                window_->focus();
+            }
+        }
+    };
+    host.media_state = [this]() -> island::app::MediaTileState {
+        island::app::MediaTileState state;
+        if (auto* media = component("media")) {
+            const island::components::Snapshot snap = media->snapshot();
+            state.available = snap.detail != L"Nothing playing";
+            state.playing = snap.symbol == L"\uE769";
+            state.title = snap.compact.empty() ? snap.value : snap.compact;
+            state.detail = state.available ? snap.detail : std::wstring();
+        }
+        return state;
+    };
+    host.media_command = [this](int command) {
+        auto* media = component("media");
+        if (media == nullptr) {
+            return;
+        }
+        if (command == 0) {
+            media->activate();
+        } else if (command == 1) {
+            media->secondary();
+        } else {
+            media->handle_key(L'b');
+        }
+        control_panel_.mark_dirty();
+        request_control_panel_redraw();
+    };
+    host.extension_ids = [this] {
+        std::vector<std::string> ids;
+        for (const ExtensionRuntimeEntry& entry : extension_runtimes_) {
+            if (entry.runtime != nullptr &&
+                entry.runtime->manifest().type ==
+                    island::widgets::ExtensionType::ControlPanelWidget) {
+                ids.push_back(entry.id);
+            }
+        }
+        return ids;
+    };
+    host.extension_tile = [this](const std::string& id) { return extension_tile(id); };
+    host.extension_click = [this](const std::string& id) {
+        for (ExtensionRuntimeEntry& entry : extension_runtimes_) {
+            if (entry.id == id && entry.runtime != nullptr) {
+                entry.runtime->click();
+                entry.runtime->poll();
+                break;
+            }
+        }
+        control_panel_.mark_dirty();
+        request_control_panel_redraw();
+    };
+    control_panel_.init(std::move(host), dpi_);
+
+    settings_window_ = island::ui::Window::create(instance_, kSettingsWindowClass,
+                                                  L"dynamic-island settings", *gfx_, error, true);
+    if (settings_window_ == nullptr) {
+        spdlog::error("settings window creation failed: {}", error);
+    } else {
+        settings_hwnd_ = settings_window_->hwnd();
+        settings_dpi_ = settings_window_->dpi();
+        settings_window_->renderer()->set_font_family(to_wide(theme_.typography.family));
+        island::ui::Window::Callbacks callbacks;
+        callbacks.prepare = [this] {
+            if (settings_backdrop_fresh_) {
+                settings_backdrop_fresh_ = false;
+                return;
+            }
+            if (settings_window_ != nullptr && settings_hwnd_ != nullptr) {
+                RECT rect{};
+                GetWindowRect(settings_hwnd_, &rect);
+                update_backdrop_for(*settings_window_, settings_hwnd_, rect.left, rect.top,
+                                    settings_backdrop_primed_, settings_dpi_);
+            }
+        };
+        callbacks.paint = [this](island::ui::Renderer& renderer, float paint_dpi) {
+            render_settings_window(renderer, paint_dpi);
+        };
+        callbacks.key_down = [this](UINT vk) { on_settings_key(vk); };
+        callbacks.character = [this](wchar_t ch) { on_settings_char(ch); };
+        callbacks.mouse_down = [this](float x, float y) { on_settings_mouse_down(x, y); };
+        callbacks.mouse_move = [this](float x, float y) { on_settings_mouse_move(x, y); };
+        callbacks.mouse_up = [this](float x, float y) { on_settings_mouse_up(x, y); };
+        callbacks.mouse_wheel = [this](float delta, float x, float y) {
+            on_settings_wheel(delta, x, y);
+        };
+        callbacks.close_requested = [this] { close_settings_window(); };
+        callbacks.message = [this](UINT message, WPARAM wparam, LPARAM lparam) {
+            on_settings_message(message, wparam, lparam);
+        };
+        settings_window_->set_callbacks(std::move(callbacks));
+        settings_window_->set_drag_area(46.0f, 56.0f);
+        settings_ui_.init(make_settings_actions(), settings_dpi_);
+    }
+
+    std::string hotkey_error;
+    if (!register_flyout_hotkey(settings_.flyout_trigger, hotkey_error)) {
+        spdlog::warn("flyout trigger '{}' failed: {}", settings_.flyout_trigger, hotkey_error);
+        if (settings_.flyout_trigger != "Ctrl+Alt+C" &&
+            register_flyout_hotkey("Ctrl+Alt+C", hotkey_error)) {
+            settings_.flyout_trigger = "Ctrl+Alt+C";
+            save_settings();
         }
     }
 }
@@ -3445,21 +5088,67 @@ void App::apply_settings_changes(const island::core::Settings& previous) {
         backdrop_fresh_ = false;
         launcher_backdrop_primed_ = false;
         launcher_backdrop_fresh_ = false;
-        if (launcher_window_ != nullptr && launcher_window_->renderer() != nullptr) {
-            launcher_window_->renderer()->clear_backdrop();
+        control_panel_backdrop_primed_ = false;
+        control_panel_backdrop_fresh_ = false;
+        settings_backdrop_primed_ = false;
+        settings_backdrop_fresh_ = false;
+        island::ui::Window* windows[] = {window_.get(), launcher_window_.get(),
+                                         control_panel_window_.get(), settings_window_.get()};
+        for (island::ui::Window* w : windows) {
+            if (w != nullptr && w->renderer() != nullptr) {
+                w->renderer()->clear_backdrop();
+            }
         }
         apply_capture_exclusion();
         request_launcher_redraw();
+        request_control_panel_redraw();
+        request_settings_redraw();
         spdlog::info("glass mode -> {}", island::core::to_string(settings_.glass_mode));
+    }
+    if (settings_.glass_strength != previous.glass_strength) {
+        refresh_presentation();
     }
     if (settings_.components != previous.components) {
         sync_components();
         refresh_launcher_entries();
         request_launcher_redraw();
     }
+    if (settings_.component_options != previous.component_options) {
+        for (ComponentEntry& entry : components_) {
+            if (entry.started && entry.component) {
+                entry.component->stop();
+            }
+            entry.started = false;
+            entry.due_ms = 0;
+        }
+        sync_components();
+        refresh_launcher_entries();
+        request_launcher_redraw();
+    }
+    if (settings_.extensions != previous.extensions) {
+        scan_extensions(false);
+        reload_extension_runtimes();
+        if (control_panel_shown_) {
+            control_panel_.reload();
+        }
+    }
     if (settings_.launcher_trigger != previous.launcher_trigger) {
         apply_launcher_trigger();
         spdlog::info("launcher trigger -> {}", settings_.launcher_trigger);
+    }
+    if (settings_.flyout_trigger != previous.flyout_trigger &&
+        settings_.flyout_trigger != registered_flyout_text_) {
+        const std::string old_text = registered_flyout_text_;
+        unregister_flyout_hotkey();
+        std::string error;
+        if (!register_flyout_hotkey(settings_.flyout_trigger, error)) {
+            spdlog::warn("flyout trigger '{}' rejected: {}", settings_.flyout_trigger, error);
+            settings_.flyout_trigger = old_text.empty() ? previous.flyout_trigger : old_text;
+            if (!register_flyout_hotkey(settings_.flyout_trigger, error)) {
+                spdlog::warn("could not restore flyout hotkey: {}", error);
+            }
+            save_settings();
+        }
     }
     if (settings_.mode != previous.mode) {
         edit_mode_ = false;
@@ -3501,13 +5190,10 @@ void App::reload_from_disk() {
         if (!island::core::themes_equal(loaded_theme, theme_)) {
             theme_ = loaded_theme;
             refresh_presentation();
-            if (window_ != nullptr && window_->renderer() != nullptr) {
-                window_->renderer()->set_font_family(to_wide(theme_.typography.family));
-            }
-            if (launcher_window_ != nullptr && launcher_window_->renderer() != nullptr) {
-                launcher_window_->renderer()->set_font_family(to_wide(theme_.typography.family));
-            }
+            apply_theme_to_renderers();
             request_launcher_redraw();
+            request_control_panel_redraw();
+            request_settings_redraw();
             spdlog::info("theme reloaded: {}", theme_.name);
         }
     } else {
@@ -3533,23 +5219,39 @@ void App::reload_from_disk() {
         }
     }
 
+    if (control_panel_shown_) {
+        control_panel_.set_dpi(dpi_);
+        control_panel_.reload();
+        layout_control_panel_window();
+        request_control_panel_redraw();
+    }
+    if (settings_shown_ && settings_.last_pane != settings_ui_.pane()) {
+        settings_ui_.set_pane(settings_.last_pane);
+    }
+
     apply_capture_exclusion();
     if (glass_pad_px(effective_theme_, dpi_) != old_pad) {
         backdrop_primed_ = false;
         backdrop_fresh_ = false;
         launcher_backdrop_primed_ = false;
         launcher_backdrop_fresh_ = false;
-        if (window_ != nullptr && window_->renderer() != nullptr) {
-            window_->renderer()->clear_backdrop();
-        }
-        if (launcher_window_ != nullptr && launcher_window_->renderer() != nullptr) {
-            launcher_window_->renderer()->clear_backdrop();
+        control_panel_backdrop_primed_ = false;
+        control_panel_backdrop_fresh_ = false;
+        settings_backdrop_primed_ = false;
+        settings_backdrop_fresh_ = false;
+        island::ui::Window* windows[] = {window_.get(), launcher_window_.get(),
+                                         control_panel_window_.get(), settings_window_.get()};
+        for (island::ui::Window* w : windows) {
+            if (w != nullptr && w->renderer() != nullptr) {
+                w->renderer()->clear_backdrop();
+            }
         }
     }
     if (window_ != nullptr) {
         refresh_surface(true);
     }
     request_launcher_redraw();
+    request_settings_redraw();
 }
 
 } // namespace

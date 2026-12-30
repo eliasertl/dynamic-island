@@ -75,6 +75,15 @@ The Control Panel flyout holds quick toggles and rearrangeable widgets of their 
 - An action with duration (for example connecting to Wi-Fi) shows a progress animation while it runs.
 - Widgets snap to the desktop grid cell size and gaps and can be rearranged by drag.
 
+## Control Panel flyout (M4)
+
+- Opens from the compact `Control Panel` line slot in island, pill and bar, or with the default hotkey `Ctrl+Alt+C` (rebindable in Settings > Shortcuts). It is a separate topmost window anchored under the line slot, clamped to the monitor, with the glass setting (off, blur, liquid) and a live backdrop; Esc, a click outside or the toggle closes it.
+- Grid: 4 columns of cells, cell size and gap taken from the live desktop shortcut grid, 8 DIP padding inside the panel. Tiles are 1x1 (toggles and utilities, round), 2x1 (Wi-Fi), 2x2 (Media) or 4x1 (Display and Sound sliders); extension widget tiles are 1x1. The default tiles fill 7 rows; extension tiles add rows below row 7 up to 12 rows.
+- Default tiles (like the Control Center reference, on our Windows data): Wi-Fi (2x1), Media (2x2) with previous/play-pause/next, Bluetooth, Airplane, Focus, Dark mode, Night light, Display slider (real brightness), Sound slider (real volume), then a utility row (Snipping Tool, Calculator, Clock, Camera) and a row with our own features (Timers, Notes, Launcher, Settings).
+- Toggles show symbol, title and value (`On`/`Off` or a detail such as the network name); Windows APIs that are not available show `Unavailable`. Utility tiles show a centered symbol and label.
+- Bottom pill button `Edit Controls` switches to rearrange mode and its label becomes `Done`. In rearrange mode a tile can be dragged: it snaps to the nearest cell, swaps with an equal-size tile when that tile fits at the old place, and otherwise snaps to the nearest free spot. The layout saves to `layouts\controlpanel.json` when the drag ends and hot-reloads; a broken file falls back to the default tiles.
+- The `Settings` tile (gear) opens the Settings window; `Notes`, `Launcher` and `Timers` open those features.
+
 ## Live activities
 
 Live activities are ongoing tasks: downloads, transfers, timers, recording, media and extension-provided tasks.
@@ -133,7 +142,16 @@ Live activities are ongoing tasks: downloads, transfers, timers, recording, medi
 - Few settings with good defaults. The common case needs no setup.
 - Task options sit in the task: an option that belongs to a component lives in that component's settings section, an option that belongs to a widget lives on the widget.
 - Follow Windows system settings: dark mode, contrast, animations.
-- One pane per area: Components, Accounts, Shortcuts, Appearance (glass mode, themes, profiles), Extensions, Updates, About.
+- One pane per area: Components, Accounts (hidden until M7), Shortcuts, Appearance (glass mode, glass strength, theme, mode, bar notification position, profiles, export/import), Extensions, Updates, About.
+
+Settings window layout (M4):
+
+- Separate resizable window, default 860x600 DIP, centered on the primary monitor when it first opens; edge resize with the standard sizing border; the glass setting applies and it gets a live backdrop like the other windows.
+- The whole window is a glass panel with the theme panel radius. A 46 DIP title band holds `Settings - <Pane>` on the left and a close button (rounded square with an X glyph) on the right. Closing hides the window; the app keeps running.
+- Left side: a rounded sidebar panel with the pane list (one 34 DIP rounded row per pane, accent fill for the active pane). The content area to the right scrolls with the mouse wheel and shows a thin scrollbar when the content is taller than the window.
+- Rows: label on the left (190 DIP column), control on the right. Controls: pill buttons (28 DIP), segmented controls (28 DIP), toggles (40x22 DIP track with knob and `On`/`Off` text), sliders (accent fill, knob dot), text fields (focus shows an accent underline and a caret), cards for extension entries.
+- Destructive or overwriting actions ask first with a Windows message box; errors appear inline (extensions, updates) or in a message box (profile/zip operations).
+- Profiles appear as selectable pills with New, Duplicate, Rename and Delete buttons and Export/Import below; the selected pill is the active profile.
 
 ## Drag and drop
 

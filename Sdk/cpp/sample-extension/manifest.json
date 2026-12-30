@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "com.example.native-sample",
+  "name": "Native Sample",
+  "description": "Counts clicks through the native C ABI.",
+  "author": "dynamic-island",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "type": "controlPanelWidget",
+  "entry": {
+    "kind": "native",
+    "file": "plugin.dll",
+    "abi": 1
+  },
+  "sizes": ["small"],
+  "permissions": [],
+  "actions": [
+    {
+      "id": "reset",
+      "title": "Reset counter",
+      "subtitle": "Native Sample",
+      "symbol": "settings"
+    }
+  ]
+}

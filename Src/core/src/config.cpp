@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cmath>
 #include <fstream>
 #include <sstream>
 
@@ -201,6 +202,14 @@ SettingsResult parse_settings(std::string_view text) {
         return result;
     }
 
+    if (!read_string(root, "flyoutTrigger", settings.flyout_trigger, result.error)) {
+        return result;
+    }
+    if (settings.flyout_trigger.empty()) {
+        result.error = "'flyoutTrigger' must not be empty";
+        return result;
+    }
+
     const auto components_it = root.find("components");
     if (components_it != root.end()) {
         if (!components_it->is_object()) {
@@ -213,6 +222,95 @@ SettingsResult parse_settings(std::string_view text) {
                 return result;
             }
             settings.components[id] = value.get<bool>();
+        }
+    }
+
+    const auto options_it = root.find("componentOptions");
+    if (options_it != root.end()) {
+        if (!options_it->is_object()) {
+            result.error = "'componentOptions' must be an object";
+            return result;
+        }
+        for (const auto& [id, values] : options_it->items()) {
+            if (id.empty() || !values.is_object()) {
+                result.error = "component option groups must be objects with a component name";
+                return result;
+            }
+            for (const auto& [key, value] : values.items()) {
+                if (key.empty() || !value.is_string()) {
+                    result.error = "component option values must be strings";
+                    return result;
+                }
+                settings.component_options[id][key] = value.get<std::string>();
+            }
+        }
+    }
+
+    const auto extensions_it = root.find("extensions");
+    if (extensions_it != root.end()) {
+        if (!extensions_it->is_object()) {
+            result.error = "'extensions' must be an object";
+            return result;
+        }
+        for (const auto& [id, value] : extensions_it->items()) {
+            if (id.empty() || !value.is_boolean()) {
+                result.error = "extension entries must be booleans with an id";
+                return result;
+            }
+            settings.extensions[id] = value.get<bool>();
+        }
+    }
+
+    const auto permissions_it = root.find("extensionPermissions");
+    if (permissions_it != root.end()) {
+        if (!permissions_it->is_object()) {
+            result.error = "'extensionPermissions' must be an object";
+            return result;
+        }
+        for (const auto& [id, values] : permissions_it->items()) {
+            if (id.empty() || !values.is_object()) {
+                result.error = "extension permission groups must be objects with an id";
+                return result;
+            }
+            for (const auto& [name, granted] : values.items()) {
+                if (name.empty() || !granted.is_boolean()) {
+                    result.error = "extension permission values must be booleans";
+                    return result;
+                }
+                settings.extension_permissions[id][name] = granted.get<bool>();
+            }
+        }
+    }
+
+    if (!read_string(root, "lastPane", settings.last_pane, result.error)) {
+        return result;
+    }
+    if (settings.last_pane.empty()) {
+        settings.last_pane = "Appearance";
+    }
+
+    if (!read_string(root, "activeProfile", settings.active_profile, result.error)) {
+        return result;
+    }
+    if (settings.active_profile.empty() || settings.active_profile.find('/') != std::string::npos ||
+        settings.active_profile.find('\\') != std::string::npos ||
+        settings.active_profile == ".." || settings.active_profile == ".") {
+        result.error = "'activeProfile' must be a plain profile name";
+        return result;
+    }
+
+    const auto strength_it = root.find("glassStrength");
+    if (strength_it != root.end()) {
+        if (!strength_it->is_number() || !std::isfinite(strength_it->get<float>())) {
+            result.error = "'glassStrength' must be a number";
+            return result;
+        }
+        settings.glass_strength = strength_it->get<float>();
+        // -1 means "use the theme token"; otherwise the slider value is 0 to 1.
+        if ((settings.glass_strength < 0.0f && settings.glass_strength != -1.0f) ||
+            settings.glass_strength > 1.0f) {
+            result.error = "'glassStrength' must be -1 (theme value) or between 0 and 1";
+            return result;
         }
     }
 
@@ -249,6 +347,32 @@ bool save_settings(const std::filesystem::path& file, const Settings& settings,
             components[id] = false;
         }
     }
+    json options = json::object();
+    for (const auto& [id, values] : settings.component_options) {
+        json group = json::object();
+        for (const auto& [key, value] : values) {
+            group[key] = value;
+        }
+        options[id] = std::move(group);
+    }
+    json extensions = json::object();
+    for (const auto& [id, enabled] : settings.extensions) {
+        if (enabled) {
+            extensions[id] = true;
+        }
+    }
+    json extension_permissions = json::object();
+    for (const auto& [id, values] : settings.extension_permissions) {
+        json group = json::object();
+        for (const auto& [name, granted] : values) {
+            if (!granted) {
+                group[name] = false;
+            }
+        }
+        if (!group.empty()) {
+            extension_permissions[id] = std::move(group);
+        }
+    }
     const json root = {
         {"version", kSettingsVersion},
         {"mode", std::string(to_string(settings.mode))},
@@ -258,7 +382,14 @@ bool save_settings(const std::filesystem::path& file, const Settings& settings,
         {"performanceOverlay", settings.performance_overlay},
         {"barNotificationPosition", std::string(to_string(settings.bar_notification_position))},
         {"launcherTrigger", settings.launcher_trigger},
+        {"flyoutTrigger", settings.flyout_trigger},
         {"components", components},
+        {"componentOptions", options},
+        {"extensions", extensions},
+        {"extensionPermissions", extension_permissions},
+        {"lastPane", settings.last_pane},
+        {"activeProfile", settings.active_profile},
+        {"glassStrength", settings.glass_strength},
     };
     std::ofstream stream(file, std::ios::binary | std::ios::trunc);
     if (!stream) {

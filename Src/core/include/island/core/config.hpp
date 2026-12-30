@@ -40,12 +40,48 @@ struct Settings {
     BarNotificationPosition bar_notification_position = BarNotificationPosition::Center;
     /// Key or combo that opens the launcher (for example "Win" or "Ctrl+Space").
     std::string launcher_trigger = "Win";
+    /// Key or combo that opens the Control Panel flyout (default Ctrl+Alt+C).
+    std::string flyout_trigger = "Ctrl+Alt+C";
     /// Explicit component on/off entries. A missing component is enabled.
     std::map<std::string, bool> components;
+    /// Options per component (for example clock format); missing values use defaults.
+    std::map<std::string, std::map<std::string, std::string>> component_options;
+    /// Installed extension id -> enabled. An extension is off unless enabled by the user.
+    std::map<std::string, bool> extensions;
+    /// Revoked extension permissions: extension id -> permission -> granted (only false is
+    /// stored; a missing entry means granted).
+    std::map<std::string, std::map<std::string, bool>> extension_permissions;
+    /// Last Settings window pane ("Components", "Shortcuts", ...).
+    std::string last_pane = "Appearance";
+    /// Active profile name ("default" or a folder under profiles\).
+    std::string active_profile = "default";
+    /// Glass strength override from Settings > Appearance; negative uses the theme token.
+    float glass_strength = -1.0f;
 
     bool component_enabled(const std::string& id) const {
         const auto it = components.find(id);
         return it == components.end() ? true : it->second;
+    }
+    bool extension_enabled(const std::string& id) const {
+        const auto it = extensions.find(id);
+        return it == extensions.end() ? false : it->second;
+    }
+    bool extension_permission_granted(const std::string& id, const std::string& permission) const {
+        const auto ext_it = extension_permissions.find(id);
+        if (ext_it == extension_permissions.end()) {
+            return true;
+        }
+        const auto perm_it = ext_it->second.find(permission);
+        return perm_it == ext_it->second.end() ? true : perm_it->second;
+    }
+    std::string option(const std::string& component, const std::string& key,
+                       const std::string& fallback = {}) const {
+        const auto component_it = component_options.find(component);
+        if (component_it == component_options.end()) {
+            return fallback;
+        }
+        const auto value_it = component_it->second.find(key);
+        return value_it == component_it->second.end() ? fallback : value_it->second;
     }
 };
 

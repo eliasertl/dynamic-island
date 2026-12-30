@@ -97,14 +97,14 @@ Milestones M0 to M8. This file is binding for scope, version and done criteria.
 - Goal: Control Panel flyout, the Settings window, the widget/extension runtime and the Update panel.
 - Scope:
   - Control Panel flyout with rearrangeable, grid-snapped widgets.
-  - Settings window (Components, Accounts, Shortcuts, Appearance, Extensions, Updates, About).
+  - Settings window (Components, Shortcuts, Appearance, Extensions, Updates, About; the Accounts pane stays hidden until M7).
   - Lua + native plugins, extension manager, profiles, export/import.
-  - Update panel with the Update button (checks releases, updates on click, offers the installer when the release has one).
+  - Update panel with the Update button (manual-only checks: the user clicks `Check for updates`; nothing runs at startup or on a timer; the installer is offered and started only on click when the release has one).
 - Done criteria:
-  - [ ] The Control Panel flyout opens from the island or bar; widgets rearrange and snap to the desktop grid cell size and gaps; toggle widgets show symbol, title, value and a tinted on-state.
-  - [ ] The Settings window opens on the last pane and its title shows the pane; profiles, export/import and the extension manager work.
-  - [ ] A sandboxed Lua widget and the native C ABI sample extension load, run and can be removed; a bad manifest shows a clear error.
-  - [ ] The Update panel shows the latest release notes and version; the Update button downloads and starts `dynamic-island-Setup-<version>.exe` when the release has one, and otherwise says that no installer is available; checks run at startup and at most once a day; nothing installs silently.
+  - [x] The Control Panel flyout opens from the island or bar; widgets rearrange and snap to the desktop grid cell size and gaps; toggle widgets show symbol, title, value and a tinted on-state.
+  - [x] The Settings window opens on the last pane and its title shows the pane; profiles, export/import and the extension manager work. (Accounts pane hidden until M7; only `controlPanelWidget` extensions run as flyout tiles.)
+  - [x] A sandboxed Lua widget and the native C ABI sample extension load, run and can be removed; a bad manifest shows a clear error.
+  - [x] The Update panel shows the latest release notes and version; the Update button downloads and starts `dynamic-island-Setup-<version>.exe` when the release has one, and otherwise says that no installer is available; checks run only on click (manual only, no startup or daily check, D-042); nothing installs silently.
 - Release: yes.
 
 ## M5 Dock
