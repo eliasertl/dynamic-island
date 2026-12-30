@@ -11,7 +11,7 @@ The Control Panel flyout and the Settings window are different surfaces. Do not 
 | Opens from | The island or bar | Start menu, tray menu, or a gear button in the Control Panel flyout |
 | Form | Control Panel flyout with quick toggles and rearrangeable widgets | Separate window, resizable, with panes |
 | Holds | Quick toggles (Wi-Fi, Bluetooth, Night light, light/dark, airplane) and Control Panel widgets | Components, shortcuts, appearance, profiles, extension manager, updates, about (accounts join in M7) |
-| Size | Grid of cells snapped to the desktop grid | Window |
+| Size | 4-column grid of 72 DIP modules, 340 DIP wide, height fits content (D-045) | Window; opaque in every glass mode, preview keeps glass (D-045) |
 | State | Rearrange by drag; layout is saved | Opens on the last used pane; window title shows the pane |
 
 `Control Panel flyout` is the only flyout in the product. Always use that term, never "flyout" alone.
