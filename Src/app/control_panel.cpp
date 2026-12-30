@@ -21,24 +21,34 @@
 namespace island::app {
 namespace {
 
-// macOS Control Center metrics (D-045, D-047): 340 DIP panel (14 + 4 x 72 + 3 x 8 + 14),
-// 32 DIP panel corner radius, 32 DIP 2x2 corners and 28 DIP 4x1 corners, 13 / 11 DIP type,
-// 40 DIP icon chips with 22 DIP glyphs.
+// macOS Control Center metrics (D-045, D-047, D-048, D-049): 340 DIP panel (14 + 4 x 72 +
+// 3 x 8 + 14), 13 / 11 DIP type, 40 DIP round icon chips with 28 DIP glyphs and 32 DIP glyphs
+// on the 1x1 round tiles. Every tile and the solid panel fallback share the 1x1 radius: half of
+// the 72 DIP module (36 DIP).
 constexpr float kControlPanelPad = island::shell::kControlPanelPad;
-constexpr float kPanelRadius = 32.0f;
-constexpr float kModuleRadius = 18.0f;
-constexpr float kTileRadius2x2 = 32.0f;
-constexpr float kTileRadius4x1 = 28.0f;
+constexpr float kTileRadius = island::shell::kControlPanelCell * 0.5f;
+constexpr float kPanelRadius = kTileRadius;
 constexpr float kTitleSize = 13.0f;
 constexpr float kValueSize = 11.0f;
 constexpr float kErrorSize = 11.0f;
+constexpr float kGallerySize = 11.0f;
 constexpr float kChipSize = 40.0f;
-constexpr float kChipGlyph = 22.0f;
+// Glyphs sit a little inside their background: 28 DIP in the 40 DIP chip, 32 DIP on the 72 DIP
+// round tiles (D-049).
+constexpr float kChipGlyph = 28.0f;
+constexpr float kRoundGlyph = 32.0f;
 constexpr int kArtworkPixels = 128;
 constexpr float kFooterButtonHeight = 28.0f;
 constexpr float kFooterGap = 8.0f;
 constexpr float kFooterSettingsWidth = 88.0f;
+constexpr float kFooterControlsWidth = 104.0f;
+constexpr float kFooterResetWidth = 60.0f;
+constexpr float kFooterDoneWidth = 64.0f;
 constexpr float kFooterSize = 12.0f;
+constexpr float kGalleryTitleHeight = 16.0f;
+constexpr float kGalleryChipHeight = 26.0f;
+constexpr float kGalleryGap = 4.0f;
+constexpr float kGalleryTopGap = 10.0f;
 constexpr float kErrorGap = 6.0f;
 constexpr float kErrorHeight = 18.0f;
 // Control Center background: blur-only shadow with a 12 DIP alpha fade on every edge (D-046).
@@ -138,22 +148,30 @@ void draw_tile_surface(island::ui::Renderer& renderer, const island::ui::RectF& 
     renderer.fill_squircle(rect.inset(1.0f), std::max(0.0f, radius - 1.0f), exponent, fill);
 }
 
-/// Corner shapes (D-046, D-047): 1x1 is a full circle, 2x1 is a capsule with half circles on
-/// the sides, 2x2 uses 32 DIP corners and 4x1 uses 28 DIP corners, matching the reference.
-float tile_radius(const island::ui::RectF& rect, int w, int h) {
-    if (w == 1 && h == 1) {
-        return std::min(rect.width(), rect.height()) * 0.5f;
-    }
-    if (w == 2 && h == 1) {
-        return rect.height() * 0.5f;
-    }
-    if (w == 2 && h == 2) {
-        return kTileRadius2x2;
-    }
-    if (w == 4 && h == 1) {
-        return kTileRadius4x1;
-    }
-    return kModuleRadius;
+/// Corner shapes (D-046, D-047, D-048): every tile uses the 1x1 radius (half of a 72 DIP
+/// module, 36 DIP), clamped to half the shorter side. A 1x1 tile (72 DIP) becomes a full
+/// circle, 2x1 pills get capsule ends, and 2x2 keeps corners because 36 DIP is less than half
+/// of its side.
+float tile_radius(const island::ui::RectF& rect) {
+    return std::min(kTileRadius, std::min(rect.width(), rect.height()) * 0.5f);
+}
+
+/// Outline-only accent frame for edit mode; tiles stay translucent so the panel glass shows.
+void draw_tile_outline(island::ui::Renderer& renderer, const island::ui::RectF& rect, float radius,
+                       float exponent, bool round, const island::core::Color& color) {
+    const island::ui::RectF outer{rect.left - 2.0f, rect.top - 2.0f, rect.right + 2.0f,
+                                  rect.bottom + 2.0f};
+    const float t = 2.0f;
+    const float r = radius + 2.0f;
+    const float e = round ? 2.0f : exponent;
+    renderer.fill_squircle(island::ui::RectF{outer.left, outer.top, outer.right, outer.top + t}, r,
+                           e, color);
+    renderer.fill_squircle(
+        island::ui::RectF{outer.left, outer.bottom - t, outer.right, outer.bottom}, r, e, color);
+    renderer.fill_squircle(island::ui::RectF{outer.left, outer.top, outer.left + t, outer.bottom},
+                           r, e, color);
+    renderer.fill_squircle(island::ui::RectF{outer.right - t, outer.top, outer.right, outer.bottom},
+                           r, e, color);
 }
 
 bool tile_is_round(int w, int h) {
@@ -320,12 +338,44 @@ float ControlPanel::width_dip() const {
     return shell::control_panel_width(g.cell_size, g.gap);
 }
 
+std::vector<std::string> ControlPanel::gallery_ids() const {
+    std::vector<std::string> available;
+    for (const BuiltinInfo& info : kBuiltins) {
+        if (shell::find_control_tile(layout_, info.id) == nullptr) {
+            available.emplace_back(info.id);
+        }
+    }
+    if (host_.extension_ids) {
+        for (const std::string& id : host_.extension_ids()) {
+            if (!is_builtin(id) && shell::find_control_tile(layout_, id) == nullptr) {
+                available.push_back(id);
+            }
+        }
+    }
+    return available;
+}
+
+float ControlPanel::gallery_height() const {
+    if (!edit_mode_) {
+        return 0.0f;
+    }
+    const int count = static_cast<int>(gallery_ids().size());
+    if (count == 0) {
+        return 0.0f;
+    }
+    const int rows = (count + 1) / 2;
+    return kGalleryTopGap + kGalleryTitleHeight + 6.0f +
+           static_cast<float>(rows) * kGalleryChipHeight +
+           static_cast<float>(rows - 1) * kGalleryGap;
+}
+
 float ControlPanel::height_dip() const {
     const shell::DesktopGrid g = grid();
     const float grid_height =
         shell::control_panel_height(g.cell_size, g.gap, shell::control_panel_rows(layout_));
     const float error = last_error_.empty() ? 0.0f : kErrorGap + kErrorHeight;
-    return grid_height + kFooterGap + kFooterButtonHeight + error + kControlPanelPad;
+    return grid_height + gallery_height() + kFooterGap + kFooterButtonHeight + error +
+           kControlPanelPad;
 }
 
 void ControlPanel::show_error(std::wstring error) {
@@ -373,6 +423,34 @@ void ControlPanel::load_layout() {
     }
     layout_ = std::move(loaded);
     dirty_ = true;
+}
+
+void ControlPanel::after_layout_change(bool relayout) {
+    std::string error;
+    const std::filesystem::path file = host_.layouts_dir / "controlpanel.json";
+    if (!shell::save_control_panel_layout(file, layout_, error)) {
+        spdlog::warn("Control Panel layout save failed: {}", error);
+    }
+    dirty_ = true;
+    if (relayout && host_.layout_changed) {
+        host_.layout_changed();
+    } else if (host_.wake) {
+        host_.wake();
+    }
+}
+
+void ControlPanel::set_edit_mode(bool edit) {
+    if (edit_mode_ == edit) {
+        return;
+    }
+    dragging_ = false;
+    drag_tile_.clear();
+    pressed_tile_.clear();
+    edit_mode_ = edit;
+    keyboard_mode_ = false;
+    focus_tile_.clear();
+    show_error(L"");
+    after_layout_change(true);
 }
 
 void ControlPanel::reload() {
@@ -474,6 +552,9 @@ void ControlPanel::poll() {
 }
 
 void ControlPanel::reset_transient() {
+    edit_mode_ = false;
+    dragging_ = false;
+    drag_tile_.clear();
     slider_drag_.clear();
     pressed_tile_.clear();
     hover_tile_.clear();
@@ -751,6 +832,68 @@ void ControlPanel::on_mouse_down(float x, float y) {
         }
         return;
     }
+    if (contains(hits_.footer_button, x, y)) {
+        set_edit_mode(!edit_mode_);
+        return;
+    }
+    if (edit_mode_ && contains(hits_.reset_button, x, y)) {
+        std::vector<std::string> ids =
+            host_.extension_ids ? host_.extension_ids() : std::vector<std::string>{};
+        shell::reset_control_panel_layout(layout_, ids);
+        focus_tile_.clear();
+        show_error(L"");
+        after_layout_change(true);
+        return;
+    }
+    if (edit_mode_) {
+        for (const auto& [id, rect] : hits_.gallery) {
+            if (contains(rect, x, y)) {
+                const BuiltinInfo* info = builtin_info(id);
+                const int w = info ? info->w : 1;
+                const int h = info ? info->h : 1;
+                if (shell::add_control_tile(layout_, id, w, h)) {
+                    show_error(L"");
+                    after_layout_change(true);
+                } else {
+                    show_error(L"No room. Remove a tile first.");
+                    if (host_.wake) {
+                        host_.wake();
+                    }
+                }
+                return;
+            }
+        }
+        for (const auto& [id, rect] : hits_.remove_buttons) {
+            if (contains(rect, x, y)) {
+                if (shell::remove_control_tile(layout_, id)) {
+                    if (focus_tile_ == id) {
+                        focus_tile_.clear();
+                    }
+                    show_error(L"");
+                    after_layout_change(true);
+                }
+                return;
+            }
+        }
+        for (const auto& [id, rect] : hits_.resize_buttons) {
+            if (contains(rect, x, y)) {
+                const shell::ControlPanelTile* tile = shell::find_control_tile(layout_, id);
+                if (tile != nullptr) {
+                    const int new_w = tile->w == 2 ? 4 : 2;
+                    if (shell::resize_control_tile(layout_, id, new_w, 1)) {
+                        show_error(L"");
+                        after_layout_change(true);
+                    } else {
+                        show_error(L"No room for the wider tile.");
+                        if (host_.wake) {
+                            host_.wake();
+                        }
+                    }
+                }
+                return;
+            }
+        }
+    }
     if (!last_error_.empty()) {
         show_error(L"");
         if (host_.wake) {
@@ -760,6 +903,18 @@ void ControlPanel::on_mouse_down(float x, float y) {
     for (const auto& [id, rect] : hits_.tiles) {
         if (!contains(rect, x, y)) {
             continue;
+        }
+        if (edit_mode_) {
+            drag_tile_ = id;
+            dragging_ = true;
+            drag_moved_ = false;
+            drag_start_ = island::ui::PointF{x, y};
+            focus_tile_ = id;
+            pressed_tile_ = id;
+            if (host_.wake) {
+                host_.wake();
+            }
+            return;
         }
         if (id == "display" || id == "sound") {
             if (id == "sound" && contains(hits_.mute_button, x, y)) {
@@ -821,6 +976,29 @@ void ControlPanel::on_mouse_move(float x, float y) {
     keyboard_mode_ = false;
     hover_x_ = x;
     hover_y_ = y;
+    if (dragging_) {
+        if (!drag_moved_ &&
+            (std::fabs(x - drag_start_.x) > 6.0f || std::fabs(y - drag_start_.y) > 6.0f)) {
+            drag_moved_ = true;
+        }
+        if (!drag_moved_) {
+            return;
+        }
+        const shell::DesktopGrid g = grid();
+        const shell::ControlPanelTile* tile = shell::find_control_tile(layout_, drag_tile_);
+        if (tile == nullptr) {
+            return;
+        }
+        int col = 0;
+        int row = 0;
+        shell::control_cell_at(x, y, kControlPanelPad, kControlPanelPad, g.cell_size, g.gap,
+                               tile->w, tile->h, col, row);
+        if (shell::move_control_tile(layout_, drag_tile_, col, row)) {
+            dirty_ = true;
+            after_layout_change(true);
+        }
+        return;
+    }
     if (!slider_drag_.empty()) {
         const shell::DesktopGrid g = grid();
         const shell::ControlPanelTile* tile = shell::find_control_tile(layout_, slider_drag_);
@@ -855,6 +1033,17 @@ void ControlPanel::on_mouse_move(float x, float y) {
 void ControlPanel::on_mouse_up(float x, float y) {
     (void)x;
     (void)y;
+    if (dragging_) {
+        dragging_ = false;
+        drag_tile_.clear();
+        pressed_tile_.clear();
+        if (edit_mode_) {
+            after_layout_change(true);
+        }
+        if (host_.wake) {
+            host_.wake();
+        }
+    }
     if (!slider_drag_.empty()) {
         slider_drag_.clear();
         pressed_tile_.clear();
@@ -873,6 +1062,10 @@ void ControlPanel::on_mouse_up(float x, float y) {
 }
 
 bool ControlPanel::on_key(unsigned int vk) {
+    if (vk == VK_ESCAPE && edit_mode_) {
+        set_edit_mode(false);
+        return true;
+    }
     if (vk == VK_TAB || vk == VK_RIGHT || vk == VK_DOWN) {
         move_focus(1);
         return true;
@@ -889,6 +1082,32 @@ bool ControlPanel::on_key(unsigned int vk) {
         }
         return false;
     }
+    if (edit_mode_ && !focus_tile_.empty()) {
+        if (vk == VK_DELETE || vk == VK_BACK) {
+            if (shell::remove_control_tile(layout_, focus_tile_)) {
+                focus_tile_.clear();
+                show_error(L"");
+                after_layout_change(true);
+            }
+            return true;
+        }
+        if (vk == 'R') {
+            const shell::ControlPanelTile* tile = shell::find_control_tile(layout_, focus_tile_);
+            if (tile != nullptr && shell::control_tile_can_resize(tile->id)) {
+                const int new_w = tile->w == 2 ? 4 : 2;
+                if (shell::resize_control_tile(layout_, tile->id, new_w, 1)) {
+                    show_error(L"");
+                    after_layout_change(true);
+                } else {
+                    show_error(L"No room for the wider tile.");
+                    if (host_.wake) {
+                        host_.wake();
+                    }
+                }
+            }
+            return true;
+        }
+    }
     return false;
 }
 
@@ -899,17 +1118,16 @@ void ControlPanel::render_toggle(island::ui::Renderer& renderer, const island::u
                                  bool available, int tile_w, int tile_h, bool pending, bool hovered,
                                  bool pressed) {
     const bool compact_tile = tile_w == 1 && tile_h == 1;
-    const float radius = tile_radius(rect, tile_w, tile_h);
+    const float radius = tile_radius(rect);
     const float shape_exp = tile_exponent(tile_w, tile_h, exponent);
     const core::Color ink = colors.text;
-    // Active tiles stay solid white with a soft blue icon chip and blue foreground in every
-    // glass mode; inactive tiles are glass (Blur/Liquid) or flat neutral.
+    // Active tiles keep the same surface as inactive tiles (glass in Blur/Liquid, flat neutral
+    // in Off) and normal text; only the glyph background turns white and the glyph blue (D-049).
     const core::Color active_ink = active_blue(colors.accent, dark_);
-    const bool glass_tile = !on && available && glass_ != core::GlassMode::Off;
-    core::Color title_ink = on ? active_ink : ink;
-    core::Color sub_ink = on ? with_alpha(active_ink, 0.86f) : with_alpha(colors.text, 0.70f);
-    core::Color badge_fill =
-        on ? with_alpha(colors.accent, 0.16f) : (dark_ ? white(0.16f) : black(0.08f));
+    const bool glass_tile = available && glass_ != core::GlassMode::Off;
+    core::Color title_ink = ink;
+    core::Color sub_ink = with_alpha(colors.text, 0.70f);
+    core::Color badge_fill = on ? white(0.97f) : (dark_ ? white(0.16f) : black(0.08f));
     core::Color badge_glyph = on ? active_ink : ink;
     if (!available) {
         badge_fill = with_alpha(badge_fill, 0.4f);
@@ -921,10 +1139,10 @@ void ControlPanel::render_toggle(island::ui::Renderer& renderer, const island::u
     } else if (glass_tile) {
         draw_glass_tile(renderer, rect, radius, shape_exp, theme, dark_, glass_, hovered, pressed);
     } else {
-        core::Color fill = on ? white(0.97f) : neutral_module(dark_);
-        core::Color border = on ? (dark_ ? white(0.12f) : black(0.08f)) : module_border(dark_);
+        core::Color fill = neutral_module(dark_);
+        const core::Color border = module_border(dark_);
         if (hovered) {
-            fill = on ? mix(fill, colors.accent, 0.05f) : (dark_ ? white(0.19f) : black(0.11f));
+            fill = dark_ ? white(0.19f) : black(0.11f);
         }
         if (pressed) {
             fill = mix(fill, ink, 0.10f);
@@ -932,30 +1150,31 @@ void ControlPanel::render_toggle(island::ui::Renderer& renderer, const island::u
         draw_tile_surface(renderer, rect, radius, shape_exp, fill, border);
     }
 
-    const float badge = compact_tile ? rect.height() * 0.46f : kChipSize;
+    // The glyph chip is a true circle (exponent 2) on every pill size (D-048); the glyph is
+    // 28 DIP inside the 40 DIP chip (D-049).
+    const float badge = kChipSize;
     const float badge_x = rect.left + (compact_tile ? (rect.width() - badge) * 0.5f : 6.0f);
     const float badge_y = rect.top + (rect.height() - badge) * 0.5f;
     const island::ui::RectF badge_rect{badge_x, badge_y, badge_x + badge, badge_y + badge};
-    renderer.fill_squircle(badge_rect, badge * 0.5f, exponent, badge_fill);
-    renderer.draw_symbol(symbol, badge_rect, compact_tile ? badge * 0.50f : kChipGlyph,
-                         badge_glyph);
+    renderer.fill_squircle(badge_rect, badge * 0.5f, 2.0f, badge_fill);
+    renderer.draw_symbol(symbol, badge_rect, kChipGlyph, badge_glyph);
 
     if (compact_tile) {
         return;
     }
     const float text_left = badge_rect.right + 5.0f;
-    const float title_right = rect.right - 4.0f;
-    const float title_width = std::max(0.0f, title_right - text_left);
-    const float value_width = std::max(0.0f, rect.right - 4.0f - text_left);
+    const float text_right = rect.right - (edit_mode_ ? 30.0f : 4.0f);
+    const float title_width = std::max(0.0f, text_right - text_left);
+    const float value_width = std::max(0.0f, text_right - text_left);
     renderer.draw_text(
         ellipsize(renderer, title, kTitleSize, theme.typography.title_weight, title_width),
-        island::ui::RectF{text_left, rect.top + 14.0f, title_right, rect.top + 32.0f}, kTitleSize,
+        island::ui::RectF{text_left, rect.top + 14.0f, text_right, rect.top + 32.0f}, kTitleSize,
         theme.typography.title_weight, title_ink);
     renderer.draw_text(
         pending ? std::wstring(L"\u2026")
                 : ellipsize(renderer, value, kValueSize, theme.typography.weight, value_width),
-        island::ui::RectF{text_left, rect.top + 32.0f, rect.right - 4.0f, rect.top + 49.0f},
-        kValueSize, theme.typography.weight, sub_ink);
+        island::ui::RectF{text_left, rect.top + 32.0f, text_right, rect.top + 49.0f}, kValueSize,
+        theme.typography.weight, sub_ink);
     if (pending) {
         const island::ui::RectF track{text_left, rect.bottom - 11.0f, rect.right - 14.0f,
                                       rect.bottom - 8.0f};
@@ -970,7 +1189,7 @@ void ControlPanel::render_slider(island::ui::Renderer& renderer,
                                  const shell::ControlPanelTile& tile, const island::ui::RectF& rect,
                                  const core::Theme& theme, const core::ColorSet& colors,
                                  float exponent, bool is_sound, bool hovered) {
-    const float radius = tile_radius(rect, tile.w, tile.h);
+    const float radius = tile_radius(rect);
     const float shape_exp = tile_exponent(tile.w, tile.h, exponent);
     const core::Color ink = colors.text;
     const bool available = is_sound ? volume_available_ : brightness_available_;
@@ -1026,7 +1245,7 @@ void ControlPanel::render_slider(island::ui::Renderer& renderer,
             volume_muted_ ? L"\uE74F" : L"\uE767", mute, 22.0f,
             with_alpha(ink, volume_muted_ ? (available ? 0.98f : 0.45f) : icon_alpha));
         const island::ui::RectF output = sound_output_rect(rect);
-        draw_tile_surface(renderer, output, output.height() * 0.5f, exponent,
+        draw_tile_surface(renderer, output, output.height() * 0.5f, 2.0f,
                           with_alpha(ink, hovered ? 0.18f : 0.11f), with_alpha(ink, 0.06f));
         renderer.draw_symbol(L"\uE772", output, 13.0f, with_alpha(ink, 0.85f));
     } else {
@@ -1044,7 +1263,7 @@ void ControlPanel::render_slider(island::ui::Renderer& renderer,
 void ControlPanel::render_media(island::ui::Renderer& renderer, const island::ui::RectF& rect,
                                 const core::Theme& theme, const core::ColorSet& colors,
                                 float exponent, bool hovered) {
-    const float radius = tile_radius(rect, 2, 2);
+    const float radius = tile_radius(rect);
     if (glass_ != core::GlassMode::Off) {
         draw_glass_tile(renderer, rect, radius, exponent, theme, dark_, glass_, hovered, false);
     } else {
@@ -1139,9 +1358,9 @@ void ControlPanel::render_round(island::ui::Renderer& renderer, const island::ui
         // Round tiles are true circles: exponent 2 with a half-side radius.
         draw_tile_surface(renderer, rect, radius, 2.0f, fill, border);
     }
-    // 1x1 tiles show only the centered glyph (D-047): no label.
-    const float side = std::min(rect.width(), rect.height());
-    renderer.draw_symbol(symbol, rect, side * 0.46f,
+    // 1x1 tiles show only the centered glyph (D-047) at 32 DIP, a little inside the 72 DIP
+    // circle (D-049).
+    renderer.draw_symbol(symbol, rect, kRoundGlyph,
                          dim ? with_alpha(ink, 0.52f) : with_alpha(ink, 0.95f));
 }
 
@@ -1154,7 +1373,7 @@ void ControlPanel::render_tile(island::ui::Renderer& renderer, const shell::Cont
     const bool ring = focused && keyboard_mode_;
 
     if (ring) {
-        const float radius = tile_radius(rect, tile.w, tile.h);
+        const float radius = tile_radius(rect);
         renderer.fill_squircle(island::ui::RectF{rect.left - 3.0f, rect.top - 3.0f,
                                                  rect.right + 3.0f, rect.bottom + 3.0f},
                                radius + 3.0f, tile_exponent(tile.w, tile.h, exponent),
@@ -1191,41 +1410,39 @@ void ControlPanel::render_tile(island::ui::Renderer& renderer, const shell::Cont
                          pressed);
             return;
         }
-        const float radius = tile_radius(rect, tile.w, tile.h);
+        const float radius = tile_radius(rect);
         const float shape_exp = tile_exponent(tile.w, tile.h, exponent);
         const float badge = kChipSize;
         const island::ui::RectF badge_rect{
             rect.left + 6.0f, rect.top + (rect.height() - badge) * 0.5f, rect.left + 6.0f + badge,
             rect.top + (rect.height() - badge) * 0.5f + badge};
         const core::Color active_ink = active_blue(colors.accent, dark_);
-        if (!error && !ext.on && glass_ != core::GlassMode::Off) {
+        // Active extension pills keep the glass surface and normal text; only the glyph
+        // background turns white and the glyph blue (D-049).
+        if (!error && glass_ != core::GlassMode::Off) {
             draw_glass_tile(renderer, rect, radius, shape_exp, theme, dark_, glass_, hovered,
                             pressed);
         } else {
-            core::Color fill = error ? with_alpha(colors.danger, 0.24f)
-                                     : (ext.on ? white(0.97f) : neutral_module(dark_));
+            core::Color fill = error ? with_alpha(colors.danger, 0.24f) : neutral_module(dark_);
             if (hovered && !error) {
-                fill = ext.on ? mix(fill, colors.accent, 0.05f)
-                              : (dark_ ? white(0.19f) : black(0.11f));
+                fill = dark_ ? white(0.19f) : black(0.11f);
             }
             if (pressed && !error) {
                 fill = mix(fill, colors.text, 0.10f);
             }
             const core::Color border =
-                error ? with_alpha(colors.danger, 0.85f)
-                      : (ext.on ? (dark_ ? white(0.12f) : black(0.08f)) : module_border(dark_));
+                error ? with_alpha(colors.danger, 0.85f) : module_border(dark_);
             draw_tile_surface(renderer, rect, radius, shape_exp, fill, border);
         }
-        renderer.fill_squircle(badge_rect, badge * 0.5f, exponent,
-                               ext.on ? with_alpha(colors.accent, 0.16f)
-                                      : (dark_ ? white(0.16f) : black(0.08f)));
+        renderer.fill_squircle(badge_rect, badge * 0.5f, 2.0f,
+                               ext.on ? white(0.97f) : (dark_ ? white(0.16f) : black(0.08f)));
         renderer.draw_symbol(ext.symbol.empty() ? L"\uE90F" : ext.symbol, badge_rect, kChipGlyph,
                              ext.on ? active_ink : colors.text);
         const float text_left = badge_rect.right + 5.0f;
-        const float title_right = rect.right - 4.0f;
+        const float title_right = rect.right - (edit_mode_ ? 30.0f : 4.0f);
         const float title_width = std::max(0.0f, title_right - text_left);
-        const float text_width = std::max(0.0f, rect.right - 4.0f - text_left);
-        const core::Color text_color = ext.on ? active_ink : colors.text;
+        const float text_width = std::max(0.0f, title_right - text_left);
+        const core::Color text_color = colors.text;
         const std::wstring value =
             error ? ext.error
                   : (ext.value.empty() ? (ext.detail.empty() ? L"Extension" : ext.detail)
@@ -1236,7 +1453,7 @@ void ControlPanel::render_tile(island::ui::Renderer& renderer, const shell::Cont
             kTitleSize, theme.typography.title_weight, text_color);
         renderer.draw_text(
             ellipsize(renderer, value, kValueSize, theme.typography.weight, text_width),
-            island::ui::RectF{text_left, rect.top + 33.0f, rect.right - 4.0f, rect.top + 50.0f},
+            island::ui::RectF{text_left, rect.top + 33.0f, title_right, rect.top + 50.0f},
             kValueSize, theme.typography.weight, with_alpha(text_color, 0.80f));
         return;
     }
@@ -1302,16 +1519,35 @@ void ControlPanel::render(island::ui::Renderer& renderer, const core::Theme& the
         kControlPanelPad +
         shell::control_panel_height(g.cell_size, g.gap, shell::control_panel_rows(layout_)) -
         kControlPanelPad * 2.0f;
-    const float footer_top = grid_bottom + kFooterGap;
+    const float gallery_h = gallery_height();
+    const float footer_top = grid_bottom + gallery_h + kFooterGap;
     const float error_h = last_error_.empty() ? 0.0f : kErrorGap + kErrorHeight;
     const float height = footer_top + kFooterButtonHeight + error_h + kControlPanelPad;
     hits_ = Hits{};
     hits_.panel = island::ui::RectF{0.0f, 0.0f, width, height};
     hits_.grid = island::ui::RectF{kControlPanelPad, kControlPanelPad, width - kControlPanelPad,
                                    grid_bottom};
-    hits_.settings_button =
-        island::ui::RectF{(width - kFooterSettingsWidth) * 0.5f, footer_top,
-                          (width + kFooterSettingsWidth) * 0.5f, footer_top + kFooterButtonHeight};
+    const float inner_left = kControlPanelPad;
+    const float inner_width = width - kControlPanelPad * 2.0f;
+    if (edit_mode_) {
+        hits_.reset_button =
+            island::ui::RectF{inner_left, footer_top, inner_left + kFooterResetWidth,
+                              footer_top + kFooterButtonHeight};
+        hits_.settings_button = island::ui::RectF{(width - kFooterSettingsWidth) * 0.5f, footer_top,
+                                                  (width + kFooterSettingsWidth) * 0.5f,
+                                                  footer_top + kFooterButtonHeight};
+        hits_.footer_button =
+            island::ui::RectF{width - kControlPanelPad - kFooterDoneWidth, footer_top,
+                              width - kControlPanelPad, footer_top + kFooterButtonHeight};
+    } else {
+        const float total = kFooterSettingsWidth + kFooterGap + kFooterControlsWidth;
+        const float left = (width - total) * 0.5f;
+        hits_.settings_button = island::ui::RectF{left, footer_top, left + kFooterSettingsWidth,
+                                                  footer_top + kFooterButtonHeight};
+        hits_.footer_button =
+            island::ui::RectF{left + kFooterSettingsWidth + kFooterGap, footer_top, left + total,
+                              footer_top + kFooterButtonHeight};
+    }
 
     // Background (D-046): blur-only shadow with faded edges in Blur and Liquid; in Off it
     // falls back to today's solid theme panel.
@@ -1321,20 +1557,108 @@ void ControlPanel::render(island::ui::Renderer& renderer, const core::Theme& the
         const island::ui::RectF rect =
             shell::control_tile_rect(tile, kControlPanelPad, kControlPanelPad, g.cell_size, g.gap);
         hits_.tiles[tile.id] = rect;
+        if (edit_mode_) {
+            // Edit controls keep the 24 DIP minimum hit target.
+            hits_.remove_buttons[tile.id] = island::ui::RectF{rect.right - 28.0f, rect.top + 6.0f,
+                                                              rect.right - 4.0f, rect.top + 30.0f};
+            if (shell::control_tile_can_resize(tile.id)) {
+                hits_.resize_buttons[tile.id] = island::ui::RectF{
+                    rect.right - 48.0f, rect.bottom - 30.0f, rect.right - 4.0f, rect.bottom - 6.0f};
+            }
+            // Outline-only accent frame marks edit mode without tinting the tile.
+            const bool round = tile.w == 1 && tile.h == 1;
+            draw_tile_outline(renderer, rect, tile_radius(rect),
+                              tile_exponent(tile.w, tile.h, exponent), round,
+                              with_alpha(colors.accent, 0.90f));
+        }
         render_tile(renderer, tile, rect, theme, colors, exponent, tile.id == focus_tile_);
     }
 
-    // Footer: a single Settings button; layout editing lives in Settings > Menu bar (D-046).
-    const float footer_radius = kFooterButtonHeight * 0.5f;
-    if (glass != core::GlassMode::Off) {
-        draw_glass_tile(renderer, hits_.settings_button, footer_radius, 2.0f, theme, dark, glass,
-                        false, false);
-    } else {
-        draw_tile_surface(renderer, hits_.settings_button, footer_radius, exponent,
-                          neutral_module(dark_), module_border(dark_));
+    if (edit_mode_) {
+        // Per-tile controls above the tile content.
+        for (const shell::ControlPanelTile& tile : layout_.tiles) {
+            const auto remove_it = hits_.remove_buttons.find(tile.id);
+            if (remove_it != hits_.remove_buttons.end()) {
+                const island::ui::RectF button = remove_it->second;
+                draw_tile_surface(renderer, button, button.height() * 0.5f, exponent,
+                                  with_alpha(colors.surface, 0.92f),
+                                  with_alpha(colors.accent, 0.9f));
+                const float cx = button.center().x;
+                const float cy = button.center().y;
+                const float arm = 4.0f;
+                renderer.fill_squircle(island::ui::RectF{cx - arm, cy - 1.0f, cx + arm, cy + 1.0f},
+                                       1.0f, exponent, colors.text);
+            }
+            const auto resize_it = hits_.resize_buttons.find(tile.id);
+            if (resize_it != hits_.resize_buttons.end()) {
+                const island::ui::RectF button = resize_it->second;
+                draw_tile_surface(renderer, button, button.height() * 0.5f, exponent,
+                                  with_alpha(colors.surface, 0.90f),
+                                  with_alpha(colors.accent, 0.9f));
+                renderer.draw_text(tile.w == 2 ? L"2\u00D71" : L"4\u00D71", button,
+                                   kGallerySize - 1.0f, theme.typography.title_weight, colors.text,
+                                   island::ui::TextAlign::Center);
+            }
+        }
+        // Gallery: tiles that are not on the grid yet.
+        const std::vector<std::string> available = gallery_ids();
+        if (!available.empty()) {
+            float gy = grid_bottom + kGalleryTopGap;
+            renderer.draw_text(
+                L"Add tile",
+                island::ui::RectF{inner_left, gy, inner_left + 120.0f, gy + kGalleryTitleHeight},
+                kGallerySize, theme.typography.title_weight, with_alpha(colors.text, 0.75f));
+            gy += kGalleryTitleHeight;
+            const float chip_width = (inner_width - kGalleryGap) * 0.5f;
+            for (std::size_t i = 0; i < available.size(); ++i) {
+                const int col = static_cast<int>(i % 2);
+                const int row = static_cast<int>(i / 2);
+                const island::ui::RectF chip{
+                    inner_left + static_cast<float>(col) * (chip_width + kGalleryGap),
+                    gy + static_cast<float>(row) * (kGalleryChipHeight + kGalleryGap),
+                    inner_left + static_cast<float>(col) * (chip_width + kGalleryGap) + chip_width,
+                    gy + static_cast<float>(row) * (kGalleryChipHeight + kGalleryGap) +
+                        kGalleryChipHeight};
+                const bool hot = contains(chip, hover_x_, hover_y_);
+                draw_tile_surface(renderer, chip, chip.height() * 0.5f, exponent,
+                                  hot ? (dark_ ? white(0.22f) : black(0.12f))
+                                      : (dark_ ? white(0.12f) : black(0.07f)),
+                                  dark_ ? white(0.06f) : black(0.05f));
+                const BuiltinInfo* info = builtin_info(available[i]);
+                std::wstring label =
+                    info != nullptr ? std::wstring(info->title) : to_wide(available[i]);
+                if (is_extension_id(available[i]) && host_.extension_tile) {
+                    const ExtensionTile ext = host_.extension_tile(available[i]);
+                    if (!ext.title.empty()) {
+                        label = ext.title;
+                    }
+                }
+                renderer.draw_text(ellipsize(renderer, label, kGallerySize, theme.typography.weight,
+                                             chip.width() - 12.0f),
+                                   chip, kGallerySize, theme.typography.weight, colors.text,
+                                   island::ui::TextAlign::Center);
+                hits_.gallery.emplace_back(available[i], chip);
+            }
+        }
     }
-    renderer.draw_text(L"Settings", hits_.settings_button, kFooterSize,
-                       theme.typography.title_weight, colors.text, island::ui::TextAlign::Center);
+
+    // Footer: Settings and Edit Controls (Reset, Settings and Done in edit mode).
+    const float footer_radius = kFooterButtonHeight * 0.5f;
+    auto footer_button = [&](const island::ui::RectF& rect, const std::wstring& label) {
+        if (glass != core::GlassMode::Off) {
+            draw_glass_tile(renderer, rect, footer_radius, 2.0f, theme, dark, glass, false, false);
+        } else {
+            draw_tile_surface(renderer, rect, footer_radius, exponent, neutral_module(dark_),
+                              module_border(dark_));
+        }
+        renderer.draw_text(label, rect, kFooterSize, theme.typography.title_weight, colors.text,
+                           island::ui::TextAlign::Center);
+    };
+    footer_button(hits_.settings_button, L"Settings");
+    if (edit_mode_) {
+        footer_button(hits_.reset_button, L"Reset");
+    }
+    footer_button(hits_.footer_button, edit_mode_ ? L"Done" : L"Edit Controls");
     if (!last_error_.empty()) {
         const island::ui::RectF error_rect{
             kControlPanelPad, footer_top + kFooterButtonHeight + kErrorGap,

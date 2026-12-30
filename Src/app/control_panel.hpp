@@ -93,19 +93,24 @@ public:
     const shell::ControlPanelLayout& layout() const {
         return layout_;
     }
-    /// Close transient state (drags, focus) when the flyout hides.
+    bool edit_mode() const {
+        return edit_mode_;
+    }
+    void set_edit_mode(bool edit);
+    /// Close transient state (edit mode, drags, focus) when the flyout hides.
     void reset_transient();
 
     float width_dip() const;
     float height_dip() const;
     shell::DesktopGrid grid() const;
 
-    void render(ui::Renderer& renderer, const core::Theme& theme, bool dark,
-                core::GlassMode glass, float dpi);
+    void render(ui::Renderer& renderer, const core::Theme& theme, bool dark, core::GlassMode glass,
+                float dpi);
     void on_mouse_down(float x, float y);
     void on_mouse_move(float x, float y);
     void on_mouse_up(float x, float y);
-    /// Keyboard: arrows/Tab move the tile focus; Enter or Space activates the focused tile.
+    /// Keyboard: Esc leaves edit mode; arrows/Tab move the tile focus; Enter or Space activates
+    /// the focused tile; Delete removes it and R resizes it in edit mode.
     /// Returns true when it consumed the key.
     bool on_key(unsigned int vk);
     /// Last error from a failed widget action (also shown in the flyout footer).
@@ -117,9 +122,14 @@ private:
     struct WorkerState;
     struct Hits {
         island::ui::RectF panel;
+        island::ui::RectF footer_button;
         island::ui::RectF settings_button;
+        island::ui::RectF reset_button;
         island::ui::RectF grid;
         std::map<std::string, island::ui::RectF> tiles;
+        std::map<std::string, island::ui::RectF> remove_buttons;
+        std::map<std::string, island::ui::RectF> resize_buttons;
+        std::vector<std::pair<std::string, island::ui::RectF>> gallery;
         std::array<island::ui::RectF, 3> media{};
         island::ui::RectF mute_button;
         island::ui::RectF output_button;
@@ -137,6 +147,9 @@ private:
     void activate_focused();
     void move_focus(int step);
     void show_error(std::wstring error);
+    void after_layout_change(bool relayout);
+    std::vector<std::string> gallery_ids() const;
+    float gallery_height() const;
     island::ui::RectF slider_track_rect(const std::string& id, const island::ui::RectF& rect) const;
     bool apply_slider(const std::string& id, const island::ui::RectF& rect, float x);
 
@@ -156,12 +169,13 @@ private:
                       bool hovered);
     void render_round(island::ui::Renderer& renderer, const island::ui::RectF& rect,
                       const core::Theme& theme, const core::ColorSet& colors, float exponent,
-                      const std::wstring& symbol, bool dim, bool error, bool selected,
-                      bool hovered, bool pressed);
+                      const std::wstring& symbol, bool dim, bool error, bool selected, bool hovered,
+                      bool pressed);
     ControlPanelHost host_;
     bool dark_ = false;
     bool dirty_ = true;
     shell::ControlPanelLayout layout_;
+    bool edit_mode_ = false;
     core::GlassMode glass_ = core::GlassMode::Off;
 
     platform::ToggleState wifi_, bluetooth_, nearby_, focus_, darkmode_;
@@ -177,6 +191,10 @@ private:
     bool artwork_valid_ = false;
     std::string pending_; // tile waiting on a worker action (progress indicator)
 
+    std::string drag_tile_;
+    bool dragging_ = false;
+    bool drag_moved_ = false;
+    island::ui::PointF drag_start_{};
     std::string slider_drag_;
 
     std::string hover_tile_;
