@@ -199,11 +199,18 @@ void SettingsWindow::commit_edit() {
 
 void SettingsWindow::add_hit(const island::ui::RectF& rect, std::function<void()> action) {
     // Preview controls live above the scrolling content and are not clipped by its bounds.
-    if (!in_preview_ && (rect.bottom < content_top_ || rect.top > content_bottom_)) {
-        return;
+    // Scrolling-content hits are clamped to the visible band, so a scrolled-out control cannot
+    // be clicked through the tabs or the preview tray.
+    island::ui::RectF clipped = rect;
+    if (!in_preview_) {
+        if (rect.bottom < content_top_ || rect.top > content_bottom_) {
+            return;
+        }
+        clipped.top = std::max(rect.top, content_top_);
+        clipped.bottom = std::min(rect.bottom, content_bottom_);
     }
     Hit hit;
-    hit.rect = rect;
+    hit.rect = clipped;
     hit.action = std::move(action);
     hits_.push_back(std::move(hit));
 }
@@ -299,7 +306,8 @@ void SettingsWindow::draw_slider(RenderCtx& ctx, float x, float y, float width,
     const island::ui::RectF hit{x - 8.0f, y - 16.0f, x + width + 8.0f, y + 16.0f};
     if (hit.bottom >= content_top_ && hit.top <= content_bottom_) {
         Hit h;
-        h.rect = hit;
+        h.rect = island::ui::RectF{hit.left, std::max(hit.top, content_top_), hit.right,
+                                   std::min(hit.bottom, content_bottom_)};
         h.slider = id;
         h.slider_value = value;
         hits_.push_back(std::move(h));
@@ -339,7 +347,8 @@ void SettingsWindow::draw_text_field(RenderCtx& ctx, float x, float y, float wid
     const island::ui::RectF hit{rect.left, rect.top, rect.right, rect.bottom};
     if (hit.bottom >= content_top_ && hit.top <= content_bottom_) {
         Hit h;
-        h.rect = hit;
+        h.rect = island::ui::RectF{hit.left, std::max(hit.top, content_top_), hit.right,
+                                   std::min(hit.bottom, content_bottom_)};
         h.action = [this, field, value, rect] {
             if (editing_ != field) {
                 editing_ = field;
@@ -620,8 +629,8 @@ void SettingsWindow::render_preview(RenderCtx& ctx) {
                                       }
                                   });
                 bx += 84.0f;
-                draw_small_button(ctx, bx, row_y + 2.0f, 62.0f, 26.0f, L"Hide", false, true,
-                                  [this, id, hidden] {
+                draw_small_button(ctx, bx, row_y + 2.0f, 62.0f, 26.0f, hidden ? L"Show" : L"Hide",
+                                  false, true, [this, id, hidden] {
                                       if (actions_.set_slot_hidden) {
                                           actions_.set_slot_hidden(id, !hidden);
                                       }
@@ -671,7 +680,7 @@ void SettingsWindow::render_components(RenderCtx& ctx) {
                 shown.push_back(*it);
             }
         }
-        ctx.y = draw_option_row(
+        draw_option_row(
             ctx, to_wide(component.title), L"Show on the bar, island and pill.",
             [&](float row_top) {
                 float rx = right;
@@ -683,8 +692,10 @@ void SettingsWindow::render_components(RenderCtx& ctx) {
                             break;
                         }
                     }
-                    const std::wstring label =
-                        to_wide(option.label) + L": " + to_wide(option.value);
+                    const std::wstring display_value =
+                        option.key == "units" ? (option.value == "f" ? L"\u00B0F" : L"\u00B0C")
+                                              : to_wide(option.value);
+                    const std::wstring label = to_wide(option.label) + L": " + display_value;
                     const float width = std::clamp(
                         ctx.r.measure_text(label, ctx.theme.typography.caption_size - 1.0f,
                                            ctx.theme.typography.title_weight) +
@@ -969,8 +980,8 @@ void SettingsWindow::render_menu_bar(RenderCtx& ctx) {
     ctx.y += 38.0f;
     draw_small(ctx, ctx.left, ctx.y, ctx.right - ctx.left,
                L"Drag elements in the preview strip to reorder them or pull them out of the strip "
-               L"to hide them. In edit mode on the bar (E), Alt+Left and Alt+Right move the "
-               L"selected element.",
+               L"to hide them. In a left-aligned bar, drag an element to the right half to move "
+               L"it to the right side. Use the list buttons for size, order and visibility.",
                ctx.colors.text_muted, true);
     ctx.y += 46.0f;
 }
@@ -1485,6 +1496,16 @@ void SettingsWindow::render_about(RenderCtx& ctx) {
                                         }
                                     });
                     });
+    const bool autostart = ctx.data.settings.autostart;
+    draw_option_row(ctx, L"Start with Windows", L"Launches dynamic-island when you sign in.",
+                    [&](float row_top) {
+                        draw_toggle(ctx, ctx.left + kLabelColumn, row_top + 11.0f, autostart,
+                                    [this, autostart] {
+                                        if (actions_.set_autostart) {
+                                            actions_.set_autostart(!autostart);
+                                        }
+                                    });
+                    });
 }
 
 void SettingsWindow::render(island::ui::Renderer& renderer, float width, float height,
@@ -1590,10 +1611,11 @@ void SettingsWindow::ensure_focus_visible() {
     const island::ui::RectF& rect = hits_[static_cast<std::size_t>(focus_index_)].rect;
     const float visible_top = content_top_;
     const float visible_bottom = content_bottom_;
-    if (rect.top < visible_top + scroll_) {
-        scroll_ = std::max(0.0f, rect.top - visible_top - 12.0f);
-    } else if (rect.bottom > visible_bottom + scroll_) {
-        scroll_ = rect.bottom - visible_bottom + 12.0f;
+    // Hit rects are already in window coordinates for the current scroll offset.
+    if (rect.top < visible_top) {
+        scroll_ = std::max(0.0f, scroll_ + rect.top - visible_top - 12.0f);
+    } else if (rect.bottom > visible_bottom) {
+        scroll_ = scroll_ + rect.bottom - visible_bottom + 12.0f;
     }
     scroll_ = std::clamp(scroll_, 0.0f, max_scroll_);
 }
@@ -1722,7 +1744,9 @@ void SettingsWindow::on_mouse_move(float x, float y) {
         drag_neighbor_ = neighbor;
         drag_place_after_ = place_after;
         if (actions_.preview_reorder) {
-            actions_.preview_reorder(moving, neighbor, place_after);
+            const float fraction =
+                (x - preview_content_.left) / std::max(1.0f, preview_content_.width());
+            actions_.preview_reorder(moving, neighbor, place_after, fraction);
         }
     }
     if (actions_.request_redraw) {

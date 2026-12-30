@@ -48,6 +48,11 @@ public:
     void fill_squircle(const RectF& rect, float radius, float exponent, const core::Color& color);
     void draw_squircle_glass(const RectF& rect, float radius, float exponent,
                              const core::Theme& theme, bool dark_variant, core::GlassMode mode);
+    /// Blur-only shadow used by the Control Center flyout: blurs the backdrop inside `rect`
+    /// with no tint or rim, and fades its alpha to zero over `feather` DIP on every edge.
+    /// Mode Off, or a missing backdrop, falls back to the solid theme surface.
+    void draw_blur_shadow(const RectF& rect, float radius, float exponent, float feather,
+                          const core::Theme& theme, bool dark_variant, core::GlassMode mode);
     void draw_dot(const PointF& center, float radius, const core::Color& color);
     void draw_text(const std::wstring& text, const RectF& layout_rect, float size, int weight,
                    const core::Color& color, TextAlign align = TextAlign::Left,

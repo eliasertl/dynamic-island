@@ -105,8 +105,6 @@ constexpr UINT kGlassFastTimerMs = 33;
 constexpr UINT kGlassSlowTimerMs = 2000;
 constexpr double kGlassStaticSeconds = 1.0;
 constexpr float kOverlayExtraHeight = 52.0f;
-constexpr float kEditToolbarHeight = 64.0f;
-constexpr float kEditToolbarExtraHeight = 78.0f;
 
 // Launcher window layout in DIPs. The window is fixed size, centered on the monitor with the
 // active window.
@@ -148,7 +146,6 @@ struct AppOptions {
     bool start_animating = false;
     bool force_overlay = false;
     bool show_notification = false;
-    bool start_edit = false;
     bool start_launcher = false;
     bool start_control_panel = false;
     bool start_settings = false;
@@ -170,8 +167,6 @@ bool parse_options(int argc, wchar_t** argv, AppOptions& options, std::wstring& 
             options.force_overlay = true;
         } else if (arg == L"--notification") {
             options.show_notification = true;
-        } else if (arg == L"--edit") {
-            options.start_edit = true;
         } else if (arg == L"--launcher") {
             options.start_launcher = true;
         } else if (arg == L"--controlpanel") {
@@ -350,8 +345,6 @@ private:
     void on_key(UINT vk);
     void on_char(wchar_t ch);
     void on_mouse_down(float x, float y);
-    void on_mouse_move(float x, float y);
-    void on_mouse_up(float x, float y);
     void reload_from_disk();
     void apply_overlay_state();
     void render(island::ui::Renderer& renderer, float dpi);
@@ -371,7 +364,6 @@ private:
     void on_frame();
     float monitor_width_dip() const;
 
-    void set_edit_mode(bool edit);
     void toggle_mode();
     void update_app_bar();
     void remove_app_bar();
@@ -469,14 +461,6 @@ private:
 
     void update_hit_region();
     island::ui::RectF overlay_panel_rect(const island::shell::SurfaceLayout& surface);
-    void render_edit_slots(island::ui::Renderer& renderer,
-                           const island::shell::SurfaceLayout& surface,
-                           const island::components::ViewStyle& style);
-    island::ui::RectF edit_toolbar_rect(const island::shell::SurfaceLayout& surface) const;
-    void render_edit_toolbar(island::ui::Renderer& renderer,
-                             const island::shell::SurfaceLayout& surface,
-                             const island::components::ViewStyle& style);
-    void handle_edit_toolbar_click(float x, float y);
     std::wstring slot_title(const std::string& id) const;
     void normalize_layout_order(island::core::Layout& layout) const;
     void settings_after_layout(bool bar_changed);
@@ -643,9 +627,7 @@ private:
     std::vector<ComponentEntry> components_;
     std::string focused_id_;
     std::string settings_selected_slot_;
-    std::vector<std::pair<std::string, island::ui::RectF>> edit_toolbar_hits_;
 
-    bool edit_mode_ = false;
     bool notification_active_ = false;
     uint64_t notification_until_ms_ = 0;
     std::wstring notification_title_;
@@ -712,17 +694,6 @@ private:
     std::vector<LauncherMenuItemHit> launcher_menu_hits_;
     island::ui::RectF launcher_clear_rect_{};
     bool launcher_clear_valid_ = false;
-
-    enum class DragMode {
-        None,
-        Move,
-        Resize,
-    };
-    DragMode drag_mode_ = DragMode::None;
-    std::size_t drag_slot_ = 0;
-    island::ui::PointF drag_start_{};
-    island::core::LayoutSlot drag_initial_;
-    island::ui::RectF drag_initial_rect_{};
 
     island::shell::SurfaceAnimator animator_;
     bool animator_ready_ = false;
@@ -893,8 +864,6 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
         }
     };
     callbacks.mouse_down = [this](float x, float y) { on_mouse_down(x, y); };
-    callbacks.mouse_move = [this](float x, float y) { on_mouse_move(x, y); };
-    callbacks.mouse_up = [this](float x, float y) { on_mouse_up(x, y); };
     callbacks.tick = [this] { on_frame(); };
     callbacks.message = [this](UINT message, WPARAM wparam, LPARAM lparam) {
         on_message(message, wparam, lparam);
@@ -967,9 +936,6 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
 
     if (options_.show_notification) {
         show_notification(L"dynamic-island", L"Sample notification from dynamic-island", 60000);
-    }
-    if (options_.start_edit) {
-        set_edit_mode(true);
     }
     if (options_.start_control_panel) {
         open_control_panel();
@@ -1227,11 +1193,6 @@ island::shell::SurfaceInput App::make_surface_input() {
     }
     if (is_island_like(settings_.mode)) {
         input.content_width = row_content_width();
-        if (edit_mode_) {
-            // Edit mode shows the packed row with room for the selection outline and resize
-            // handles.
-            input.content_width = std::max(row_content_width() + 24.0f, 620.0f);
-        }
     }
     input.notes = notes_open_;
     input.island_radius = effective_theme_.radius.island;
@@ -1310,8 +1271,7 @@ void App::update_window_geometry(const island::shell::SurfaceLayout& surface) {
         return;
     }
     const float scale = dpi_ / 96.0f;
-    const float extra = (settings_.performance_overlay ? kOverlayExtraHeight : 0.0f) +
-                        (edit_mode_ ? kEditToolbarExtraHeight : 0.0f);
+    const float extra = settings_.performance_overlay ? kOverlayExtraHeight : 0.0f;
     const int width_px = std::max(1, static_cast<int>(std::lround(surface.width * scale)));
     const int height_px =
         std::max(1, static_cast<int>(std::lround((surface.height + extra) * scale)));
@@ -1793,25 +1753,6 @@ void App::apply_overlay_state() {
     refresh_surface(false);
 }
 
-void App::set_edit_mode(bool edit) {
-    if (edit_mode_ == edit) {
-        return;
-    }
-    edit_mode_ = edit;
-    drag_mode_ = DragMode::None;
-    if (edit_mode_) {
-        notes_open_ = false;
-        notification_active_ = false;
-        if (launcher_open_) {
-            close_launcher();
-        }
-    } else {
-        focused_id_.clear();
-    }
-    refresh_surface(true);
-    request_settings_redraw();
-}
-
 void App::toggle_mode() {
     switch (settings_.mode) {
     case island::core::AppMode::Island:
@@ -1825,8 +1766,6 @@ void App::toggle_mode() {
         settings_.mode = island::core::AppMode::Island;
         break;
     }
-    edit_mode_ = false;
-    drag_mode_ = DragMode::None;
     notes_open_ = false;
     focused_id_.clear();
     settings_selected_slot_.clear();
@@ -1911,9 +1850,6 @@ void App::show_notification(const std::wstring& title, const std::wstring& body,
     notification_active_ = true;
     notes_open_ = false;
     notification_until_ms_ = GetTickCount64() + static_cast<uint64_t>(std::max(1, duration_ms));
-    if (edit_mode_) {
-        edit_mode_ = false;
-    }
     refresh_surface(true);
 }
 
@@ -2783,9 +2719,6 @@ void App::update_hit_region() {
     if (surface.show_notification) {
         add(surface.notification);
     }
-    if (edit_mode_) {
-        add(edit_toolbar_rect(surface));
-    }
     if (settings_.performance_overlay) {
         add(overlay_panel_rect(surface));
     }
@@ -2839,16 +2772,8 @@ island::ui::RectF App::overlay_panel_rect(const island::shell::SurfaceLayout& su
     const float panel_width = std::clamp(text_width + 24.0f, 120.0f, std::min(360.0f, max_width));
     float panel_left = is_island_like(settings_.mode) ? surface.main.left + 8.0f : 8.0f;
     panel_left = std::clamp(panel_left, 8.0f, std::max(8.0f, surface.width - 8.0f - panel_width));
-    const float top = surface.height + 6.0f + (edit_mode_ ? kEditToolbarExtraHeight : 0.0f);
-    return island::ui::RectF{panel_left, top, panel_left + panel_width, top + 42.0f};
-}
-
-island::ui::RectF App::edit_toolbar_rect(const island::shell::SurfaceLayout& surface) const {
-    const float width = std::clamp(surface.width - 16.0f, 600.0f, 780.0f);
-    float left = is_island_like(settings_.mode) ? surface.main.left + 8.0f : 8.0f;
-    left = std::clamp(left, 8.0f, std::max(8.0f, surface.width - 8.0f - width));
     const float top = surface.height + 6.0f;
-    return island::ui::RectF{left, top, left + width, top + kEditToolbarHeight};
+    return island::ui::RectF{panel_left, top, panel_left + panel_width, top + 42.0f};
 }
 
 std::wstring App::slot_title(const std::string& id) const {
@@ -3085,274 +3010,6 @@ void App::render_layout_preview(island::ui::Renderer& renderer, const island::ui
     }
     if (scaled) {
         renderer.pop_frame_effect();
-    }
-}
-
-void App::render_edit_slots(island::ui::Renderer& renderer,
-                            const island::shell::SurfaceLayout& surface,
-                            const island::components::ViewStyle& style) {
-    const island::core::Layout& layout = layout_for(settings_.mode);
-    const float exponent = effective_theme_.squircle_exponent;
-    const island::core::ColorSet& colors = effective_theme_.colors(dark_variant_);
-    // Edit mode draws the same packed row as normal mode, so every element sits where the
-    // surface places it. Dragging reorders that row; resizing raises the minimum width.
-    const auto items = row_slots(surface, &renderer);
-    for (const RowSlot& item : items) {
-        const island::core::LayoutSlot* slot = island::core::find_slot(layout, item.id);
-        if (slot == nullptr) {
-            continue;
-        }
-        const island::ui::RectF rect = item.rect;
-        const bool selected = item.id == focused_id_;
-        if (item.separator) {
-            if (selected) {
-                renderer.fill_squircle(rect, effective_theme_.radius.control, exponent,
-                                       with_alpha(colors.accent, 0.24f));
-            }
-            const float cx = rect.center().x;
-            renderer.fill_squircle(island::ui::RectF{cx - 1.0f, rect.center().y - 8.0f, cx + 1.0f,
-                                                     rect.center().y + 8.0f},
-                                   1.0f, exponent,
-                                   selected ? colors.accent : with_alpha(colors.text, 0.55f));
-            continue;
-        }
-        island::components::Component* c = component(slot->id);
-        if (c == nullptr || !settings_.component_enabled(slot->id)) {
-            continue;
-        }
-        renderer.fill_squircle(rect, effective_theme_.radius.control, exponent,
-                               selected ? with_alpha(colors.accent, 0.20f)
-                                        : with_alpha(colors.separator, 0.18f));
-        if (selected) {
-            const float t = 2.0f;
-            const island::ui::RectF outer = rect.inset(-3.0f);
-            renderer.fill_squircle(
-                island::ui::RectF{outer.left, outer.top, outer.right, outer.top + t},
-                effective_theme_.radius.control, exponent, with_alpha(colors.accent, 0.95f));
-            renderer.fill_squircle(
-                island::ui::RectF{outer.left, outer.bottom - t, outer.right, outer.bottom},
-                effective_theme_.radius.control, exponent, with_alpha(colors.accent, 0.95f));
-            renderer.fill_squircle(
-                island::ui::RectF{outer.left, outer.top, outer.left + t, outer.bottom},
-                effective_theme_.radius.control, exponent, with_alpha(colors.accent, 0.95f));
-            renderer.fill_squircle(
-                island::ui::RectF{outer.right - t, outer.top, outer.right, outer.bottom},
-                effective_theme_.radius.control, exponent, with_alpha(colors.accent, 0.95f));
-        }
-        island::components::ViewStyle item_style = style;
-        item_style.icon_only = slot->icon_only;
-        item_style.icon_size = layout.icon_size;
-        item_style.text_size = layout.text_size;
-        c->render(renderer, rect, item_style);
-        // Resize handle at the lower right corner.
-        if (!slot->separator) {
-            const float handle = 8.0f;
-            const island::ui::RectF corner{rect.right - handle - 2.0f, rect.bottom - handle - 2.0f,
-                                           rect.right - 2.0f, rect.bottom - 2.0f};
-            renderer.fill_squircle(corner, 2.0f, exponent,
-                                   selected ? colors.accent : with_alpha(colors.accent, 0.85f));
-        }
-    }
-    // Drop indicator: an accent bar at the dragged element's edge.
-    if (edit_mode_ && drag_mode_ == DragMode::Move) {
-        for (const RowSlot& item : items) {
-            if (item.id != focused_id_) {
-                continue;
-            }
-            const float x = std::clamp(item.rect.left - 5.0f, 4.0f, surface.width - 4.0f);
-            renderer.fill_squircle(island::ui::RectF{x - 1.5f, surface.main.top + 2.0f, x + 1.5f,
-                                                     surface.main.bottom - 2.0f},
-                                   1.5f, exponent, colors.accent);
-            break;
-        }
-    }
-}
-
-void App::render_edit_toolbar(island::ui::Renderer& renderer,
-                              const island::shell::SurfaceLayout& surface,
-                              const island::components::ViewStyle& style) {
-    (void)style;
-    edit_toolbar_hits_.clear();
-    const island::ui::RectF bar = edit_toolbar_rect(surface);
-    const island::core::ColorSet& colors = effective_theme_.colors(dark_variant_);
-    const float exponent = effective_theme_.squircle_exponent;
-    renderer.draw_squircle_glass(bar, effective_theme_.radius.card, exponent, effective_theme_,
-                                 dark_variant_, main_surface_glass_mode());
-    const island::core::Layout& layout = layout_for(settings_.mode);
-    const island::core::LayoutSlot* selected = island::core::find_slot(layout, focused_id_);
-    const float row1_top = bar.top + 6.0f;
-    const float button_h = 24.0f;
-    float x = bar.left + 12.0f;
-    renderer.draw_text(
-        selected != nullptr ? slot_title(selected->id) : std::wstring(L"Select an element"),
-        island::ui::RectF{x, row1_top, x + 138.0f, row1_top + button_h},
-        effective_theme_.typography.caption_size, effective_theme_.typography.title_weight,
-        selected != nullptr ? colors.text : colors.text_muted);
-    x += 146.0f;
-    // Buttons record their hit rects; handle_edit_toolbar_click runs the matching command.
-    // Command order: icon, hide, width-, width+, left, right, addsep, remove.
-    auto add_button = [&](const std::string& command, const std::wstring& label, float width,
-                          bool active, bool enabled) {
-        if (x + width > bar.right - 8.0f) {
-            return;
-        }
-        const island::ui::RectF rect{x, row1_top, x + width, row1_top + button_h};
-        renderer.fill_squircle(rect, effective_theme_.radius.control, exponent,
-                               active ? with_alpha(colors.accent, enabled ? 0.88f : 0.35f)
-                                      : with_alpha(colors.surface_raised, enabled ? 0.80f : 0.30f));
-        renderer.draw_text(label, rect, effective_theme_.typography.caption_size - 1.0f,
-                           effective_theme_.typography.title_weight,
-                           active ? colors.on_tint : (enabled ? colors.text : colors.text_muted),
-                           island::ui::TextAlign::Center);
-        if (enabled) {
-            edit_toolbar_hits_.emplace_back(command, rect);
-        }
-        x += width + 5.0f;
-    };
-    const bool has_selection = selected != nullptr;
-    const bool is_separator = selected != nullptr && selected->separator;
-    add_button("icon", L"Icon only", 68.0f, has_selection && selected->icon_only,
-               has_selection && !is_separator);
-    add_button("hide", L"Hide", 48.0f, false, has_selection && !is_separator);
-    add_button("width-", L"\u2212", 26.0f, false, has_selection && !is_separator);
-    add_button("width+", L"+", 26.0f, false, has_selection && !is_separator);
-    add_button("left", L"\u2190", 28.0f, false, has_selection);
-    add_button("right", L"\u2192", 28.0f, false, has_selection);
-    add_button("addsep", L"Add separator", 88.0f, false, true);
-    add_button("remove", L"Remove", 58.0f, false, is_separator);
-
-    // Row 2: hidden elements as chips to bring them back; hint when none are hidden.
-    const float row2_top = bar.top + 36.0f;
-    float hx = bar.left + 12.0f;
-    bool any_hidden = false;
-    for (const island::core::LayoutSlot& slot : layout.slots) {
-        if (!slot.hidden) {
-            continue;
-        }
-        any_hidden = true;
-        const std::wstring title = slot_title(slot.id);
-        const float width =
-            std::clamp(renderer.measure_text(title, effective_theme_.typography.caption_size - 1.0f,
-                                             effective_theme_.typography.weight) +
-                           20.0f,
-                       44.0f, 130.0f);
-        if (hx + width > bar.right - 8.0f) {
-            break;
-        }
-        const island::ui::RectF chip{hx, row2_top, hx + width, row2_top + 22.0f};
-        renderer.fill_squircle(chip, 11.0f, exponent, with_alpha(colors.surface_raised, 0.75f));
-        renderer.draw_text(title, chip, effective_theme_.typography.caption_size - 1.0f,
-                           effective_theme_.typography.weight, colors.text,
-                           island::ui::TextAlign::Center);
-        edit_toolbar_hits_.emplace_back("show:" + slot.id, chip);
-        hx += width + 5.0f;
-    }
-    renderer.draw_text(
-        any_hidden ? std::wstring(L"Drag to move. Pull out to hide.")
-                   : std::wstring(L"Drag to move. Alt+Left/Right moves the selected element."),
-        island::ui::RectF{hx, row2_top, bar.right - 10.0f, row2_top + 22.0f},
-        effective_theme_.typography.caption_size - 2.0f, effective_theme_.typography.weight,
-        with_alpha(colors.text, 0.6f), island::ui::TextAlign::Right);
-}
-
-void App::handle_edit_toolbar_click(float x, float y) {
-    for (const auto& [command, rect] : edit_toolbar_hits_) {
-        if (!rect_contains(rect, x, y)) {
-            continue;
-        }
-        island::core::Layout& layout = layout_for(settings_.mode);
-        if (command.rfind("show:", 0) == 0) {
-            island::core::LayoutSlot* slot = island::core::find_slot(layout, command.substr(5));
-            if (slot != nullptr) {
-                slot->hidden = false;
-                settings_after_layout(false);
-            }
-            return;
-        }
-        if (command == "addsep") {
-            int index = static_cast<int>(layout.slots.size());
-            if (!focused_id_.empty()) {
-                for (std::size_t i = 0; i < layout.slots.size(); ++i) {
-                    if (layout.slots[i].id == focused_id_) {
-                        index = static_cast<int>(i) + 1;
-                        break;
-                    }
-                }
-            }
-            island::core::LayoutSlot* before = index < static_cast<int>(layout.slots.size())
-                                                   ? &layout.slots[static_cast<std::size_t>(index)]
-                                                   : nullptr;
-            const float sep_x = before != nullptr ? before->x : 0.0f;
-            const std::string id = island::core::insert_separator(
-                layout,
-                static_cast<std::size_t>(
-                    std::clamp(index, 0, static_cast<int>(layout.slots.size()))),
-                sep_x);
-            if (!id.empty()) {
-                normalize_layout_order(layout);
-                focused_id_ = id;
-                settings_selected_slot_ = id;
-                settings_after_layout(false);
-            }
-            return;
-        }
-        island::core::LayoutSlot* slot = island::core::find_slot(layout, focused_id_);
-        if (slot == nullptr) {
-            return;
-        }
-        if (command == "icon") {
-            if (!slot->separator) {
-                slot->icon_only = !slot->icon_only;
-                settings_after_layout(false);
-            }
-            return;
-        }
-        if (command == "hide") {
-            if (!slot->separator) {
-                slot->hidden = true;
-                focused_id_.clear();
-                settings_selected_slot_.clear();
-                settings_after_layout(false);
-            }
-            return;
-        }
-        if (command == "width-" || command == "width+") {
-            if (!slot->separator) {
-                const int step = command == "width+" ? 24 : -24;
-                const float next = slot->min_width + static_cast<float>(step);
-                slot->min_width = next <= 0.0f ? 0.0f : std::min(next, 240.0f);
-                settings_after_layout(false);
-            }
-            return;
-        }
-        if (command == "left" || command == "right") {
-            int index = -1;
-            for (std::size_t i = 0; i < layout.slots.size(); ++i) {
-                if (layout.slots[i].id == focused_id_) {
-                    index = static_cast<int>(i);
-                    break;
-                }
-            }
-            const int target = index + (command == "right" ? 1 : -1);
-            if (index >= 0 && island::core::move_slot_order(layout, focused_id_, target)) {
-                normalize_layout_order(layout);
-                settings_after_layout(false);
-            }
-            return;
-        }
-        if (command == "remove") {
-            const std::string id = focused_id_;
-            if (island::core::remove_separator(layout, id)) {
-                focused_id_.clear();
-                if (settings_selected_slot_ == id) {
-                    settings_selected_slot_.clear();
-                }
-                normalize_layout_order(layout);
-                settings_after_layout(false);
-            }
-            return;
-        }
-        return;
     }
 }
 
@@ -3900,10 +3557,8 @@ void App::render(island::ui::Renderer& renderer, float dpi) {
 
     // Every mode shows the same one line of components: the bar across the full width,
     // the island and pill inside the pill shape. Items are packed to their content width
-    // with equal gaps (edit mode shows the layout slots instead).
-    if (edit_mode_) {
-        render_edit_slots(renderer, surface, style);
-    } else {
+    // with equal gaps. Layout editing lives in Settings > Menu bar (D-046).
+    {
         const island::core::Layout& layout = layout_for(settings_.mode);
         for (const RowSlot& item : row_slots(surface)) {
             if (item.separator) {
@@ -3923,9 +3578,6 @@ void App::render(island::ui::Renderer& renderer, float dpi) {
             item_style.text_size = layout.text_size;
             item.component->render(renderer, item.rect, item_style);
         }
-    }
-    if (edit_mode_) {
-        render_edit_toolbar(renderer, surface, style);
     }
     if (surface.show_notification) {
         switch (card_kind()) {
@@ -3961,58 +3613,6 @@ void App::render(island::ui::Renderer& renderer, float dpi) {
 }
 
 void App::on_key(UINT vk) {
-    if (edit_mode_) {
-        // Edit mode keys: Alt+Left/Right reorder, H hides, I toggles icon-only, Delete removes
-        // a selected separator, Esc/E leaves edit mode, M switches mode.
-        const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
-        island::core::Layout& layout = layout_for(settings_.mode);
-        if (alt && (vk == VK_LEFT || vk == VK_RIGHT) && !focused_id_.empty()) {
-            int index = -1;
-            for (std::size_t i = 0; i < layout.slots.size(); ++i) {
-                if (layout.slots[i].id == focused_id_) {
-                    index = static_cast<int>(i);
-                    break;
-                }
-            }
-            const int target = index + (vk == VK_RIGHT ? 1 : -1);
-            if (index >= 0 && island::core::move_slot_order(layout, focused_id_, target)) {
-                normalize_layout_order(layout);
-                settings_after_layout(false);
-            }
-            return;
-        }
-        island::core::LayoutSlot* selected = island::core::find_slot(layout, focused_id_);
-        if (selected != nullptr && (vk == 'H' || vk == 'I' || vk == VK_DELETE)) {
-            if (vk == 'H' && !selected->separator) {
-                selected->hidden = true;
-                focused_id_.clear();
-                settings_selected_slot_.clear();
-                settings_after_layout(false);
-            } else if (vk == 'I' && !selected->separator) {
-                selected->icon_only = !selected->icon_only;
-                settings_after_layout(false);
-            } else if (vk == VK_DELETE && selected->separator) {
-                const std::string id = focused_id_;
-                if (island::core::remove_separator(layout, id)) {
-                    focused_id_.clear();
-                    if (settings_selected_slot_ == id) {
-                        settings_selected_slot_.clear();
-                    }
-                    normalize_layout_order(layout);
-                    settings_after_layout(false);
-                }
-            }
-            return;
-        }
-        if (vk == 'E' || vk == VK_ESCAPE) {
-            set_edit_mode(false);
-            return;
-        }
-        if (vk == 'M') {
-            toggle_mode();
-            return;
-        }
-    }
     if (notes_open_) {
         if (vk == VK_ESCAPE) {
             close_notes();
@@ -4023,13 +3623,13 @@ void App::on_key(UINT vk) {
     if (!focused_id_.empty()) {
         // Components are mouse only. A clicked component keeps key input (timer keys, note
         // typing) until focus is cleared; no keyboard activation or focus cycling. Global
-        // keys `M` and `E` still work and clear focus first.
+        // key `M` still works and clears focus first.
         if (vk == VK_ESCAPE) {
             focused_id_.clear();
             window_->request_redraw();
             return;
         }
-        if (vk != 'M' && vk != 'E') {
+        if (vk != 'M') {
             return; // other keys reach components through WM_CHAR
         }
         focused_id_.clear();
@@ -4037,9 +3637,7 @@ void App::on_key(UINT vk) {
 
     switch (vk) {
     case VK_ESCAPE:
-        if (edit_mode_) {
-            set_edit_mode(false);
-        } else if (notification_active_) {
+        if (notification_active_) {
             hide_notification();
         } else {
             window_->quit();
@@ -4047,9 +3645,6 @@ void App::on_key(UINT vk) {
         break;
     case 'M':
         toggle_mode();
-        break;
-    case 'E':
-        set_edit_mode(!edit_mode_);
         break;
     default:
         break;
@@ -4087,42 +3682,6 @@ void App::on_mouse_down(float x, float y) {
     launcher_dismissed_by_click_ = false;
     const bool flyout_dismissed = control_panel_dismissed_by_click_;
     control_panel_dismissed_by_click_ = false;
-    if (edit_mode_) {
-        if (rect_contains(edit_toolbar_rect(surface), x, y)) {
-            handle_edit_toolbar_click(x, y);
-            return;
-        }
-        island::core::Layout& layout = layout_for(settings_.mode);
-        for (const RowSlot& item : row_slots(surface)) {
-            if (!rect_contains(item.rect, x, y)) {
-                continue;
-            }
-            std::size_t index = layout.slots.size();
-            for (std::size_t i = 0; i < layout.slots.size(); ++i) {
-                if (layout.slots[i].id == item.id) {
-                    index = i;
-                    break;
-                }
-            }
-            if (index >= layout.slots.size()) {
-                continue;
-            }
-            const island::core::LayoutSlot& slot = layout.slots[index];
-            const bool corner =
-                !slot.separator && x >= item.rect.right - 14.0f && y >= item.rect.bottom - 14.0f;
-            drag_mode_ = corner ? DragMode::Resize : DragMode::Move;
-            drag_slot_ = index;
-            drag_start_ = island::ui::PointF{x, y};
-            drag_initial_ = slot;
-            drag_initial_rect_ = item.rect;
-            focused_id_ = slot.id;
-            settings_selected_slot_ = slot.id;
-            request_settings_redraw();
-            window_->request_redraw();
-            return;
-        }
-        return;
-    }
     for (const RowSlot& item : row_slots(surface)) {
         if (!rect_contains(item.rect, x, y)) {
             continue;
@@ -4169,199 +3728,6 @@ void App::on_mouse_down(float x, float y) {
         focused_id_.clear();
         window_->request_redraw();
     }
-}
-
-void App::on_mouse_move(float x, float y) {
-    (void)y;
-    if (drag_mode_ == DragMode::None || window_ == nullptr) {
-        return;
-    }
-    island::core::Layout& layout = layout_for(settings_.mode);
-    if (drag_slot_ >= layout.slots.size()) {
-        return;
-    }
-    const island::shell::SurfaceLayout& surface = animator_.current();
-    const float dx = x - drag_start_.x;
-    if (drag_mode_ == DragMode::Move) {
-        // Reorder the dragged element when its center passes a neighbour's center.
-        auto visible = [&](const island::core::LayoutSlot& slot) {
-            if (slot.hidden) {
-                return false;
-            }
-            if (slot.separator) {
-                return true;
-            }
-            return settings_.component_enabled(slot.id) && component(slot.id) != nullptr;
-        };
-        std::vector<island::core::LayoutSlot> ordered;
-        for (const island::core::LayoutSlot& slot : layout.slots) {
-            if (visible(slot)) {
-                ordered.push_back(slot);
-            }
-        }
-        int from = -1;
-        for (std::size_t i = 0; i < ordered.size(); ++i) {
-            if (ordered[i].id == focused_id_) {
-                from = static_cast<int>(i);
-                break;
-            }
-        }
-        if (from < 0) {
-            return;
-        }
-        const float center = drag_initial_rect_.center().x + dx;
-        const auto items = row_slots(surface);
-        auto item_mid = [&](const std::string& id, float fallback) {
-            for (const RowSlot& item : items) {
-                if (item.id == id) {
-                    return item.rect.center().x;
-                }
-            }
-            return fallback;
-        };
-        auto write_back = [&](const std::vector<island::core::LayoutSlot>& list) {
-            std::size_t next = 0;
-            for (island::core::LayoutSlot& slot : layout.slots) {
-                if (visible(slot)) {
-                    slot = list[next++];
-                }
-            }
-        };
-        const bool split = !is_island_like(settings_.mode) && layout.row_align == "left";
-        if (split) {
-            // Bar with left alignment: the left half holds the left group, the right half the
-            // right-anchored group. Crossing the middle moves the element to the other group.
-            const bool target_right = center > surface.width * 0.5f;
-            if (ordered[static_cast<std::size_t>(from)].anchor_right != target_right) {
-                for (island::core::LayoutSlot& slot : layout.slots) {
-                    if (slot.id == focused_id_) {
-                        slot.anchor_right = target_right;
-                    }
-                }
-                ordered.clear();
-                for (const island::core::LayoutSlot& slot : layout.slots) {
-                    if (visible(slot)) {
-                        ordered.push_back(slot);
-                    }
-                }
-            }
-            // Visual left-to-right order: left group in order, anchored group reversed.
-            std::vector<island::core::LayoutSlot> visual;
-            for (const island::core::LayoutSlot& slot : ordered) {
-                if (!slot.anchor_right) {
-                    visual.push_back(slot);
-                }
-            }
-            for (auto it = ordered.rbegin(); it != ordered.rend(); ++it) {
-                if (it->anchor_right) {
-                    visual.push_back(*it);
-                }
-            }
-            int vfrom = -1;
-            for (std::size_t i = 0; i < visual.size(); ++i) {
-                if (visual[i].id == focused_id_) {
-                    vfrom = static_cast<int>(i);
-                    break;
-                }
-            }
-            if (vfrom < 0) {
-                return;
-            }
-            const island::core::LayoutSlot dragged = visual[static_cast<std::size_t>(vfrom)];
-            // Live rects reflect the current groups; compare against the remaining items.
-            const auto current_items = row_slots(surface);
-            auto live_mid = [&](const std::string& id, float fallback) {
-                for (const RowSlot& item : current_items) {
-                    if (item.id == id) {
-                        return item.rect.center().x;
-                    }
-                }
-                return fallback;
-            };
-            visual.erase(visual.begin() + vfrom);
-            int insert = static_cast<int>(visual.size());
-            for (int i = 0; i < static_cast<int>(visual.size()); ++i) {
-                if (center < live_mid(visual[static_cast<std::size_t>(i)].id, center + 1.0f)) {
-                    insert = i;
-                    break;
-                }
-            }
-            visual.insert(visual.begin() + std::clamp(insert, 0, static_cast<int>(visual.size())),
-                          dragged);
-            std::vector<island::core::LayoutSlot> lefts;
-            std::vector<island::core::LayoutSlot> rights; // visual order, rightmost first
-            for (const island::core::LayoutSlot& slot : visual) {
-                if (slot.anchor_right) {
-                    rights.push_back(slot);
-                } else {
-                    lefts.push_back(slot);
-                }
-            }
-            std::reverse(rights.begin(), rights.end());
-            std::size_t li = 0;
-            std::size_t ri = 0;
-            for (island::core::LayoutSlot& slot : layout.slots) {
-                if (!visible(slot)) {
-                    continue;
-                }
-                if (slot.anchor_right) {
-                    if (ri < rights.size()) {
-                        slot = rights[ri++];
-                    }
-                } else if (li < lefts.size()) {
-                    slot = lefts[li++];
-                }
-            }
-            normalize_layout_order(layout);
-            refresh_surface(false);
-        } else {
-            int insert = static_cast<int>(ordered.size()) - 1;
-            int position = 0;
-            for (int i = 0; i < static_cast<int>(ordered.size()); ++i) {
-                if (i == from) {
-                    continue;
-                }
-                if (center < item_mid(ordered[static_cast<std::size_t>(i)].id, center + 1.0f)) {
-                    insert = position;
-                    break;
-                }
-                ++position;
-            }
-            if (insert != from) {
-                island::core::LayoutSlot dragged = ordered[static_cast<std::size_t>(from)];
-                ordered.erase(ordered.begin() + from);
-                ordered.insert(ordered.begin() +
-                                   std::clamp(insert, 0, static_cast<int>(ordered.size())),
-                               dragged);
-                write_back(ordered);
-                normalize_layout_order(layout);
-                refresh_surface(false);
-            }
-        }
-    } else {
-        // Resize raises or lowers the minimum width of the element (8 DIP steps, 24 to 240).
-        const float base = std::max(drag_initial_.min_width, drag_initial_rect_.width());
-        const float next = std::clamp(std::round((base + dx) / 8.0f) * 8.0f, 24.0f, 240.0f);
-        if (std::fabs(layout.slots[drag_slot_].min_width - next) > 0.5f) {
-            layout.slots[drag_slot_].min_width = next;
-            normalize_layout_order(layout);
-            refresh_surface(false);
-        }
-    }
-}
-
-void App::on_mouse_up(float x, float y) {
-    (void)x;
-    (void)y;
-    if (drag_mode_ == DragMode::None) {
-        return;
-    }
-    drag_mode_ = DragMode::None;
-    // The row order already follows the drag; save it and refresh the packed line.
-    normalize_layout_order(layout_for(settings_.mode));
-    save_layout(settings_.mode);
-    refresh_surface(false);
-    request_settings_redraw();
 }
 
 void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
@@ -4594,8 +3960,6 @@ void App::change_mode(island::core::AppMode mode) {
         return;
     }
     settings_.mode = mode;
-    edit_mode_ = false;
-    drag_mode_ = DragMode::None;
     notes_open_ = false;
     focused_id_.clear();
     settings_selected_slot_.clear();
@@ -5359,6 +4723,22 @@ island::app::SettingsActions App::make_settings_actions() {
         save_settings();
         apply_live_settings(previous);
     };
+    actions.set_autostart = [this](bool on) {
+        if (settings_.autostart == on) {
+            return;
+        }
+        if (!options_.no_autostart) {
+            std::string error;
+            if (!island::platform::set_autostart(on, error)) {
+                spdlog::error("autostart update failed: {}", error);
+                request_settings_redraw();
+                return;
+            }
+        }
+        settings_.autostart = on;
+        save_settings();
+        request_settings_redraw();
+    };
     actions.profile_switch = [this](const std::string& name) {
         const island::core::ProfileResult result =
             island::core::switch_profile(paths_.data_dir, name);
@@ -5402,14 +4782,31 @@ island::app::SettingsActions App::make_settings_actions() {
             request_settings_redraw();
             return;
         }
-        if (name == settings_.active_profile) {
-            profile_message_ = L"Switch to another profile before deleting this one.";
-            request_settings_redraw();
+        const std::wstring question = L"Delete the profile '" + to_wide(name) + L"'?";
+        if (MessageBoxW(settings_hwnd_, question.c_str(), L"Delete profile",
+                        MB_YESNO | MB_ICONQUESTION) != IDYES) {
             return;
+        }
+        bool switched = false;
+        if (name == settings_.active_profile) {
+            // The active profile cannot be deleted in place: switch to the default profile
+            // first and remove the old one after the snapshot.
+            const island::core::ProfileResult sw =
+                island::core::switch_profile(paths_.data_dir, "default");
+            if (!sw.ok) {
+                profile_message_ = to_wide(sw.error);
+                request_settings_redraw();
+                return;
+            }
+            switched = true;
         }
         const island::core::ProfileResult result =
             island::core::delete_profile(paths_.data_dir, name);
         profile_message_ = result.ok ? std::wstring() : to_wide(result.error);
+        if (switched) {
+            reload_from_disk();
+            settings_ui_.set_pane(settings_.last_pane);
+        }
         request_settings_redraw();
     };
     actions.export_profile = [this] {
@@ -5557,43 +4954,132 @@ island::app::SettingsActions App::make_settings_actions() {
             return;
         }
         settings_selected_slot_ = id;
-        if (edit_mode_ && island::core::find_slot(layout_for(settings_.mode), id) != nullptr) {
-            focused_id_ = id;
-            if (window_ != nullptr) {
-                window_->request_redraw();
-            }
-        }
         request_settings_redraw();
     };
     actions.preview_reorder = [this](const std::string& id, const std::string& neighbor,
-                                     bool place_after) {
+                                     bool place_after, float pointer_fraction) {
         island::core::Layout& layout = layout_for(settings_.mode);
-        int from_index = -1;
-        int neighbor_index = -1;
-        for (std::size_t i = 0; i < layout.slots.size(); ++i) {
-            if (layout.slots[i].id == id) {
-                from_index = static_cast<int>(i);
-            }
-            if (layout.slots[i].id == neighbor) {
-                neighbor_index = static_cast<int>(i);
-            }
-        }
-        if (from_index < 0 || neighbor_index < 0 || from_index == neighbor_index) {
+        const island::core::LayoutSlot* dragged = island::core::find_slot(layout, id);
+        const island::core::LayoutSlot* target = island::core::find_slot(layout, neighbor);
+        if (dragged == nullptr || target == nullptr || id == neighbor) {
             return;
         }
-        int target_index = neighbor_index + (place_after ? 1 : 0);
-        if (from_index < target_index) {
-            --target_index;
-        }
-        target_index = std::clamp(target_index, 0, static_cast<int>(layout.slots.size()) - 1);
-        if (target_index == from_index) {
-            return;
-        }
-        if (island::core::move_slot_order(layout, id, target_index)) {
+        auto visible = [&](const island::core::LayoutSlot& slot) {
+            if (slot.hidden) {
+                return false;
+            }
+            if (slot.separator) {
+                return true;
+            }
+            return settings_.component_enabled(slot.id) && component(slot.id) != nullptr;
+        };
+        auto finish = [&]() {
             normalize_layout_order(layout);
             settings_selected_slot_ = id;
             settings_after_layout(false);
+        };
+        const bool split =
+            settings_.mode == island::core::AppMode::Bar && layout.row_align == "left";
+        if (!split) {
+            int from_index = -1;
+            int neighbor_index = -1;
+            for (std::size_t i = 0; i < layout.slots.size(); ++i) {
+                if (layout.slots[i].id == id) {
+                    from_index = static_cast<int>(i);
+                }
+                if (layout.slots[i].id == neighbor) {
+                    neighbor_index = static_cast<int>(i);
+                }
+            }
+            if (from_index < 0 || neighbor_index < 0 || from_index == neighbor_index) {
+                return;
+            }
+            int target_index = neighbor_index + (place_after ? 1 : 0);
+            if (from_index < target_index) {
+                --target_index;
+            }
+            target_index = std::clamp(target_index, 0, static_cast<int>(layout.slots.size()) - 1);
+            if (target_index == from_index) {
+                return;
+            }
+            if (island::core::move_slot_order(layout, id, target_index)) {
+                finish();
+            }
+            return;
         }
+        // Bar with left alignment: the left half holds the left group, the right half the
+        // right-anchored group. Dragging across the middle moves the element to that group.
+        const bool target_right = pointer_fraction > 0.5f;
+        for (island::core::LayoutSlot& slot : layout.slots) {
+            if (slot.id == id) {
+                slot.anchor_right = target_right;
+            }
+        }
+        // Displayed left-to-right order: left group in slot order, right group reversed
+        // (the right group is stored rightmost first).
+        std::vector<std::string> visual;
+        for (const island::core::LayoutSlot& slot : layout.slots) {
+            if (!slot.anchor_right && visible(slot)) {
+                visual.push_back(slot.id);
+            }
+        }
+        for (auto it = layout.slots.rbegin(); it != layout.slots.rend(); ++it) {
+            if (it->anchor_right && visible(*it)) {
+                visual.push_back(it->id);
+            }
+        }
+        visual.erase(std::remove(visual.begin(), visual.end(), id), visual.end());
+        auto is_right = [&](const std::string& sid) {
+            const island::core::LayoutSlot* s = island::core::find_slot(layout, sid);
+            return s != nullptr && s->anchor_right;
+        };
+        int left_count = 0;
+        for (const std::string& sid : visual) {
+            if (!is_right(sid)) {
+                ++left_count;
+            }
+        }
+        int insert = left_count;
+        const auto neighbor_it = std::find(visual.begin(), visual.end(), neighbor);
+        if (neighbor_it != visual.end() && is_right(neighbor) == target_right) {
+            const int neighbor_pos = static_cast<int>(neighbor_it - visual.begin());
+            insert = neighbor_pos + (place_after ? 1 : 0);
+        } else if (!target_right) {
+            insert = left_count; // end of the left group
+        } else {
+            insert = left_count; // start (left edge) of the right group
+        }
+        insert = std::clamp(insert, 0, static_cast<int>(visual.size()));
+        visual.insert(visual.begin() + insert, id);
+        // Copy the slots before writing, then rebuild both groups from the visual order.
+        std::vector<island::core::LayoutSlot> left_slots;
+        std::vector<island::core::LayoutSlot> right_slots; // stored rightmost first
+        for (const std::string& sid : visual) {
+            const island::core::LayoutSlot* s = island::core::find_slot(layout, sid);
+            if (s == nullptr) {
+                continue;
+            }
+            if (s->anchor_right) {
+                right_slots.insert(right_slots.begin(), *s);
+            } else {
+                left_slots.push_back(*s);
+            }
+        }
+        std::size_t li = 0;
+        std::size_t ri = 0;
+        for (island::core::LayoutSlot& slot : layout.slots) {
+            if (!visible(slot)) {
+                continue;
+            }
+            if (slot.anchor_right) {
+                if (ri < right_slots.size()) {
+                    slot = right_slots[ri++];
+                }
+            } else if (li < left_slots.size()) {
+                slot = left_slots[li++];
+            }
+        }
+        finish();
     };
     actions.preview_set_hidden = [this](const std::string& id, bool hidden) {
         island::core::Layout& layout = layout_for(settings_.mode);
@@ -5631,24 +5117,75 @@ island::app::SettingsActions App::make_settings_actions() {
     };
     actions.set_slot_order_step = [this](const std::string& id, int delta) {
         island::core::Layout& layout = layout_for(settings_.mode);
-        int index = -1;
-        for (std::size_t i = 0; i < layout.slots.size(); ++i) {
-            if (layout.slots[i].id == id) {
-                index = static_cast<int>(i);
+        const bool split =
+            settings_.mode == island::core::AppMode::Bar && layout.row_align == "left";
+        if (!split) {
+            int index = -1;
+            for (std::size_t i = 0; i < layout.slots.size(); ++i) {
+                if (layout.slots[i].id == id) {
+                    index = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (index < 0) {
+                return;
+            }
+            const int target = index + delta;
+            if (target < 0 || target >= static_cast<int>(layout.slots.size())) {
+                return;
+            }
+            if (island::core::move_slot_order(layout, id, target)) {
+                normalize_layout_order(layout);
+                settings_after_layout(false);
+            }
+            return;
+        }
+        // Left-aligned bar: move in displayed order (left group in slot order, right group
+        // reversed). Crossing the group boundary moves the element to that group.
+        std::vector<island::core::LayoutSlot> visual; // displayed left to right
+        for (const island::core::LayoutSlot& slot : layout.slots) {
+            if (!slot.anchor_right) {
+                visual.push_back(slot);
+            }
+        }
+        for (auto it = layout.slots.rbegin(); it != layout.slots.rend(); ++it) {
+            if (it->anchor_right) {
+                visual.push_back(*it);
+            }
+        }
+        int from = -1;
+        for (std::size_t i = 0; i < visual.size(); ++i) {
+            if (visual[i].id == id) {
+                from = static_cast<int>(i);
                 break;
             }
         }
-        if (index < 0) {
+        if (from < 0) {
             return;
         }
-        const int target = index + delta;
-        if (target < 0 || target >= static_cast<int>(layout.slots.size())) {
+        const int target = from + delta;
+        if (target < 0 || target >= static_cast<int>(visual.size())) {
             return;
         }
-        if (island::core::move_slot_order(layout, id, target)) {
-            normalize_layout_order(layout);
-            settings_after_layout(false);
+        const bool target_right = visual[static_cast<std::size_t>(target)].anchor_right;
+        island::core::LayoutSlot moved = visual[static_cast<std::size_t>(from)];
+        moved.anchor_right = target_right;
+        visual.erase(visual.begin() + from);
+        visual.insert(visual.begin() + target, moved);
+        std::vector<island::core::LayoutSlot> lefts;
+        std::vector<island::core::LayoutSlot> rights; // visual order, left to right
+        for (const island::core::LayoutSlot& slot : visual) {
+            if (slot.anchor_right) {
+                rights.push_back(slot);
+            } else {
+                lefts.push_back(slot);
+            }
         }
+        std::reverse(rights.begin(), rights.end());
+        layout.slots = std::move(lefts);
+        layout.slots.insert(layout.slots.end(), rights.begin(), rights.end());
+        normalize_layout_order(layout);
+        settings_after_layout(false);
     };
     actions.add_separator_after = [this](const std::string& after) {
         island::core::Layout& layout = layout_for(settings_.mode);
@@ -6252,7 +5789,6 @@ void App::apply_settings_changes(const island::core::Settings& previous) {
         redraw_all_windows();
     }
     if (settings_.mode != previous.mode) {
-        edit_mode_ = false;
         notes_open_ = false;
         focused_id_.clear();
         settings_selected_slot_.clear();

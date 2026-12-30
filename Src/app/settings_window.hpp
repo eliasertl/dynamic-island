@@ -129,6 +129,7 @@ struct SettingsActions {
         set_component_option;
     std::function<void(const std::string&, bool)> set_component_enabled;
     std::function<void(bool)> set_overlay;
+    std::function<void(bool)> set_autostart;
     std::function<void(const std::string&)> profile_switch;
     std::function<void(const std::string&)> profile_create;
     std::function<void(const std::string&, const std::string&)> profile_rename;
@@ -146,7 +147,7 @@ struct SettingsActions {
 
     // Menu bar pane and the preview strip (they edit the active mode's layout).
     std::function<void(const std::string&)> select_slot;
-    std::function<void(const std::string&, const std::string&, bool)> preview_reorder;
+    std::function<void(const std::string&, const std::string&, bool, float)> preview_reorder;
     std::function<void(const std::string&, bool)> preview_set_hidden;
     std::function<void(const std::string&, bool)> set_slot_hidden;
     std::function<void(const std::string&, bool)> set_slot_icon_only;

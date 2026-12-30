@@ -513,4 +513,82 @@ void Renderer::draw_squircle_glass(const RectF& rect, float radius, float expone
     context->PopLayer();
 }
 
+void Renderer::draw_blur_shadow(const RectF& rect, float radius, float exponent, float feather,
+                                const core::Theme& theme, bool dark_variant, core::GlassMode mode) {
+    ID2D1DeviceContext* context = device_->d2d_context();
+    if (context == nullptr || rect.width() <= 0.0f || rect.height() <= 0.0f) {
+        return;
+    }
+    const core::ColorSet& colors = theme.colors(dark_variant);
+    if (mode == core::GlassMode::Off || backdrop_ == nullptr) {
+        fill_squircle(rect, radius, exponent, colors.surface);
+        if (mode != core::GlassMode::Off) {
+            fill_squircle(rect, radius, exponent, glass_tint_color(theme.glass, colors));
+        }
+        return;
+    }
+    if (blur_effect_ == nullptr) {
+        if (SUCCEEDED(context->CreateEffect(CLSID_D2D1GaussianBlur, &blur_effect_)) &&
+            blur_effect_ != nullptr) {
+            blur_effect_.As(&blur_image_);
+        }
+    }
+    if (blur_effect_ == nullptr || blur_image_ == nullptr) {
+        fill_squircle(rect, radius, exponent, colors.surface);
+        return;
+    }
+    blur_effect_->SetInput(0, backdrop_.Get());
+    blur_effect_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
+                           std::max(0.1f, theme.glass.blur_radius * 0.5f));
+    blur_effect_->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
+                           D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED);
+    const float pad_dip =
+        static_cast<float>(backdrop_pad_px_) * 96.0f / std::max(1.0f, backdrop_dpi_);
+    const D2D1_POINT_2F image_offset = D2D1::Point2F(-pad_dip, -pad_dip);
+    const float width = rect.width();
+    const float height = rect.height();
+    const float fade = std::clamp(feather, 0.5f, std::min(width, height) * 0.5f - 0.01f);
+    // One white-to-transparent linear gradient per axis, both mapped from unit space to the
+    // rect. Two nested opacity layers multiply the fades, so all four edges fade softly.
+    auto make_mask = [&](bool horizontal) {
+        const float fraction = fade / (horizontal ? width : height);
+        const D2D1_GRADIENT_STOP stops[4] = {
+            {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+            {fraction, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)},
+            {1.0f - fraction, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)},
+            {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)}};
+        Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> collection;
+        context->CreateGradientStopCollection(stops, 4, &collection);
+        Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> mask;
+        if (collection != nullptr) {
+            const D2D1_POINT_2F start = D2D1::Point2F(0.0f, 0.0f);
+            const D2D1_POINT_2F end =
+                horizontal ? D2D1::Point2F(1.0f, 0.0f) : D2D1::Point2F(0.0f, 1.0f);
+            context->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(start, end),
+                                               collection.Get(), &mask);
+        }
+        return mask;
+    };
+    const auto horizontal = make_mask(true);
+    const auto vertical = make_mask(false);
+    if (horizontal == nullptr || vertical == nullptr) {
+        fill_squircle(rect, radius, exponent, colors.surface);
+        return;
+    }
+    const D2D1_MATRIX_3X2_F mask_transform =
+        D2D1::Matrix3x2F::Scale(width, height) * D2D1::Matrix3x2F::Translation(rect.left, rect.top);
+    const D2D1_RECT_F bounds = D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom);
+    const D2D1_LAYER_PARAMETERS1 horizontal_layer =
+        D2D1::LayerParameters1(bounds, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, mask_transform,
+                               1.0f, horizontal.Get(), D2D1_LAYER_OPTIONS1_NONE);
+    const D2D1_LAYER_PARAMETERS1 vertical_layer =
+        D2D1::LayerParameters1(bounds, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, mask_transform,
+                               1.0f, vertical.Get(), D2D1_LAYER_OPTIONS1_NONE);
+    context->PushLayer(&horizontal_layer, nullptr);
+    context->PushLayer(&vertical_layer, nullptr);
+    context->DrawImage(blur_image_.Get(), image_offset);
+    context->PopLayer();
+    context->PopLayer();
+}
+
 } // namespace island::ui
