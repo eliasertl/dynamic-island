@@ -15,7 +15,7 @@ inline constexpr float kIslandContentPad = 8.0f; // space after the last slot in
 // One-line row packing in DIPs, shared by every mode.
 inline constexpr float kRowGap = 4.0f;
 inline constexpr float kRowSidePad = 8.0f;
-inline constexpr float kRowHeight = 22.0f;
+inline constexpr float kRowHeight = 24.0f;
 
 // Bar geometry in DIPs (full width, 28 high, flush with the top edge).
 inline constexpr float kBarHeight = 28.0f;

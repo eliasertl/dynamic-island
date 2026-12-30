@@ -30,7 +30,8 @@ SurfaceLayout collapsed_card_start(const SurfaceLayout& target) {
     SurfaceLayout start = target;
     start.show_notification = false;
     start.notification.bottom = start.notification.top;
-    start.height = start.main.height();
+    // Bar padding sits above and below main, so the closed height is the full line height.
+    start.height = start.main.bottom + start.main.top;
     return start;
 }
 

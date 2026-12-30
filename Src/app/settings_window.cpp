@@ -70,7 +70,6 @@ constexpr float kTrayHeight = 72.0f;
 constexpr float kPreviewMargin = 16.0f;
 constexpr float kLabelColumn = 296.0f;
 constexpr float kRowHeight = 44.0f;
-constexpr float kGap = 8.0f;
 
 /// Thin 2 DIP focus frame around a control (drawn after the control content, outline only).
 void draw_focus_frame(island::ui::Renderer& renderer, const island::ui::RectF& rect,
@@ -199,17 +198,14 @@ void SettingsWindow::commit_edit() {
 }
 
 void SettingsWindow::add_hit(const island::ui::RectF& rect, std::function<void()> action) {
-    if (rect.bottom < content_top_ || rect.top > content_bottom_) {
+    // Preview controls live above the scrolling content and are not clipped by its bounds.
+    if (!in_preview_ && (rect.bottom < content_top_ || rect.top > content_bottom_)) {
         return;
     }
     Hit hit;
     hit.rect = rect;
     hit.action = std::move(action);
     hits_.push_back(std::move(hit));
-}
-
-void SettingsWindow::add_focus_hit(const island::ui::RectF& rect, std::function<void()> action) {
-    add_hit(rect, std::move(action));
 }
 
 void SettingsWindow::draw_button(RenderCtx& ctx, float x, float y, float width,
@@ -495,16 +491,21 @@ void SettingsWindow::render_tabs(RenderCtx& ctx) {
                             active ? ctx.colors.on_tint : with_alpha(ctx.colors.text, 0.85f),
                             island::ui::TextAlign::Center);
             const std::string target = names[i];
-            Hit hit;
-            hit.rect = rect;
-            hit.action = [this, target] {
-                if (actions_.set_pane) {
-                    actions_.set_pane(target);
-                } else {
-                    set_pane(target);
-                }
-            };
-            hits_.push_back(std::move(hit));
+            // Clip the tab hit to the visible strip so it never covers the scroll arrows.
+            const float hit_left = std::max(rect.left, view_left);
+            const float hit_right = std::min(rect.right, view_right);
+            if (hit_right > hit_left) {
+                Hit hit;
+                hit.rect = island::ui::RectF{hit_left, rect.top, hit_right, rect.bottom};
+                hit.action = [this, target] {
+                    if (actions_.set_pane) {
+                        actions_.set_pane(target);
+                    } else {
+                        set_pane(target);
+                    }
+                };
+                hits_.push_back(std::move(hit));
+            }
         }
         x += widths[i] + kTabGap;
     }
@@ -512,6 +513,7 @@ void SettingsWindow::render_tabs(RenderCtx& ctx) {
 }
 
 void SettingsWindow::render_preview(RenderCtx& ctx) {
+    in_preview_ = true;
     preview_hits_.clear();
     hidden_hits_.clear();
     const island::ui::RectF tray = preview_tray_rect(width_);
@@ -649,6 +651,7 @@ void SettingsWindow::render_preview(RenderCtx& ctx) {
             row_y += row_height + 4.0f;
         }
     }
+    in_preview_ = false;
     content_top_ = std::max(tray.bottom, row_y) + 10.0f;
 }
 
@@ -705,7 +708,6 @@ void SettingsWindow::render_components(RenderCtx& ctx) {
                             actions_.set_component_enabled(id, !enabled);
                         }
                     });
-        (void)right;
     }
     ctx.y += 4.0f;
     draw_small(ctx, ctx.left, ctx.y, ctx.right - ctx.left,
@@ -1508,13 +1510,11 @@ void SettingsWindow::render(island::ui::Renderer& renderer, float width, float h
     render_tabs(ctx);
 
     // The preview strip draws before the scrollable content because it fixes content_top_.
-    const int focus_before = focus_index_;
     ctx.left = content_left_;
     ctx.right = content_right_;
     ctx.top = kTitleHeight;
     ctx.bottom = content_bottom_;
     render_preview(ctx);
-    (void)focus_before;
 
     ctx.left = content_left_;
     ctx.right = content_right_;

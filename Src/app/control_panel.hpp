@@ -139,7 +139,6 @@ private:
     void save_layout();
     void refresh_media_and_media_volume();
     void toggle_widget(const std::string& id, const island::ui::RectF& rect);
-    void launch_windows_app(const wchar_t* target);
     void open_snap_layouts();
     void activate_focused();
     void move_focus(int step);

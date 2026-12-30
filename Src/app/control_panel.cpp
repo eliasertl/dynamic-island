@@ -240,15 +240,15 @@ void ControlPanel::load_layout() {
     if (host_.extension_ids) {
         ids = host_.extension_ids();
     }
-    const bool had_extension_room = shell::ensure_control_tiles(loaded, ids);
-    if (!loaded_ok || had_extension_room) {
+    // Extension tiles are added to a fresh default layout only. A saved layout is used as it
+    // is, so a removed extension tile stays removed; the gallery can add it back.
+    if (!loaded_ok) {
+        shell::ensure_control_tiles(loaded, ids);
         std::string save_error;
         if (!shell::save_control_panel_layout(file, loaded, save_error)) {
             spdlog::warn("Control Panel layout seed failed: {}", save_error);
         }
-        if (!loaded_ok) {
-            spdlog::info("Control Panel layout written with the default tiles");
-        }
+        spdlog::info("Control Panel layout written with the default tiles");
     }
     layout_ = std::move(loaded);
     layout_loaded_ = true;
@@ -554,10 +554,6 @@ void ControlPanel::toggle_widget(const std::string& id, const island::ui::RectF&
     }
 }
 
-void ControlPanel::launch_windows_app(const wchar_t* target) {
-    ShellExecuteW(nullptr, L"open", L"explorer.exe", target, nullptr, SW_SHOWNORMAL);
-}
-
 island::ui::RectF ControlPanel::slider_track_rect(const std::string& id,
                                                   const island::ui::RectF& rect) const {
     const float y = rect.bottom - 30.0f;
@@ -575,6 +571,9 @@ bool ControlPanel::apply_slider(const std::string& id, const island::ui::RectF& 
             return false;
         }
         if (platform::set_volume(value)) {
+            if (volume_muted_) {
+                platform::set_mute(false);
+            }
             volume_ = value;
             volume_muted_ = false;
         } else {
@@ -1051,15 +1050,18 @@ void ControlPanel::render_slider(island::ui::Renderer& renderer,
     const std::wstring value_text =
         !available ? L"Unavailable"
                    : (is_sound && volume_muted_ ? L"Muted" : percent_text(percent));
-    renderer.draw_text(
-        tile.id == "display" ? L"Display" : L"Sound",
-        island::ui::RectF{rect.left + 16.0f, rect.top + 6.0f, rect.right - 70.0f, rect.top + 28.0f},
-        theme.typography.body_size + 1.0f, theme.typography.title_weight, ink);
-    renderer.draw_text(value_text,
-                       island::ui::RectF{rect.right - 150.0f, rect.top + 8.0f, rect.right - 16.0f,
+    // In edit mode the remove button sits at the top right; keep the value text clear of it.
+    const float value_right = rect.right - (edit_mode_ ? 46.0f : 16.0f);
+    renderer.draw_text(tile.id == "display" ? L"Display" : L"Sound",
+                       island::ui::RectF{rect.left + 16.0f, rect.top + 6.0f,
+                                         rect.right - (edit_mode_ ? 100.0f : 70.0f),
                                          rect.top + 28.0f},
-                       theme.typography.caption_size, theme.typography.weight,
-                       with_alpha(ink, 0.7f), island::ui::TextAlign::Right);
+                       theme.typography.body_size + 1.0f, theme.typography.title_weight, ink);
+    renderer.draw_text(
+        value_text,
+        island::ui::RectF{value_right - 140.0f, rect.top + 8.0f, value_right, rect.top + 28.0f},
+        theme.typography.caption_size, theme.typography.weight, with_alpha(ink, 0.7f),
+        island::ui::TextAlign::Right);
 
     const island::ui::RectF track = slider_track_rect(tile.id, rect);
     const float track_mid = track.center().y;

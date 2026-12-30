@@ -1224,7 +1224,7 @@ island::shell::SurfaceInput App::make_surface_input() {
         if (edit_mode_) {
             // Edit mode shows the packed row with room for the selection outline and resize
             // handles.
-            input.content_width = row_content_width() + 24.0f;
+            input.content_width = std::max(row_content_width() + 24.0f, 620.0f);
         }
     }
     input.notes = notes_open_;
@@ -2841,7 +2841,7 @@ island::ui::RectF App::overlay_panel_rect(const island::shell::SurfaceLayout& su
 }
 
 island::ui::RectF App::edit_toolbar_rect(const island::shell::SurfaceLayout& surface) const {
-    const float width = std::clamp(surface.width - 16.0f, 320.0f, 780.0f);
+    const float width = std::clamp(surface.width - 16.0f, 600.0f, 780.0f);
     float left = is_island_like(settings_.mode) ? surface.main.left + 8.0f : 8.0f;
     left = std::clamp(left, 8.0f, std::max(8.0f, surface.width - 8.0f - width));
     const float top = surface.height + 6.0f;
@@ -2893,14 +2893,17 @@ PreviewGeom App::preview_geometry(const island::ui::RectF& rect, island::ui::Ren
     geom.island_like = island_like;
     float width = 0.0f;
     float height = 0.0f;
+    float bar_pad = 0.0f;
     if (island_like) {
         width = std::max(island::shell::kIslandCompactWidth, row_content_width(&renderer));
         height = island::shell::kIslandCompactHeight;
     } else {
         // The bar preview keeps the real bar width when it fits the strip. A narrow strip
         // scales a wider row down so the left and right groups never overlap.
-        height =
-            std::clamp(layout.bar_height, island::core::kMinBarHeight, island::core::kMaxBarHeight);
+        bar_pad = std::clamp(layout.bar_padding, 0.0f, island::core::kMaxBarPadding);
+        height = std::clamp(layout.bar_height, island::core::kMinBarHeight,
+                            island::core::kMaxBarHeight) +
+                 2.0f * bar_pad;
         island::components::ViewStyle base_style{effective_theme_, dark_variant_, dpi_};
         base_style.icon_size = layout.icon_size;
         base_style.text_size = layout.text_size;
@@ -2952,7 +2955,8 @@ PreviewGeom App::preview_geometry(const island::ui::RectF& rect, island::ui::Ren
     island::shell::SurfaceLayout surface;
     surface.width = width;
     surface.height = height;
-    surface.main = island::ui::RectF{0.0f, 0.0f, width, height};
+    surface.main = island_like ? island::ui::RectF{0.0f, 0.0f, width, height}
+                               : island::ui::RectF{0.0f, bar_pad, width, height - bar_pad};
     surface.main_radius = island_like ? effective_theme_.radius.island : 0.0f;
     geom.surface = surface;
     const float scale = std::min(
@@ -4139,31 +4143,124 @@ void App::on_mouse_move(float x, float y) {
             }
             return fallback;
         };
-        int insert = static_cast<int>(ordered.size()) - 1;
-        int position = 0;
-        for (int i = 0; i < static_cast<int>(ordered.size()); ++i) {
-            if (i == from) {
-                continue;
-            }
-            if (center < item_mid(ordered[static_cast<std::size_t>(i)].id, center + 1.0f)) {
-                insert = position;
-                break;
-            }
-            ++position;
-        }
-        if (insert != from) {
-            const island::core::LayoutSlot dragged = ordered[static_cast<std::size_t>(from)];
-            ordered.erase(ordered.begin() + from);
-            ordered.insert(
-                ordered.begin() + std::clamp(insert, 0, static_cast<int>(ordered.size())), dragged);
+        auto write_back = [&](const std::vector<island::core::LayoutSlot>& list) {
             std::size_t next = 0;
             for (island::core::LayoutSlot& slot : layout.slots) {
                 if (visible(slot)) {
-                    slot = ordered[next++];
+                    slot = list[next++];
+                }
+            }
+        };
+        const bool split = !is_island_like(settings_.mode) && layout.row_align == "left";
+        if (split) {
+            // Bar with left alignment: the left half holds the left group, the right half the
+            // right-anchored group. Crossing the middle moves the element to the other group.
+            const bool target_right = center > surface.width * 0.5f;
+            if (ordered[static_cast<std::size_t>(from)].anchor_right != target_right) {
+                for (island::core::LayoutSlot& slot : layout.slots) {
+                    if (slot.id == focused_id_) {
+                        slot.anchor_right = target_right;
+                    }
+                }
+                ordered.clear();
+                for (const island::core::LayoutSlot& slot : layout.slots) {
+                    if (visible(slot)) {
+                        ordered.push_back(slot);
+                    }
+                }
+            }
+            // Visual left-to-right order: left group in order, anchored group reversed.
+            std::vector<island::core::LayoutSlot> visual;
+            for (const island::core::LayoutSlot& slot : ordered) {
+                if (!slot.anchor_right) {
+                    visual.push_back(slot);
+                }
+            }
+            for (auto it = ordered.rbegin(); it != ordered.rend(); ++it) {
+                if (it->anchor_right) {
+                    visual.push_back(*it);
+                }
+            }
+            int vfrom = -1;
+            for (std::size_t i = 0; i < visual.size(); ++i) {
+                if (visual[i].id == focused_id_) {
+                    vfrom = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (vfrom < 0) {
+                return;
+            }
+            const island::core::LayoutSlot dragged = visual[static_cast<std::size_t>(vfrom)];
+            // Live rects reflect the current groups; compare against the remaining items.
+            const auto current_items = row_slots(surface);
+            auto live_mid = [&](const std::string& id, float fallback) {
+                for (const RowSlot& item : current_items) {
+                    if (item.id == id) {
+                        return item.rect.center().x;
+                    }
+                }
+                return fallback;
+            };
+            visual.erase(visual.begin() + vfrom);
+            int insert = static_cast<int>(visual.size());
+            for (int i = 0; i < static_cast<int>(visual.size()); ++i) {
+                if (center < live_mid(visual[static_cast<std::size_t>(i)].id, center + 1.0f)) {
+                    insert = i;
+                    break;
+                }
+            }
+            visual.insert(visual.begin() + std::clamp(insert, 0, static_cast<int>(visual.size())),
+                          dragged);
+            std::vector<island::core::LayoutSlot> lefts;
+            std::vector<island::core::LayoutSlot> rights; // visual order, rightmost first
+            for (const island::core::LayoutSlot& slot : visual) {
+                if (slot.anchor_right) {
+                    rights.push_back(slot);
+                } else {
+                    lefts.push_back(slot);
+                }
+            }
+            std::reverse(rights.begin(), rights.end());
+            std::size_t li = 0;
+            std::size_t ri = 0;
+            for (island::core::LayoutSlot& slot : layout.slots) {
+                if (!visible(slot)) {
+                    continue;
+                }
+                if (slot.anchor_right) {
+                    if (ri < rights.size()) {
+                        slot = rights[ri++];
+                    }
+                } else if (li < lefts.size()) {
+                    slot = lefts[li++];
                 }
             }
             normalize_layout_order(layout);
             refresh_surface(false);
+        } else {
+            int insert = static_cast<int>(ordered.size()) - 1;
+            int position = 0;
+            for (int i = 0; i < static_cast<int>(ordered.size()); ++i) {
+                if (i == from) {
+                    continue;
+                }
+                if (center < item_mid(ordered[static_cast<std::size_t>(i)].id, center + 1.0f)) {
+                    insert = position;
+                    break;
+                }
+                ++position;
+            }
+            if (insert != from) {
+                island::core::LayoutSlot dragged = ordered[static_cast<std::size_t>(from)];
+                ordered.erase(ordered.begin() + from);
+                ordered.insert(ordered.begin() +
+                                   std::clamp(insert, 0, static_cast<int>(ordered.size())),
+                               dragged);
+                write_back(ordered);
+                normalize_layout_order(layout);
+                refresh_surface(false);
+            }
         }
     } else {
         // Resize raises or lowers the minimum width of the element (8 DIP steps, 24 to 240).
@@ -4624,12 +4721,13 @@ void App::layout_control_panel_window() {
     monitor.cbSize = sizeof(monitor);
     if (GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &monitor)) {
         const RECT& area = monitor.rcMonitor;
-        x = std::clamp(
-            x, static_cast<int>(area.left),
-            std::max(static_cast<int>(area.left), static_cast<int>(area.right) - width_px));
-        y = std::clamp(
-            y, static_cast<int>(area.top),
-            std::max(static_cast<int>(area.top), static_cast<int>(area.bottom) - height_px));
+        const int gap_px = static_cast<int>(std::lround(8.0f * scale));
+        x = std::clamp(x, static_cast<int>(area.left) + gap_px,
+                       std::max(static_cast<int>(area.left) + gap_px,
+                                static_cast<int>(area.right) - gap_px - width_px));
+        y = std::clamp(y, static_cast<int>(area.top) + gap_px,
+                       std::max(static_cast<int>(area.top) + gap_px,
+                                static_cast<int>(area.bottom) - gap_px - height_px));
     }
     const bool resized =
         width_px != control_panel_width_px_ || height_px != control_panel_height_px_;

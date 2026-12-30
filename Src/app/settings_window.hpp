@@ -221,7 +221,6 @@ private:
     void render_about(RenderCtx& ctx);
 
     void add_hit(const island::ui::RectF& rect, std::function<void()> action);
-    void add_focus_hit(const island::ui::RectF& rect, std::function<void()> action);
     void draw_button(RenderCtx& ctx, float x, float y, float width, const std::wstring& label,
                      bool primary, std::function<void()> action);
     void draw_small_button(RenderCtx& ctx, float x, float y, float width, float height,
@@ -259,6 +258,7 @@ private:
     island::ui::RectF preview_content_{};
     float content_top_ = 240.0f;
     float content_bottom_ = 560.0f;
+    bool in_preview_ = false;
     float content_left_ = 24.0f;
     float content_right_ = 836.0f;
     float scroll_ = 0.0f;
