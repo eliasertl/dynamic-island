@@ -112,7 +112,7 @@ Milestones M0 to M8. This file is binding for scope, version and done criteria.
   - [x] Phase 3: Settings window (tabs across the top, live preview strip with drag reorder, visual polish, new Menu bar pane).
   - [x] Phase 4: Menu bar editing for bar, island and pill (reorder, resize, show/hide, separators, icon-only per element, bar thickness/padding, element spacing/size, row alignment; migration and tests).
   - [x] Phase 5: docs, decisions, memory, tests, final review by a fresh reviewer agent (2026-12-30; fixes in `7f47222`).
-  - [x] Follow-up (D-045, commit `1bd333b`): macOS Control Center restyle of the Control Panel flyout (340 DIP wide, 72 DIP modules, 32/18 DIP corners, 13/11 DIP type, white active tiles with blue foreground, Settings footer button), opaque Settings window with glass preview, and blur-only bar in Liquid Glass mode.
+  - [x] Follow-up (D-045, commits `1bd333b`, `1884640`, `54c279c`): macOS Control Center restyle of the Control Panel flyout (340 DIP wide, 72 DIP modules, 32/18 DIP corners, 13/11 DIP type, white active tiles with blue foreground, Settings footer button), opaque Settings window with a glass preview over a synthetic backdrop, and blur-only bar in Liquid Glass mode; review fixes for 24 DIP hit targets, height clamp and cleanup.
 - Release: yes.
 
 ## M5 Dock
