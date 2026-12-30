@@ -105,6 +105,7 @@ Milestones M0 to M8. This file is binding for scope, version and done criteria.
   - [x] The Settings window opens on the last pane and its title shows the pane; profiles, export/import and the extension manager work. (Accounts pane hidden until M7; only `controlPanelWidget` extensions run as flyout tiles.)
   - [x] A sandboxed Lua widget and the native C ABI sample extension load, run and can be removed; a bad manifest shows a clear error.
   - [x] The Update panel shows the latest release notes and version; the Update button downloads and starts `dynamic-island-Setup-<version>.exe` when the release has one, and otherwise says that no installer is available; checks run only on click (manual only, no startup or daily check, D-042); nothing installs silently.
+  - Live check 2026-12-30 (release 0.1.4, real desktop, details in `Docs/Testing.md`): flyout and its `Control Panel` slot toggle, `Ctrl+Alt+C`, all Settings panes, last-pane restore, X/Esc close, profiles New/switch/Rename/Duplicate/Export/Import, Lua sample install + enable + tile, and the live update check work (latest version, v0.1.3 notes). Liquid glass look checked in `--glass liquid` (dark frosted panel, layout matches the reference). Not yet exercised live: flyout drag rearrange and snap, permission revoke, extension Remove and zip install, the native sample, profile Delete, pane changes for glass/theme/mode/bar position, window resize, and the Update download button (no installer asset exists yet).
 - Release: yes.
 
 ## M5 Dock
