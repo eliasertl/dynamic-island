@@ -9,18 +9,20 @@
 
 namespace island::shell {
 
-/// Grid geometry for the Control Panel flyout: cell size and gaps follow the live desktop
-/// grid; every tile snaps to whole cells.
+/// Grid geometry for the Control Panel flyout: 4 columns of whole cells based on macOS
+/// Control Center metrics (D-045); every tile snaps to whole cells.
 inline constexpr int kControlPanelColumns = 4;
 inline constexpr int kControlPanelRows = 7;
 /// Extension widgets grow the grid below the default rows, up to this many rows.
 inline constexpr int kControlPanelMaxRows = 12;
-inline constexpr float kControlPanelPad = 8.0f; // DIP from panel edge to the grid
+inline constexpr float kControlPanelPad = 14.0f;  // DIP panel inset to the grid
+inline constexpr float kControlPanelCell = 72.0f; // DIP module cell (macOS Control Center)
+inline constexpr float kControlPanelGap = 8.0f;   // DIP gap between modules
 
 /// Current Control Panel layout file version. Version 1 files migrate to the new tile set.
 inline constexpr int kControlPanelLayoutVersion = 2;
 
-/// Cell size and gap in DIPs of the desktop icon grid (from the platform).
+/// Cell size and gap in DIPs of the flyout grid (kept for the layout helpers and tests).
 struct DesktopGrid {
     float cell_size = 64.0f;
     float gap = 8.0f;

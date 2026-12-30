@@ -175,8 +175,7 @@ public:
     void reset();
 
     void render(island::ui::Renderer& renderer, float width, float height,
-                const island::core::Theme& theme, bool dark, island::core::GlassMode glass,
-                float dpi, const SettingsData& data);
+                const island::core::Theme& theme, bool dark, float dpi, const SettingsData& data);
     void on_mouse_down(float x, float y);
     void on_mouse_move(float x, float y);
     void on_mouse_up(float x, float y);

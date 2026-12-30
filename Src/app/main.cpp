@@ -345,6 +345,7 @@ private:
     bool update_backdrop_for(island::ui::Window& window, HWND hwnd, int x, int y, bool& primed,
                              float window_dpi);
     int glass_pad_px(const island::core::Theme& theme, float window_dpi) const;
+    island::core::GlassMode main_surface_glass_mode() const;
     void on_message(UINT message, WPARAM wparam, LPARAM lparam);
     void on_key(UINT vk);
     void on_char(wchar_t ch);
@@ -1523,6 +1524,16 @@ void App::update_glass_timer(bool restart_fast) {
         last_glass_frame_seconds_ = now_seconds();
         set_glass_timer_interval(desktop_capture_.active() ? kGlassFastTimerMs : kGlassSlowTimerMs);
     }
+}
+
+island::core::GlassMode App::main_surface_glass_mode() const {
+    // Bar mode uses plain blur in Liquid Glass mode: the wide strip skips the liquid edge
+    // refraction and bright rim (D-045). Island and pill keep Liquid Glass.
+    if (settings_.mode == island::core::AppMode::Bar &&
+        settings_.glass_mode == island::core::GlassMode::Liquid) {
+        return island::core::GlassMode::Blur;
+    }
+    return settings_.glass_mode;
 }
 
 int App::glass_pad_px(const island::core::Theme& theme, float window_dpi) const {
@@ -2981,7 +2992,7 @@ void App::render_layout_preview(island::ui::Renderer& renderer, const island::ui
         geom.draw_x + geom.surface.main.right, geom.draw_y + geom.surface.main.bottom};
     renderer.draw_squircle_glass(main, geom.island_like ? geom.surface.main_radius : 0.0f,
                                  effective_theme_.squircle_exponent, effective_theme_,
-                                 dark_variant_, settings_.glass_mode);
+                                 dark_variant_, main_surface_glass_mode());
     const island::components::ViewStyle style{effective_theme_, dark_variant_, dpi_};
     const island::core::Layout& layout = layout_for(settings_.mode);
     const island::core::ColorSet& colors = effective_theme_.colors(dark_variant_);
@@ -3101,7 +3112,7 @@ void App::render_edit_toolbar(island::ui::Renderer& renderer,
     const island::core::ColorSet& colors = effective_theme_.colors(dark_variant_);
     const float exponent = effective_theme_.squircle_exponent;
     renderer.draw_squircle_glass(bar, effective_theme_.radius.card, exponent, effective_theme_,
-                                 dark_variant_, settings_.glass_mode);
+                                 dark_variant_, main_surface_glass_mode());
     const island::core::Layout& layout = layout_for(settings_.mode);
     const island::core::LayoutSlot* selected = island::core::find_slot(layout, focused_id_);
     const float row1_top = bar.top + 6.0f;
@@ -3814,10 +3825,10 @@ void App::render(island::ui::Renderer& renderer, float dpi) {
     const island::ui::RectF main_shape =
         island_mode ? top_attached(surface.main, surface.main_radius) : surface.main;
     renderer.draw_squircle_glass(main_shape, surface.main_radius, exponent, effective_theme_,
-                                 dark_variant_, settings_.glass_mode);
+                                 dark_variant_, main_surface_glass_mode());
     if (surface.show_notification) {
         renderer.draw_squircle_glass(surface.notification, surface.notification_radius, exponent,
-                                     effective_theme_, dark_variant_, settings_.glass_mode);
+                                     effective_theme_, dark_variant_, main_surface_glass_mode());
     }
 
     island::components::ViewStyle style{effective_theme_, dark_variant_, dpi};
@@ -3872,7 +3883,7 @@ void App::render(island::ui::Renderer& renderer, float dpi) {
         const float caption_size = effective_theme_.typography.caption_size;
         const island::ui::RectF panel = overlay_panel_rect(surface);
         renderer.draw_squircle_glass(panel, effective_theme_.radius.card, exponent,
-                                     effective_theme_, dark_variant_, settings_.glass_mode);
+                                     effective_theme_, dark_variant_, main_surface_glass_mode());
         renderer.draw_text(overlay_.line1(),
                            island::ui::RectF{panel.left + 12.0f, panel.top + 3.0f,
                                              panel.right - 12.0f, panel.top + 21.0f},
@@ -4932,8 +4943,8 @@ void App::render_settings_window(island::ui::Renderer& renderer, float paint_dpi
     const float width_dip = static_cast<float>(std::max(1, settings_width_px_)) * 96.0f / dpi;
     const float height_dip = static_cast<float>(std::max(1, settings_height_px_)) * 96.0f / dpi;
     const island::app::SettingsData data = build_settings_data();
-    settings_ui_.render(renderer, width_dip, height_dip, effective_theme_, dark_variant_,
-                        settings_.glass_mode, dpi, data);
+    settings_ui_.render(renderer, width_dip, height_dip, effective_theme_, dark_variant_, dpi,
+                        data);
 }
 
 void App::on_settings_key(UINT vk) {

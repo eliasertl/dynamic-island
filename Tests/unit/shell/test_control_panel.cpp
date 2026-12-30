@@ -138,12 +138,18 @@ TEST_CASE("Control Panel tiles swap, snap, resize, remove and reset", "[shell][c
     REQUIRE(find_control_tile(layout, "com.example.one")->row == kControlPanelRows);
 }
 
-TEST_CASE("Control Panel grid geometry follows the desktop cell size and gap",
+TEST_CASE("Control Panel grid geometry uses the macOS Control Center metrics",
           "[shell][controlpanel]") {
+    // D-045: 340 DIP wide panel, 72 DIP modules, 8 DIP gaps, 14 DIP inset.
+    REQUIRE(kControlPanelPad == 14.0f);
+    REQUIRE(control_panel_width(kControlPanelCell, kControlPanelGap) == 340.0f);
+    REQUIRE(control_panel_height(kControlPanelCell, kControlPanelGap) ==
+            kControlPanelPad * 2.0f + 7.0f * kControlPanelCell + 6.0f * kControlPanelGap);
+
     const float cell = 64.0f;
     const float gap = 8.0f;
-    REQUIRE(control_panel_width(cell, gap) == 8.0f * 2.0f + 4.0f * cell + 3.0f * gap);
-    REQUIRE(control_panel_height(cell, gap) == 8.0f * 2.0f + 7.0f * cell + 6.0f * gap);
+    REQUIRE(control_panel_width(cell, gap) == kControlPanelPad * 2.0f + 4.0f * cell + 3.0f * gap);
+    REQUIRE(control_panel_height(cell, gap) == kControlPanelPad * 2.0f + 7.0f * cell + 6.0f * gap);
 
     ControlPanelTile tile;
     tile.id = "media";
@@ -151,18 +157,21 @@ TEST_CASE("Control Panel grid geometry follows the desktop cell size and gap",
     tile.row = 2;
     tile.w = 2;
     tile.h = 2;
-    const island::ui::RectF rect = control_tile_rect(tile, 8.0f, 8.0f, cell, gap);
-    REQUIRE(rect.left == 8.0f + cell + gap);
-    REQUIRE(rect.top == 8.0f + 2.0f * (cell + gap));
+    const island::ui::RectF rect =
+        control_tile_rect(tile, kControlPanelPad, kControlPanelPad, cell, gap);
+    REQUIRE(rect.left == kControlPanelPad + cell + gap);
+    REQUIRE(rect.top == kControlPanelPad + 2.0f * (cell + gap));
     REQUIRE(rect.width() == 2.0f * cell + gap);
     REQUIRE(rect.height() == 2.0f * cell + gap);
 
     int col = 0;
     int row = 0;
-    control_cell_at(rect.left + 4.0f, rect.top + 4.0f, 8.0f, 8.0f, cell, gap, 2, 2, col, row);
+    control_cell_at(rect.left + 4.0f, rect.top + 4.0f, kControlPanelPad, kControlPanelPad, cell,
+                    gap, 2, 2, col, row);
     REQUIRE(col == 1);
     REQUIRE(row == 2);
-    control_cell_at(10000.0f, 10000.0f, 8.0f, 8.0f, cell, gap, 2, 2, col, row);
+    control_cell_at(10000.0f, 10000.0f, kControlPanelPad, kControlPanelPad, cell, gap, 2, 2, col,
+                    row);
     REQUIRE(col == kControlPanelColumns - 2);
     REQUIRE(row == kControlPanelMaxRows - 2);
 }

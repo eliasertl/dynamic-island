@@ -519,10 +519,11 @@ void SettingsWindow::render_preview(RenderCtx& ctx) {
     const island::ui::RectF tray = preview_tray_rect(width_);
     preview_rect_ = tray;
     preview_content_ = preview_content_rect(width_);
+    // The Settings window is opaque, so the preview tray is a solid raised surface.
     ctx.r.fill_squircle(tray, ctx.theme.radius.card, ctx.theme.squircle_exponent,
-                        with_alpha(ctx.colors.surface_raised, 0.32f));
+                        ctx.colors.surface_raised);
     ctx.r.fill_squircle(island::ui::RectF{tray.left, tray.top, tray.right, tray.top + 1.0f}, 0.5f,
-                        ctx.theme.squircle_exponent, with_alpha(ctx.colors.separator, 0.4f));
+                        ctx.theme.squircle_exponent, ctx.colors.separator);
     if (ctx.data.draw_preview) {
         ctx.r.push_clip(preview_content_);
         ctx.data.draw_preview(ctx.r, preview_content_);
@@ -1004,8 +1005,8 @@ void SettingsWindow::render_appearance(RenderCtx& ctx) {
     const island::core::Settings& settings = ctx.data.settings;
 
     draw_section(ctx, L"Glass",
-                 L"One glass setting for the top surface, the Control Panel "
-                 L"flyout and this window.");
+                 L"One glass setting for the top surface and the Control Panel "
+                 L"flyout. This window stays opaque; its preview shows the chosen glass.");
     int glass_index = 0;
     if (settings.glass_mode == island::core::GlassMode::Blur) {
         glass_index = 1;
@@ -1014,7 +1015,7 @@ void SettingsWindow::render_appearance(RenderCtx& ctx) {
     }
     draw_option_row(ctx, L"Glass mode",
                     L"Off is a solid surface. Blur frosts the backdrop. "
-                    L"Liquid adds the bent rim.",
+                    L"Liquid adds the bent rim; the bar uses plain blur in this mode.",
                     [&](float row_top) {
                         draw_segmented(ctx, ctx.left + kLabelColumn, row_top + 6.0f, 300.0f,
                                        {L"Off", L"Blur", L"Liquid"}, glass_index,
@@ -1487,8 +1488,8 @@ void SettingsWindow::render_about(RenderCtx& ctx) {
 }
 
 void SettingsWindow::render(island::ui::Renderer& renderer, float width, float height,
-                            const island::core::Theme& theme, bool dark,
-                            island::core::GlassMode glass, float dpi, const SettingsData& data) {
+                            const island::core::Theme& theme, bool dark, float dpi,
+                            const SettingsData& data) {
     (void)dpi;
     width_ = width;
     height_ = height;
@@ -1497,8 +1498,11 @@ void SettingsWindow::render(island::ui::Renderer& renderer, float width, float h
     hidden_hits_.clear();
     const island::core::ColorSet& colors = theme.colors(dark);
     const float exponent = theme.squircle_exponent;
-    renderer.draw_squircle_glass(island::ui::RectF{0.0f, 0.0f, width, height}, theme.radius.panel,
-                                 exponent, theme, dark, glass);
+    // Settings is always opaque in every glass mode; only the preview strip draws glass (D-045).
+    const island::ui::RectF panel{0.0f, 0.0f, width, height};
+    renderer.fill_squircle(panel, theme.radius.panel, exponent, colors.separator);
+    renderer.fill_squircle(panel.inset(1.0f), std::max(0.0f, theme.radius.panel - 1.0f), exponent,
+                           colors.surface);
     content_bottom_ = height - 14.0f;
     content_left_ = 24.0f;
     content_right_ = width - 28.0f;

@@ -120,6 +120,7 @@ private:
     struct Hits {
         island::ui::RectF panel;
         island::ui::RectF footer_button;
+        island::ui::RectF settings_button;
         island::ui::RectF reset_button;
         island::ui::RectF grid;
         std::map<std::string, island::ui::RectF> tiles;
@@ -154,8 +155,8 @@ private:
     void render_toggle(island::ui::Renderer& renderer, const island::ui::RectF& rect,
                        const core::Theme& theme, const core::ColorSet& colors, float exponent,
                        const std::wstring& symbol, const std::wstring& title,
-                       const std::wstring& value, bool on, bool available, bool inverted,
-                       bool compact_tile, bool pending, bool hovered, bool pressed);
+                       const std::wstring& value, bool on, bool available, bool compact_tile,
+                       bool pending, bool hovered, bool pressed);
     void render_slider(island::ui::Renderer& renderer, const shell::ControlPanelTile& tile,
                        const island::ui::RectF& rect, const core::Theme& theme,
                        const core::ColorSet& colors, float exponent, bool is_sound, bool hovered);
