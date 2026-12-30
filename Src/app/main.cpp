@@ -101,7 +101,9 @@ constexpr UINT_PTR kExitTimerId = 3;
 constexpr UINT_PTR kGlassTimerId = 4;
 constexpr UINT_PTR kComponentTimerId = 5;
 constexpr int kOverlayTimerMs = 500;
-constexpr UINT kGlassFastTimerMs = 33;
+// 16 ms (up to 60 FPS) instead of 33 ms so the live backdrop keeps up with a changing desktop
+// at the 30 FPS or more of the performance budget even with capture and paint time (D-049).
+constexpr UINT kGlassFastTimerMs = 16;
 constexpr UINT kGlassSlowTimerMs = 2000;
 constexpr double kGlassStaticSeconds = 1.0;
 constexpr float kOverlayExtraHeight = 52.0f;
@@ -558,7 +560,7 @@ private:
     bool timer_resolution_active_ = false;
     int glass_timer_ms_ = 0;
     double last_glass_frame_seconds_ = 0.0;
-    island::platform::DesktopCapture desktop_capture_;
+    island::platform::DesktopCaptureWorker desktop_capture_;
 
     island::platform::SingleInstance single_instance_;
     island::platform::DirectoryWatcher watcher_;
@@ -743,6 +745,7 @@ App::~App() {
     if (alive_) {
         alive_->store(false);
     }
+    desktop_capture_.stop();
     launcher_hook_.stop();
     if (launcher_scan_thread_.joinable()) {
         launcher_scan_thread_.join();
@@ -880,7 +883,11 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
             backdrop_fresh_ = false;
             return;
         }
-        update_backdrop();
+        // Live refreshes come from the capture thread through the glass timer. A new or resized
+        // surface is primed once here so its first frame already shows a complete backdrop.
+        if (!backdrop_primed_) {
+            update_backdrop();
+        }
     };
     callbacks.paint = [this](island::ui::Renderer& renderer, float paint_dpi) {
         render(renderer, paint_dpi);
@@ -925,7 +932,9 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
             launcher_backdrop_fresh_ = false;
             return;
         }
-        update_launcher_backdrop();
+        if (!launcher_backdrop_primed_) {
+            update_launcher_backdrop();
+        }
     };
     launcher_callbacks.paint = [this](island::ui::Renderer& renderer, float paint_dpi) {
         render_launcher_window(renderer, paint_dpi);
@@ -1616,41 +1625,38 @@ void App::update_backdrops_live() {
         active_job[i] = prepare_backdrop(*target.window, target.hwnd, target.x, target.y,
                                          *target.primed, target.dpi, jobs[i]);
     }
-    // One desktop frame feeds every visible window, so all backdrops stay live together.
     std::vector<RECT> rects;
-    std::vector<std::size_t> slots;
     for (std::size_t i = 0; i < count; ++i) {
         if (active_job[i]) {
             rects.push_back(jobs[i].capture_rect);
-            slots.push_back(i);
         }
     }
     if (!rects.empty() && desktop_capture_.active()) {
-        std::vector<island::platform::ScreenCapture> frames;
-        if (desktop_capture_.capture_rects(rects, frames)) {
-            for (std::size_t k = 0; k < frames.size() && k < slots.size(); ++k) {
-                if (frames[k].valid()) {
-                    apply_backdrop(jobs[slots[k]], frames[k]);
+        // The capture thread grabs and copies desktop frames off the UI thread. One batch holds
+        // one complete desktop frame for every window, so the uploads below and the paints that
+        // follow them read the same finished snapshot: a frame never shows a half-updated backdrop.
+        island::platform::DesktopCaptureBatch batch;
+        if (desktop_capture_.take_latest(batch)) {
+            for (std::size_t k = 0; k < batch.frames.size() && k < batch.rects.size(); ++k) {
+                if (!batch.frames[k].valid()) {
+                    continue;
+                }
+                for (std::size_t i = 0; i < count; ++i) {
+                    if (active_job[i] && !jobs[i].updated &&
+                        EqualRect(&batch.rects[k], &jobs[i].capture_rect) != FALSE) {
+                        apply_backdrop(jobs[i], batch.frames[k]);
+                    }
                 }
             }
         }
+        // Ask the capture thread for the next frame; it arrives on a later glass timer tick.
+        desktop_capture_.set_rects(rects);
+        desktop_capture_.request();
     }
     for (std::size_t i = 0; i < count; ++i) {
-        if (!active_job[i] || jobs[i].updated) {
-            continue;
-        }
-        if (!desktop_capture_.active()) {
-            if (jobs[i].window != nullptr && jobs[i].window->renderer() != nullptr) {
-                jobs[i].window->renderer()->clear_backdrop();
-            }
-            continue;
-        }
-        if (jobs[i].primed != nullptr && !*jobs[i].primed) {
-            const island::platform::ScreenCapture snapshot =
-                island::platform::capture_screen_rect(jobs[i].capture_rect);
-            if (snapshot.valid()) {
-                apply_backdrop(jobs[i], snapshot);
-            }
+        if (active_job[i] && !jobs[i].updated && !desktop_capture_.active() &&
+            jobs[i].window != nullptr && jobs[i].window->renderer() != nullptr) {
+            jobs[i].window->renderer()->clear_backdrop();
         }
     }
     for (std::size_t i = 0; i < count; ++i) {
@@ -1725,20 +1731,12 @@ bool App::update_backdrop_for(island::ui::Window& window, HWND hwnd, int x, int 
     if (!prepare_backdrop(window, hwnd, x, y, primed, window_dpi, job)) {
         return false;
     }
-    island::platform::ScreenCapture frame;
-    if (desktop_capture_.capture_rect(job.capture_rect, frame) && apply_backdrop(job, frame)) {
-        return true;
-    }
-    if (!desktop_capture_.active()) {
-        window.renderer()->clear_backdrop();
-        return false;
-    }
-    if (!primed) {
-        const island::platform::ScreenCapture snapshot =
-            island::platform::capture_screen_rect(job.capture_rect);
-        if (apply_backdrop(job, snapshot)) {
-            return true;
-        }
+    // Prepare only primes a new or resized surface, from one complete desktop frame that the
+    // capture thread takes (a duplicated frame, or a GDI snapshot when the desktop is static).
+    // Live refreshes come from the capture thread through the glass timer.
+    std::vector<island::platform::ScreenCapture> frames;
+    if (desktop_capture_.capture_sync({job.capture_rect}, frames, 150) && !frames.empty()) {
+        return apply_backdrop(job, frames[0]);
     }
     return false;
 }
@@ -4250,6 +4248,8 @@ void App::open_control_panel() {
                                 control_panel_height_px_);
     control_panel_window_->focus();
     control_panel_focus_guard_ = true;
+    // The flyout needs a live backdrop at once even when the timer had slowed to its 2 s check.
+    update_glass_timer(true);
     request_control_panel_redraw();
 }
 
@@ -5500,7 +5500,7 @@ void App::init_m4() {
                 control_panel_backdrop_fresh_ = false;
                 return;
             }
-            if (control_panel_window_ != nullptr) {
+            if (control_panel_window_ != nullptr && !control_panel_backdrop_primed_) {
                 update_backdrop_for(*control_panel_window_, control_panel_hwnd_, control_panel_x_,
                                     control_panel_y_, control_panel_backdrop_primed_,
                                     control_panel_dpi_);
