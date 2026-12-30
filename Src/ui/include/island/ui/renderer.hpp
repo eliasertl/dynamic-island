@@ -40,6 +40,11 @@ public:
     bool set_backdrop(const platform::ScreenCapture& capture, float dpi, int padding_px);
     void clear_backdrop();
 
+    /// Window open/close effect: scales the whole frame around a DIPs point and fades it.
+    /// Push before drawing and pop after drawing, before the frame ends.
+    void push_frame_effect(float scale, float center_x, float center_y, float opacity);
+    void pop_frame_effect();
+
     void fill_squircle(const RectF& rect, float radius, float exponent, const core::Color& color);
     void draw_squircle_glass(const RectF& rect, float radius, float exponent,
                              const core::Theme& theme, bool dark_variant, core::GlassMode mode);
@@ -82,6 +87,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Image> liquid_image_;
     bool liquid_shader_failed_ = false;
     bool liquid_params_valid_ = false;
+    bool frame_effect_active_ = false;
     LiquidGlassParams liquid_params_{};
     std::wstring font_family_ = L"Segoe UI Variable Text";
     float dpi_ = 96.0f;

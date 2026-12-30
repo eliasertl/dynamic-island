@@ -44,25 +44,10 @@ TEST_CASE("island and pill are the same one-line pill sized to content", "[shell
         REQUIRE(notification.height ==
                 Catch::Approx(notification.notification.bottom + kBarNotificationGap));
 
-        // A narrow pill widens the window around the card, and the pill stays centered.
+        // A narrow pill widens the window around the notes flyout, and the pill stays centered.
         input.content_width = 300.0f;
-        input.launcher = true;
         input.notification = false;
         input.panel_radius = 20.0f;
-        SurfaceLayout launcher = compute_surface(input);
-        REQUIRE(launcher.width ==
-                Catch::Approx(kBarNotificationWidth + 2.0f * kBarNotificationGap));
-        REQUIRE(
-            launcher.main.left ==
-            Catch::Approx((kBarNotificationWidth + 2.0f * kBarNotificationGap - 300.0f) * 0.5f));
-        REQUIRE(launcher.notification.top ==
-                Catch::Approx(kIslandCompactHeight + kBarNotificationGap));
-        REQUIRE(launcher.notification.bottom ==
-                Catch::Approx(kIslandCompactHeight + kBarNotificationGap + kBarLauncherHeight));
-        REQUIRE(launcher.notification_radius == Catch::Approx(20.0f));
-
-        // The notes flyout uses the same card slot with the notes card height.
-        input.launcher = false;
         input.notes = true;
         SurfaceLayout notes = compute_surface(input);
         REQUIRE(notes.show_notification);
@@ -104,8 +89,7 @@ TEST_CASE("flyout cards anchor under their widget and stay on the monitor", "[sh
     // Bar: anchor under the widget, clamped to both monitor edges.
     input.mode = AppMode::Bar;
     input.monitor_width = 1920.0f;
-    input.notes = false;
-    input.launcher = true;
+    input.notes = true;
     input.anchor_x = 1900.0f;
     SurfaceLayout bar_right = compute_surface(input);
     REQUIRE(bar_right.notification.right == Catch::Approx(1920.0f - kBarNotificationGap));
@@ -149,8 +133,7 @@ TEST_CASE("a card opening from closed starts collapsed at its own position", "[s
 
     // The same holds for a bar flyout near the edge.
     input.mode = AppMode::Bar;
-    input.notes = false;
-    input.launcher = true;
+    input.notes = true;
     input.anchor_x = 1900.0f;
     const SurfaceLayout bar_target = compute_surface(input);
     const SurfaceLayout bar_start = collapsed_card_start(bar_target);
@@ -170,12 +153,12 @@ TEST_CASE("surface radii come from theme tokens", "[shell][surface]") {
     input.mode = AppMode::Bar;
     input.card_radius = 10.0f;
     input.notification = false;
-    input.launcher = true;
     input.panel_radius = 20.0f;
-    SurfaceLayout bar_launcher = compute_surface(input);
-    REQUIRE(bar_launcher.main_radius == Catch::Approx(0.0f));
-    REQUIRE(bar_launcher.notification_radius == Catch::Approx(20.0f));
-    input.launcher = false;
+    input.notes = true;
+    SurfaceLayout bar_notes = compute_surface(input);
+    REQUIRE(bar_notes.main_radius == Catch::Approx(0.0f));
+    REQUIRE(bar_notes.notification_radius == Catch::Approx(20.0f));
+    input.notes = false;
     input.notification = true;
     SurfaceLayout bar_notification = compute_surface(input);
     REQUIRE(bar_notification.notification_radius == Catch::Approx(10.0f));

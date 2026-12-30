@@ -58,7 +58,7 @@ Dependency rule:
 All UI uses the same rendering stack: Direct2D 1.3, DirectWrite, WIC and DirectComposition. There is no XAML, no WinUI and no WebView2. In the app this stack is our own retained UI toolkit `island_ui`, used for every app surface including the Settings window. The dock inside Explorer uses its own compact D2D/DComp code and does not link `island_ui` (see D-002).
 
 - Every window is a DComp visual tree on a D2D device context.
-- App windows only take mouse input on their drawn elements (D-038): the window region is the union of the line surface, the open card and the performance overlay panel. Clicks in the rest of the window pass through to the window below, for example the close button of a maximized window.
+- The top surface window only takes mouse input on its drawn elements (D-038): the window region is the union of the line surface, the open card and the performance overlay panel. Clicks in the rest of the window pass through to the window below, for example the close button of a maximized window. The launcher is a separate centered window (820x500 DIP) with its own composition surface and frame effect (D-040).
 - Every rounded shape is drawn by the squircle primitive: a superellipse with continuous curvature. True circles are only for dots and radial gauges.
 - Layout is computed from theme tokens and the harmonic grid. Widgets read the live desktop shortcut grid.
 - Animations run on a frame clock. The clock stops when nothing visible moves. Hidden or idle surfaces schedule no redraws.
@@ -76,7 +76,7 @@ See `Docs/Performance.md` for the binding budget.
 | Top line (bar / island pill / floating pill) | `Src/shell/` | M2 (done) |
 | Top bar | `Src/shell/` | M2 (done) |
 | Notification overlay (below the bar in bar mode) | `Src/shell/` | M2 (basic, done), M6 (full) |
-| Launcher card below the line (anchored under `Apps`) | `Src/launcher/` + `Src/app/` | M3 (done) |
+| Launcher overlay (centered 820x500 DIP window) | `Src/launcher/` + `Src/app/` | M3 (done, D-040) |
 | Control Panel flyout | `Src/shell/` | M4 |
 | Settings window | `Src/shell/` | M4 |
 | Dock (inside Explorer) | `Hook/` | M5 |
@@ -87,13 +87,13 @@ See `Docs/Performance.md` for the binding budget.
 - `island::components::Component` lives in `Src/components/include/island/components/component.hpp`. A component returns a `Snapshot` (symbol, value, detail, compact, progress), exposes `next_tick_ms()` for its own timed updates (0 means event-driven only), and renders itself through `island_ui::Renderer` with theme tokens.
 - The app owns the component list and services (data path, cache path, thread-safe redraw callback). Disabled components are stopped and unregistered; enabling starts them again.
 - The app runs one component timer at the earliest due time across enabled components plus the notification expiry. Each component redraws only when its shown text changes.
-- All modes show one line of component slots. Island and pill are the same pill sized to the layout row; bar is the full-width strip. Live activity states (media, timers) show inline in their slots; notifications and the launcher drop below the line as a card.
+- All modes show one line of component slots. Island and pill are the same pill sized to the layout row; bar is the full-width strip. Live activity states (media, timers) show inline in their slots; notifications and the notes flyout drop below the line as cards, while the launcher opens as a separate centered window.
 - The island and bar surfaces use the primary monitor in M2. Per-monitor placement for island and bar is planned with multi-monitor work before the dock milestone.
 
 ## Launcher (M3)
 
 - `island_launcher` owns the low-level keyboard hook (`KeyTriggerHook`, `TapDetector`), the rebindable trigger text (default `Win`, a 400 ms tap window), the action registry, the search providers (Win32 and packaged apps, recent and scanned files, Windows settings pages), ranking and `launcher.json` history.
-- The app opens the launcher card from the `Apps` slot or from the hook (via a posted window message), attaches to the foreground thread to take focus and runs the search. The app scan runs on a worker thread at startup (and when the launcher opens after 60 s); the file scan runs on a worker thread on open. Both post results back to the UI, so a slow provider never delays the others. `Src/app/` owns the card rendering and input. Shell icons load on a separate worker thread (`App` icon loader) and are drawn with `Renderer::draw_icon` (D-039).
+- The app opens the centered launcher window from the `Apps` slot or from the hook (via a posted window message), attaches to the foreground thread to take focus and runs the search. It is a second `island::ui::Window` (`DynamicIslandLauncherWindow`) with its own renderer and composition surface: fixed 820x500 DIP, centered on the monitor of the foreground window, always dark glass with the theme panel radius, about 120 ms fade and slight scale, click-outside close on focus loss (D-040). It has its own live capture backdrop via the shared `DesktopCapture` and is excluded from capture in blur/liquid. The app scan runs on a worker thread at startup (and when the launcher opens after 60 s); the file scan runs on a worker thread on open. Both post results back to the UI, so a slow provider never delays the others. `Src/app/` owns the window rendering and input. Shell icons load on a separate worker thread (`App` icon loader) and are drawn with `Renderer::draw_icon` (D-039).
 - Provider limits: an app has one main entry plus up to 10 shortcut entries and up to 4 quick actions; caps are enforced while entries are built and by `cap_entry`. File entries use the resolved target path as id so Recent and scanned files dedupe.
 - `launcherTrigger` is stored in `settings.json` and hot-reloads; the app validates it with `parse_trigger` and falls back to `Win` with a warning on bad input.
 

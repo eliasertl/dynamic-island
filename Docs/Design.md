@@ -115,12 +115,12 @@ Live activities are ongoing tasks: downloads, transfers, timers, recording, medi
 - Context menus hide unavailable items. Normal menus (for example in the bar or a menu button) show unavailable items dimmed.
 - No keyboard shortcuts in context menus. Menus opened from a menu button show shortcuts.
 - Destructive items are last, in red.
-- Built with `island_ui` menu controls, so every corner is a squircle and the glass mode applies.
+- Built from `island_ui` squircle shapes, so every corner is a squircle and the glass mode applies.
 
 ## Launcher shortcuts
 
 - Up to 10 shortcuts per app.
-- Up to 4 quick actions per app, shown on the app entry.
+- Up to 4 quick actions per app, shown in the row's right-click menu (D-040).
 - Each action has a short verb title and an optional subtitle (for example "New private window" / "Chrome").
 - Each action has its own icon. The app name or an emoji is never the icon.
 - Predictable order: most useful first, then most used (by history).
@@ -147,8 +147,10 @@ Live activities are ongoing tasks: downloads, transfers, timers, recording, medi
 ## Search (launcher)
 
 - One search place. There is no second search box.
-- Show the scope of the current search at the right of the search field (for example "Apps / Files", "Actions", "All").
+- The launcher is a centered dark window, 820x500 DIP, wider than tall, on the monitor with the active window (D-040). The search field is at the top and the result list is below it. The field holds only a magnifier icon, the query text with a caret and the placeholder when empty; there is no scope label and no accent underline.
 - Recent searches are shown when the query is empty, with a clickable `Clear` option.
-- Results rank apps, files, settings and actions in one list with visible type labels; the selected row shows its quick actions (up to 4) as chips instead of its type label.
-- Running an action that fails shows the error at the bottom of the launcher card.
+- Results rank apps, files, settings and actions in one list with visible type labels; the selected row has a blue rounded highlight and shows no quick action chips.
+- Right-clicking a result row opens a dark quick action menu at the pointer.
+- Running an action that fails shows the error on the left of the footer instead of closing the window.
+- Key hints sit at the right of the footer: `Select` `Enter`, `Secondary` `Ctrl+Enter`, `Close` `Esc`.
 - Details: `Docs/Launcher.md`.

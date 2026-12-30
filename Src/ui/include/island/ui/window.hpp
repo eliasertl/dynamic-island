@@ -21,9 +21,12 @@ public:
         std::function<void(Renderer&, float dpi)> paint;
         std::function<void(UINT vk)> key_down;
         std::function<void(wchar_t ch)> character;
-        std::function<void(float x, float y)> mouse_down; // DIPs
-        std::function<void(float x, float y)> mouse_move; // DIPs
-        std::function<void(float x, float y)> mouse_up;   // DIPs
+        std::function<void(float x, float y)> mouse_down;               // DIPs
+        std::function<void(float x, float y)> mouse_move;               // DIPs
+        std::function<void(float x, float y)> mouse_up;                 // DIPs
+        std::function<void(float x, float y)> right_click;              // DIPs
+        std::function<void(float delta, float x, float y)> mouse_wheel; // wheel notches, DIPs
+        std::function<void()> focus_lost;
         std::function<void()> tick;
         std::function<void(UINT message, WPARAM wparam, LPARAM lparam)> message;
     };
@@ -44,6 +47,7 @@ public:
     }
     void configure_surface(int width_px, int height_px, float dpi);
     void show(int x, int y, int width_px, int height_px);
+    void hide();
     void focus();
     void request_redraw();
     void set_animating(bool animating);

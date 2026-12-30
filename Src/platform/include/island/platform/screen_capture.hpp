@@ -1,8 +1,8 @@
 #pragma once
 
-#include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
+#include <windows.h>
 #include <wrl/client.h>
 
 #include <cstdint>
@@ -53,8 +53,13 @@ public:
         return duplication_ != nullptr;
     }
 
-    /// Copy rect (physical screen pixels) from the next desktop frame.
+    /// Copy rects (physical screen pixels) from the next desktop frame with one acquire.
+    /// out is resized to rects.size(); entries outside the output stay empty.
     /// Returns false when no new frame arrived since the last call or capture was lost.
+    bool capture_rects(const std::vector<RECT>& rects, std::vector<ScreenCapture>& outs);
+
+    /// Copy rect (physical screen pixels) from the next desktop frame.
+    /// Returns false when no new frame arrived, the rect is outside the output or capture was lost.
     bool capture_rect(const RECT& rect, ScreenCapture& out);
 
 private:

@@ -23,7 +23,6 @@ inline constexpr float kBarNotificationWidth = 360.0f;
 inline constexpr float kBarNotificationHeight = 74.0f;
 inline constexpr float kBarNotificationGap = 8.0f;
 inline constexpr float kBarSideMargin = 12.0f;
-inline constexpr float kBarLauncherHeight = 220.0f;
 inline constexpr float kBarNotesHeight = 148.0f;
 
 struct SurfaceInput {
@@ -32,9 +31,8 @@ struct SurfaceInput {
     core::BarNotificationPosition bar_position = core::BarNotificationPosition::Center;
     float monitor_width = 1920.0f; // DIPs, for bar mode
     float content_width = 0.0f;    // width of the one-line pill row from the layout, DIPs
-    bool launcher = false;         // basic launcher panel open
     bool notes = false;            // notes flyout open
-    // Flyout card horizontal anchor (launcher/notes): center under the widget in line-local
+    // Flyout card horizontal anchor (notes): center under the widget in line-local
     // DIPs (pill: from the pill left edge; bar: from the monitor left edge).
     bool use_anchor = false;
     float anchor_x = 0.0f;
@@ -50,7 +48,7 @@ struct SurfaceLayout {
     ui::RectF main; // pill (island, pill) or top bar (bar)
     float main_radius = 0.0f;
     bool show_notification = false;
-    ui::RectF notification; // card below the line (notification or launcher)
+    ui::RectF notification; // card below the line (notification or notes flyout)
     float notification_radius = 0.0f;
 };
 

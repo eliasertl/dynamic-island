@@ -77,10 +77,8 @@ ScreenCapture expand_screen_capture(const ScreenCapture& source, int left_pad, i
     const std::size_t dst_row = static_cast<std::size_t>(out.width) * 4;
     for (int y = 0; y < out.height; ++y) {
         const int sy = std::clamp(y - top_pad, 0, source.height - 1);
-        std::uint8_t* dst =
-            out.bgra.data() + static_cast<std::size_t>(y) * dst_row;
-        const std::uint8_t* src =
-            source.bgra.data() + static_cast<std::size_t>(sy) * src_row;
+        std::uint8_t* dst = out.bgra.data() + static_cast<std::size_t>(y) * dst_row;
+        const std::uint8_t* src = source.bgra.data() + static_cast<std::size_t>(sy) * src_row;
         const std::uint8_t* first = src;
         const std::uint8_t* last = src + (static_cast<std::size_t>(source.width) - 1) * 4;
         for (int x = 0; x < left_pad; ++x) {
@@ -88,8 +86,7 @@ ScreenCapture expand_screen_capture(const ScreenCapture& source, int left_pad, i
         }
         std::memcpy(dst + static_cast<std::size_t>(left_pad) * 4, src, src_row);
         for (int x = 0; x < right_pad; ++x) {
-            std::memcpy(dst + (static_cast<std::size_t>(left_pad) + source.width + x) * 4, last,
-                        4);
+            std::memcpy(dst + (static_cast<std::size_t>(left_pad) + source.width + x) * 4, last, 4);
         }
     }
     return out;
@@ -209,13 +206,11 @@ bool DesktopCapture::ensure_staging(int width, int height) {
     return true;
 }
 
-bool DesktopCapture::capture_rect(const RECT& rect, ScreenCapture& out) {
+bool DesktopCapture::capture_rects(const std::vector<RECT>& rects,
+                                   std::vector<ScreenCapture>& outs) {
+    outs.clear();
+    outs.resize(rects.size());
     if (duplication_ == nullptr || context_ == nullptr) {
-        return false;
-    }
-    const int width = rect.right - rect.left;
-    const int height = rect.bottom - rect.top;
-    if (width <= 0 || height <= 0) {
         return false;
     }
     DXGI_OUTDUPL_FRAME_INFO info{};
@@ -229,16 +224,24 @@ bool DesktopCapture::capture_rect(const RECT& rect, ScreenCapture& out) {
         stop();
         return false;
     }
-    bool copied = false;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> frame;
     if (SUCCEEDED(resource.As(&frame)) && frame != nullptr) {
         D3D11_TEXTURE2D_DESC frame_desc{};
         frame->GetDesc(&frame_desc);
-        const int x0 = rect.left - output_rect_.left;
-        const int y0 = rect.top - output_rect_.top;
-        if (x0 >= 0 && y0 >= 0 && x0 + width <= static_cast<int>(frame_desc.Width) &&
-            y0 + height <= static_cast<int>(frame_desc.Height) &&
-            ensure_staging(width, height)) {
+        for (std::size_t index = 0; index < rects.size(); ++index) {
+            const RECT& rect = rects[index];
+            const int width = rect.right - rect.left;
+            const int height = rect.bottom - rect.top;
+            if (width <= 0 || height <= 0) {
+                continue;
+            }
+            const int x0 = rect.left - output_rect_.left;
+            const int y0 = rect.top - output_rect_.top;
+            if (x0 < 0 || y0 < 0 || x0 + width > static_cast<int>(frame_desc.Width) ||
+                y0 + height > static_cast<int>(frame_desc.Height) ||
+                !ensure_staging(width, height)) {
+                continue;
+            }
             D3D11_BOX box{};
             box.left = static_cast<UINT>(x0);
             box.top = static_cast<UINT>(y0);
@@ -249,6 +252,7 @@ bool DesktopCapture::capture_rect(const RECT& rect, ScreenCapture& out) {
             context_->CopySubresourceRegion(staging_.Get(), 0, 0, 0, 0, frame.Get(), 0, &box);
             D3D11_MAPPED_SUBRESOURCE mapped{};
             if (SUCCEEDED(context_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+                ScreenCapture& out = outs[index];
                 const std::size_t row_bytes = static_cast<std::size_t>(width) * 4;
                 out.width = width;
                 out.height = height;
@@ -264,12 +268,21 @@ bool DesktopCapture::capture_rect(const RECT& rect, ScreenCapture& out) {
                     }
                 }
                 context_->Unmap(staging_.Get(), 0);
-                copied = true;
             }
         }
     }
     duplication_->ReleaseFrame();
-    return copied;
+    return true;
+}
+
+bool DesktopCapture::capture_rect(const RECT& rect, ScreenCapture& out) {
+    const std::vector<RECT> rects{rect};
+    std::vector<ScreenCapture> outs;
+    if (!capture_rects(rects, outs) || outs.empty() || !outs[0].valid()) {
+        return false;
+    }
+    out = std::move(outs[0]);
+    return true;
 }
 
 } // namespace island::platform

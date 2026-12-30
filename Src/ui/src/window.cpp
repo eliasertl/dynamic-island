@@ -90,6 +90,12 @@ void Window::show(int x, int y, int width_px, int height_px) {
     request_redraw();
 }
 
+void Window::hide() {
+    if (hwnd_ != nullptr) {
+        ShowWindow(hwnd_, SW_HIDE);
+    }
+}
+
 void Window::focus() {
     if (hwnd_ == nullptr) {
         return;
@@ -255,6 +261,26 @@ LRESULT Window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         return 0;
     }
+    case WM_RBUTTONUP: {
+        SetFocus(hwnd_);
+        const float scale = 96.0f / std::max(1.0f, dpi_);
+        if (callbacks_.right_click) {
+            callbacks_.right_click(static_cast<float>(GET_X_LPARAM(lparam)) * scale,
+                                   static_cast<float>(GET_Y_LPARAM(lparam)) * scale);
+        }
+        return 0;
+    }
+    case WM_MOUSEWHEEL: {
+        if (callbacks_.mouse_wheel) {
+            POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            ScreenToClient(hwnd_, &point);
+            const float scale = 96.0f / std::max(1.0f, dpi_);
+            callbacks_.mouse_wheel(static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA,
+                                   static_cast<float>(point.x) * scale,
+                                   static_cast<float>(point.y) * scale);
+        }
+        return 0;
+    }
     case WM_MOUSEMOVE: {
         if ((wparam & MK_LBUTTON) != 0 && callbacks_.mouse_move != nullptr) {
             const float scale = 96.0f / std::max(1.0f, dpi_);
@@ -272,6 +298,11 @@ LRESULT Window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         return 0;
     }
+    case WM_ACTIVATE:
+        if (LOWORD(wparam) == WA_INACTIVE && callbacks_.focus_lost) {
+            callbacks_.focus_lost();
+        }
+        return 0;
     case WM_CLOSE:
         DestroyWindow(hwnd_);
         return 0;

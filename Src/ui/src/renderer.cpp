@@ -46,6 +46,7 @@ bool Renderer::begin_frame(platform::CompositionSurface& surface) {
     context->SetTarget(surface.target_bitmap());
     context->SetDpi(dpi_, dpi_);
     context->SetTransform(D2D1::Matrix3x2F::Identity());
+    frame_effect_active_ = false;
     context->BeginDraw();
     context->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
     return true;
@@ -96,6 +97,29 @@ bool Renderer::set_backdrop(const platform::ScreenCapture& capture, float dpi, i
 void Renderer::clear_backdrop() {
     backdrop_.Reset();
     backdrop_pad_px_ = 0;
+}
+
+void Renderer::push_frame_effect(float scale, float center_x, float center_y, float opacity) {
+    ID2D1DeviceContext* context = device_->d2d_context();
+    if (context == nullptr || frame_effect_active_) {
+        return;
+    }
+    context->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale, D2D1::Point2F(center_x, center_y)));
+    const D2D1_LAYER_PARAMETERS1 layer = D2D1::LayerParameters1(
+        D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(),
+        std::clamp(opacity, 0.0f, 1.0f), nullptr, D2D1_LAYER_OPTIONS1_NONE);
+    context->PushLayer(&layer, nullptr);
+    frame_effect_active_ = true;
+}
+
+void Renderer::pop_frame_effect() {
+    ID2D1DeviceContext* context = device_->d2d_context();
+    if (context == nullptr || !frame_effect_active_) {
+        return;
+    }
+    context->PopLayer();
+    context->SetTransform(D2D1::Matrix3x2F::Identity());
+    frame_effect_active_ = false;
 }
 
 ID2D1PathGeometry* Renderer::get_squircle_geometry(const RectF& rect, float radius,

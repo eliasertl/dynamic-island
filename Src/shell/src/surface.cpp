@@ -36,13 +36,10 @@ SurfaceLayout collapsed_card_start(const SurfaceLayout& target) {
 
 SurfaceLayout compute_surface(const SurfaceInput& input) {
     SurfaceLayout layout;
-    const bool card = input.notification || input.launcher || input.notes;
-    // Panel-style cards (launcher, notes) use the panel radius; a notification uses the card
-    // radius.
-    const bool panel_card = (input.launcher || input.notes) && !input.notification;
-    const float card_height = input.launcher
-                                  ? kBarLauncherHeight
-                                  : (input.notes ? kBarNotesHeight : kBarNotificationHeight);
+    const bool card = input.notification || input.notes;
+    // Panel-style cards (notes) use the panel radius; a notification uses the card radius.
+    const bool panel_card = input.notes && !input.notification;
+    const float card_height = input.notes ? kBarNotesHeight : kBarNotificationHeight;
     if (input.mode == core::AppMode::Bar) {
         const float width =
             std::max(kBarNotificationWidth + 2.0f * kBarSideMargin, input.monitor_width);
