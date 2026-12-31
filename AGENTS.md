@@ -98,6 +98,7 @@ In the same session, update:
 - `Agents/Memory.md`: current state, what changed, open questions, reviewer findings.
 - `Agents/Decisions.md`: any decision that was made or changed.
 - `Agents/Roadmap.md`: tick the checklist boxes of the milestone.
+- `README.md`: always update it when something changes. Keep the overview, features, status, tech stack and dependencies, quick start and links in sync with the repo.
 - The affected `Docs/` files (and `Agents/Research/` when research resolves a question).
 
 Docs are written in English, concise and structured. Every `Docs/*.md` file keeps its status line at the top and is refined in the milestone that implements it. No empty sections, no "TBD" (except build and test commands marked "set in M1").
@@ -109,7 +110,7 @@ For any change:
 - The request is fully implemented and checked against its exact paths, names and numbers.
 - The smallest useful check passed (build, typecheck, or the focused test that covers the logic).
 - No hard rule above is broken.
-- `Agents/Memory.md`, `Agents/Decisions.md` and the affected docs are updated.
+- `Agents/Memory.md`, `Agents/Decisions.md`, `README.md` (for any change that affects it) and the affected docs are updated.
 - For a milestone: every box in the checklist is ticked, the reviewer agent has no open findings, and the release steps in `Docs/Releases.md` are done.
 
 ## When to ask the user
