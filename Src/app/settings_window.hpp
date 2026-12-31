@@ -21,11 +21,27 @@ struct ComponentOptionView {
     std::string value;
 };
 
+/// One icon state of a line element (for example battery "low" or sound "mute").
+struct ElementStateView {
+    std::string state;
+    std::wstring label;
+    std::wstring glyph;          // default glyph (single character)
+    std::wstring override_glyph; // current override (empty when none)
+};
+
 struct ComponentView {
     std::string id;
     std::string title;
     bool enabled = true;
     std::vector<ComponentOptionView> options;
+    // Line element controls (apply to island, pill and bar together).
+    bool has_slot = false;
+    bool shown = true;
+    bool can_move_up = false;
+    bool can_move_down = false;
+    float min_width = 0.0f;
+    std::string label_mode = "both"; // "icon", "text" or "both"
+    std::vector<ElementStateView> icon_states;
 };
 
 struct ExtensionView {
@@ -59,14 +75,14 @@ struct UpdateView {
     std::wstring downloaded_file;
 };
 
-/// One element row in Settings > Menu bar (all slots of the active mode's layout).
+/// Kept for the App's layout code; the Elements list no longer renders in the Menu bar pane.
 struct MenuSlotView {
     std::string id;
     std::wstring title;
     bool hidden = false;
     bool icon_only = false;
     bool separator = false;
-    bool enabled = true; // the component behind the slot is switched on
+    bool enabled = true;
     float min_width = 0.0f;
 };
 
@@ -96,12 +112,12 @@ struct SettingsData {
 
     // Live preview strip (drawn by the App with the real renderer and components).
     std::function<void(island::ui::Renderer&, const island::ui::RectF&)> draw_preview;
-    std::vector<PreviewItem> preview_items; // order: left to right
-    std::vector<PreviewItem> preview_hidden; // hidden elements (chips under the tray)
+    std::vector<PreviewItem> preview_items;  // kept for the App, not rendered as hit targets
+    std::vector<PreviewItem> preview_hidden; // kept for the App
     std::string selected_slot;
-    std::wstring preview_message; // shown instead of the preview when it cannot draw
+    std::wstring preview_message;
 
-    // Settings > Menu bar: row options and elements of the active mode's layout.
+    // Settings > Menu bar: global row options of the active mode's layout.
     bool bar_mode = false;
     std::string mode_name = "island";
     std::string row_align = "left";
@@ -111,6 +127,9 @@ struct SettingsData {
     float icon_size = 14.0f;
     float text_size = 0.0f;
     std::vector<MenuSlotView> menu_slots;
+
+    // Separators of the active layout (Components > Layout section).
+    std::vector<std::string> layout_separators;
 };
 
 /// Actions from the Settings window back to the App. All of them persist and redraw.
@@ -145,7 +164,7 @@ struct SettingsActions {
     std::function<void()> update_install;
     std::function<void()> close_window;
 
-    // Menu bar pane and the preview strip (they edit the active mode's layout).
+    // Menu bar pane (global row options of the active mode layout).
     std::function<void(const std::string&)> select_slot;
     std::function<void(const std::string&, const std::string&, bool, float)> preview_reorder;
     std::function<void(const std::string&, bool)> preview_set_hidden;
@@ -158,11 +177,21 @@ struct SettingsActions {
     std::function<void()> reset_layout;
     std::function<void(const std::string&, float)> set_layout_option;
     std::function<void(const std::string&)> set_row_align;
+
+    // Components pane: per-element settings shared by island, pill and bar.
+    std::function<void(const std::string&, bool)> set_element_hidden;
+    std::function<void(const std::string&, const std::string&)> set_element_label_mode;
+    std::function<void(const std::string&, int)> move_element_step;
+    std::function<void(const std::string&, float)> set_element_min_width;
+    std::function<void(const std::string&, const std::string&, const std::string&)>
+        set_element_icon_override; // component, state, glyph ("" resets)
+    std::function<void(const std::string&)> reset_component;
+    std::function<void(const std::string&)> remove_separator;
 };
 
-/// Custom-drawn Settings window content (island_ui): tabs, live preview strip, grouped
-/// options with sections, keyboard focus and hit testing. The App owns the window, backdrop,
-/// glass capture and the preview drawing.
+/// Custom-drawn Settings window content (island_ui): tabs, live preview strip, component
+/// cards and options, keyboard focus, hit testing and the icon glyph picker. The App owns the
+/// native window and draws the preview.
 class SettingsWindow {
 public:
     SettingsWindow();
@@ -172,23 +201,21 @@ public:
     const std::string& pane() const {
         return pane_;
     }
-    /// Reset transient state (edit fields, scroll, focus) when the window opens.
+    /// Reset transient state (edit fields, scroll, focus, picker) when the window opens.
     void reset();
 
     void render(island::ui::Renderer& renderer, float width, float height,
                 const island::core::Theme& theme, bool dark, float dpi, const SettingsData& data);
     void on_mouse_down(float x, float y);
-    /// Returns true when a slider, drag or drop indicator changed and a repaint is needed.
+    /// Returns true when a slider or the picker grid scrolled and a repaint is needed.
     bool on_mouse_move(float x, float y);
     void on_mouse_up(float x, float y);
     void on_wheel(float delta, float x, float y);
-    /// Returns true when the key was consumed. Esc cancels an edit field first.
+    /// Returns true when the key was consumed. Esc closes the picker or cancels an edit first.
     bool on_key(unsigned int vk);
     void on_char(wchar_t ch);
 
     static const std::vector<std::string>& pane_names();
-    /// Preview tray geometry for a given window width in DIPs. The App uses the content rect
-    /// to place the preview elements and draws the preview into it.
     static island::ui::RectF preview_tray_rect(float width);
     static island::ui::RectF preview_content_rect(float width);
 
@@ -207,12 +234,16 @@ private:
         FlyoutTrigger,
         ProfileNew,
         ProfileRename,
+        GlyphSearch,
+        GlyphHex,
     };
 
     void render_title(RenderCtx& ctx);
     void render_tabs(RenderCtx& ctx);
     void render_preview(RenderCtx& ctx);
     void render_components(RenderCtx& ctx);
+    void render_component_card(RenderCtx& ctx, const ComponentView& component);
+    void render_glyph_picker(RenderCtx& ctx);
     void render_menu_bar(RenderCtx& ctx);
     void render_accounts(RenderCtx& ctx);
     void render_shortcuts(RenderCtx& ctx);
@@ -235,6 +266,8 @@ private:
                      float value, bool available);
     void draw_text_field(RenderCtx& ctx, float x, float y, float width, EditField field,
                          const std::wstring& label, const std::wstring& value);
+    void draw_plain_field(RenderCtx& ctx, const island::ui::RectF& rect, EditField field,
+                          const std::wstring& value, const std::wstring& placeholder);
     void draw_section(RenderCtx& ctx, const std::wstring& title, const std::wstring& description);
     void draw_row_text(RenderCtx& ctx, float x, float row_top, float width,
                        const std::wstring& label, const std::wstring& description);
@@ -247,6 +280,12 @@ private:
     void commit_edit();
     void cancel_edit();
     void ensure_focus_visible();
+    void open_picker(const std::string& component, const std::wstring& component_title,
+                     const ElementStateView& state);
+    void close_picker();
+    bool apply_hex_override();
+    island::ui::RectF picker_panel_rect(float width, float height) const;
+    island::ui::RectF picker_grid_rect(float width, float height) const;
 
     SettingsActions actions_;
     float dpi_ = 96.0f;
@@ -260,6 +299,7 @@ private:
     float content_top_ = 240.0f;
     float content_bottom_ = 560.0f;
     bool in_preview_ = false;
+    bool in_picker_ = false;
     float content_left_ = 24.0f;
     float content_right_ = 836.0f;
     float scroll_ = 0.0f;
@@ -275,15 +315,17 @@ private:
     float tab_scroll_ = 0.0f;
     int focus_index_ = -1;
     bool keyboard_mode_ = false;
-    // Preview drag state.
-    std::string drag_slot_;
-    std::string drag_neighbor_;
-    bool drag_place_after_ = false;
-    bool drag_moved_ = false;
-    bool drag_from_hidden_ = false;
-    bool drag_hidden_applied_ = false;
-    island::ui::PointF drag_start_{};
-    float drop_indicator_x_ = -1.0f;
+
+    // Glyph picker state.
+    bool picker_open_ = false;
+    std::string picker_component_;
+    std::string picker_state_;
+    std::wstring picker_component_title_;
+    std::wstring picker_state_label_;
+    std::wstring picker_search_;
+    std::wstring picker_hex_;
+    int picker_scroll_ = 0;
+    int picker_filtered_count_ = 0;
 };
 
 } // namespace island::app

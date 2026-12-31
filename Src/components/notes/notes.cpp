@@ -58,11 +58,24 @@ void NotesComponent::save() const {
 }
 
 Snapshot NotesComponent::snapshot() const {
+    const auto label_it = services_.options.find("showLabel");
+    const bool show_label = label_it == services_.options.end() || label_it->second.empty() ||
+                            label_it->second != "off";
     if (!loaded_) {
-        return Snapshot{L"\uE70B", L"Notes", L"", L"", -1.0f};
+        Snapshot fallback{L"\uE70B", L"Notes", L"", L"", -1.0f};
+        fallback.state = L"default";
+        if (!show_label) {
+            fallback.value.clear();
+            fallback.compact.clear();
+        }
+        return fallback;
     }
     Snapshot s;
     s.symbol = L"\uE70B"; // edit
+    s.state = L"default";
+    if (!show_label) {
+        return s;
+    }
     // The one-line label stays "Notes"; the note text lives in the flyout only.
     s.compact = L"Notes";
     if (text_.empty()) {

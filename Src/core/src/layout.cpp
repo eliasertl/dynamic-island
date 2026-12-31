@@ -14,8 +14,11 @@ namespace {
 
 using json = nlohmann::json;
 
-LayoutSlot slot(std::string id, float x, float y, float width, float height, bool right = false) {
-    return LayoutSlot{std::move(id), x, y, width, height, right};
+LayoutSlot slot(std::string id, float x, float y, float width, float height, bool right = false,
+                bool icon_only = false) {
+    LayoutSlot result{std::move(id), x, y, width, height, right};
+    result.icon_only = icon_only;
+    return result;
 }
 
 bool read_float(const json& item, const char* key, float& out, std::string& error,
@@ -65,13 +68,15 @@ Layout default_layout(AppMode mode) {
             slot("media", 122.0f, 4.0f, 160.0f, 22.0f),
             slot("notes", 286.0f, 4.0f, 58.0f, 22.0f),
             slot("launcher", 348.0f, 4.0f, 58.0f, 22.0f),
-            slot("controlpanel", 410.0f, 4.0f, 112.0f, 22.0f),
-            slot("timers", 526.0f, 4.0f, 60.0f, 22.0f),
-            slot("layout", 474.0f, 4.0f, 64.0f, 22.0f),
-            slot("volume", 542.0f, 4.0f, 64.0f, 22.0f),
-            slot("battery", 610.0f, 4.0f, 128.0f, 22.0f),
-            slot("sysmon", 742.0f, 4.0f, 132.0f, 22.0f),
-            slot("worldclock", 878.0f, 4.0f, 84.0f, 22.0f),
+            slot("wifi", 410.0f, 4.0f, 120.0f, 22.0f),
+            slot("bluetooth", 534.0f, 4.0f, 44.0f, 22.0f, false, true),
+            slot("controlpanel", 582.0f, 4.0f, 112.0f, 22.0f),
+            slot("layout", 698.0f, 4.0f, 64.0f, 22.0f),
+            slot("timers", 766.0f, 4.0f, 60.0f, 22.0f),
+            slot("volume", 830.0f, 4.0f, 64.0f, 22.0f),
+            slot("battery", 898.0f, 4.0f, 128.0f, 22.0f),
+            slot("sysmon", 1030.0f, 4.0f, 132.0f, 22.0f),
+            slot("worldclock", 1166.0f, 4.0f, 84.0f, 22.0f),
         };
     } else {
         // Top bar (28 DIP): the same one line with 4 DIP gaps. The left group starts at the
@@ -83,7 +88,9 @@ Layout default_layout(AppMode mode) {
             slot("media", 122.0f, 3.0f, 160.0f, 22.0f),
             slot("notes", 286.0f, 3.0f, 58.0f, 22.0f),
             slot("launcher", 348.0f, 3.0f, 58.0f, 22.0f),
-            slot("controlpanel", 410.0f, 3.0f, 112.0f, 22.0f),
+            slot("wifi", 410.0f, 3.0f, 120.0f, 22.0f),
+            slot("bluetooth", 534.0f, 3.0f, 44.0f, 22.0f, false, true),
+            slot("controlpanel", 582.0f, 3.0f, 112.0f, 22.0f),
             slot("worldclock", 8.0f, 3.0f, 84.0f, 22.0f, true),
             slot("sysmon", 96.0f, 3.0f, 132.0f, 22.0f, true),
             slot("battery", 232.0f, 3.0f, 128.0f, 22.0f, true),
@@ -211,6 +218,7 @@ LayoutResult parse_layout(std::string_view text, AppMode mode) {
             !read_float(item, "minWidth", placement.min_width, result.error, "layout component") ||
             !read_bool(item, "hidden", placement.hidden, result.error, "layout component") ||
             !read_bool(item, "iconOnly", placement.icon_only, result.error, "layout component") ||
+            !read_bool(item, "textOnly", placement.text_only, result.error, "layout component") ||
             !read_bool(item, "separator", placement.separator, result.error, "layout component")) {
             return result;
         }
@@ -219,8 +227,14 @@ LayoutResult parse_layout(std::string_view text, AppMode mode) {
             result.error = "layout slot position and size are out of range";
             return result;
         }
-        if (placement.separator && (placement.hidden || placement.icon_only)) {
-            result.error = "separator '" + placement.id + "' cannot be hidden or icon-only";
+        if (placement.separator &&
+            (placement.hidden || placement.icon_only || placement.text_only)) {
+            result.error =
+                "separator '" + placement.id + "' cannot be hidden, icon-only or text-only";
+            return result;
+        }
+        if (placement.icon_only && placement.text_only) {
+            result.error = "slot '" + placement.id + "' cannot be icon-only and text-only";
             return result;
         }
         const auto anchor_it = item.find("anchor");
@@ -245,9 +259,26 @@ LayoutResult parse_layout(std::string_view text, AppMode mode) {
     }
 
     // Add components that are missing from an older or partial file at their default slot.
+    // The Wi-Fi and Bluetooth elements join before the Control Panel slot (layout v5).
+    const int source_version = version_it != root.end() ? version_it->get<int>() : 1;
     const Layout defaults = default_layout(mode);
     for (const LayoutSlot& fallback : defaults.slots) {
-        if (find_slot(layout, fallback.id) == nullptr) {
+        if (find_slot(layout, fallback.id) != nullptr) {
+            continue;
+        }
+        const bool new_element = fallback.id == "wifi" || fallback.id == "bluetooth";
+        LayoutSlot* control_panel = find_slot(layout, "controlpanel");
+        if (source_version < 5 && new_element && control_panel != nullptr) {
+            std::size_t index = static_cast<std::size_t>(control_panel - layout.slots.data());
+            if (fallback.id == "bluetooth") {
+                const LayoutSlot* wifi = find_slot(layout, "wifi");
+                if (wifi != nullptr && wifi > layout.slots.data() && wifi < control_panel) {
+                    index = static_cast<std::size_t>(wifi - layout.slots.data()) + 1;
+                }
+            }
+            layout.slots.insert(layout.slots.begin() + static_cast<std::ptrdiff_t>(index),
+                                fallback);
+        } else {
             layout.slots.push_back(fallback);
         }
     }
@@ -296,6 +327,9 @@ bool save_layout_file(const std::filesystem::path& file, const Layout& layout, s
         }
         if (placement.icon_only) {
             item["iconOnly"] = true;
+        }
+        if (placement.text_only) {
+            item["textOnly"] = true;
         }
         if (placement.separator) {
             item["separator"] = true;
@@ -437,8 +471,8 @@ bool layouts_equal(const Layout& a, const Layout& b) {
         const LayoutSlot* slot_b = find_slot(b, slot_a.id);
         if (slot_b == nullptr || slot_a.anchor_right != slot_b->anchor_right ||
             slot_a.hidden != slot_b->hidden || slot_a.icon_only != slot_b->icon_only ||
-            slot_a.separator != slot_b->separator || std::fabs(slot_a.x - slot_b->x) > 1e-3f ||
-            std::fabs(slot_a.y - slot_b->y) > 1e-3f ||
+            slot_a.text_only != slot_b->text_only || slot_a.separator != slot_b->separator ||
+            std::fabs(slot_a.x - slot_b->x) > 1e-3f || std::fabs(slot_a.y - slot_b->y) > 1e-3f ||
             std::fabs(slot_a.width - slot_b->width) > 1e-3f ||
             std::fabs(slot_a.height - slot_b->height) > 1e-3f ||
             std::fabs(slot_a.min_width - slot_b->min_width) > 1e-3f) {

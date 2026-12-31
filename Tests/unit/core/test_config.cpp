@@ -17,7 +17,7 @@ TEST_CASE("valid settings parse", "[core][config]") {
         "performanceOverlay": true
     })");
     REQUIRE(result.ok);
-    REQUIRE(result.settings.version == 2);
+    REQUIRE(result.settings.version == 3);
     REQUIRE(result.settings.mode == AppMode::Bar);
     REQUIRE(result.settings.glass_mode == GlassMode::Liquid);
     REQUIRE(result.settings.theme == "midnight");
@@ -232,7 +232,7 @@ TEST_CASE("M4 settings fields parse, validate and save", "[core][config]") {
     std::filesystem::remove(temp, ec);
 }
 
-TEST_CASE("settings version 2 migrates version 1 and validates the theme variant",
+TEST_CASE("settings version 3 migrates older files and validates the theme variant",
           "[core][config]") {
     REQUIRE(theme_variant_valid("auto"));
     REQUIRE(theme_variant_valid("light"));
@@ -240,20 +240,21 @@ TEST_CASE("settings version 2 migrates version 1 and validates the theme variant
     REQUIRE_FALSE(theme_variant_valid("blue"));
     REQUIRE_FALSE(theme_variant_valid(""));
 
-    // A version 1 file has no themeVariant: it migrates to version 2 with the default "auto".
+    // A version 1 file has no themeVariant: it migrates to version 3 with the default "auto".
     const SettingsResult migrated = parse_settings(R"({"version": 1, "mode": "pill"})");
     REQUIRE(migrated.ok);
-    REQUIRE(migrated.settings.version == 2);
+    REQUIRE(migrated.settings.version == 3);
     REQUIRE(migrated.settings.theme_variant == "auto");
     REQUIRE(migrated.settings.mode == AppMode::Pill);
 
     const SettingsResult dark = parse_settings(R"({"version": 2, "themeVariant": "dark"})");
     REQUIRE(dark.ok);
-    REQUIRE(dark.settings.version == 2);
+    REQUIRE(dark.settings.version == 3);
     REQUIRE(dark.settings.theme_variant == "dark");
     REQUIRE(parse_settings(R"({"themeVariant": "light"})").settings.theme_variant == "light");
 
-    REQUIRE_FALSE(parse_settings(R"({"version": 3})").ok);
+    REQUIRE(parse_settings(R"({"version": 3})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"version": 4})").ok);
     REQUIRE_FALSE(parse_settings(R"({"version": 0})").ok);
     REQUIRE_FALSE(parse_settings(R"({"themeVariant": "blue"})").ok);
     REQUIRE_FALSE(parse_settings(R"({"themeVariant": 1})").ok);
@@ -266,8 +267,29 @@ TEST_CASE("settings version 2 migrates version 1 and validates the theme variant
     REQUIRE(save_settings(temp, settings, error));
     Settings reloaded;
     REQUIRE(load_settings(temp, reloaded, error));
-    REQUIRE(reloaded.version == 2);
+    REQUIRE(reloaded.version == 3);
     REQUIRE(reloaded.theme_variant == "light");
     std::error_code ec;
     std::filesystem::remove(temp, ec);
+
+    // Icon overrides: component -> state -> 4-5 hex digit codepoint.
+    const SettingsResult overrides = parse_settings(R"({
+        "version": 3,
+        "iconOverrides": {"battery": {"charging": "E85B", "full": "E859"}, "wifi": {"off": "E871"}}
+    })");
+    REQUIRE(overrides.ok);
+    REQUIRE(overrides.settings.icon_overrides.at("battery").at("charging") == "E85B");
+    REQUIRE(overrides.settings.icon_overrides.at("wifi").at("off") == "E871");
+    REQUIRE_FALSE(parse_settings(R"({"iconOverrides": []})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"iconOverrides": {"clock": []}})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"iconOverrides": {"battery": {"full": 123}}})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"iconOverrides": {"battery": {"full": "XYZ"}}})").ok);
+    REQUIRE_FALSE(parse_settings(R"({"iconOverrides": {"battery": {"full": "123"}}})").ok);
+    Settings with_override;
+    with_override.icon_overrides["battery"]["charging"] = "E85B";
+    REQUIRE(save_settings(temp, with_override, error));
+    REQUIRE(load_settings(temp, reloaded, error));
+    REQUIRE(reloaded.icon_overrides == with_override.icon_overrides);
+    std::error_code override_ec;
+    std::filesystem::remove(temp, override_ec);
 }

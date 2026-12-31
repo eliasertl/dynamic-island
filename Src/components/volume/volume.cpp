@@ -202,6 +202,10 @@ void VolumeComponent::tick() {
 }
 
 bool VolumeComponent::activate() {
+    const auto it = services_.options.find("muteOnClick");
+    if (it != services_.options.end() && it->second == "off") {
+        return false;
+    }
     const bool ok = platform::toggle_mute();
     if (ok && services_.request_redraw) {
         services_.request_redraw();
@@ -304,14 +308,35 @@ Snapshot VolumeComponent::snapshot() const {
         s.value = L"Volume";
         s.detail = L"Audio unavailable";
         s.compact = L"Volume";
+        s.state = L"default";
         return s;
     }
-    s.symbol = volume.muted ? L"\uE74F" : L"\uE767";
+    // Value state glyphs: mute, low (<34 %), medium (34-67 %), high (>67 %).
+    std::wstring state_symbol = L"\uE767";
+    if (volume.muted) {
+        state_symbol = L"\uE74F";
+        s.state = L"mute";
+    } else if (volume.level < 0.34f) {
+        state_symbol = L"\uE993";
+        s.state = L"low";
+    } else if (volume.level < 0.67f) {
+        state_symbol = L"\uE994";
+        s.state = L"medium";
+    } else {
+        state_symbol = L"\uE767";
+        s.state = L"high";
+    }
+    s.symbol = state_symbol;
+    const auto show_it = services_.options.find("showPercent");
+    const bool show_percent =
+        show_it == services_.options.end() || show_it->second.empty() || show_it->second != "off";
     wchar_t value[32]{};
     if (volume.muted) {
         wcscpy_s(value, L"Muted");
-    } else {
+    } else if (show_percent) {
         swprintf_s(value, L"%d%%", static_cast<int>(volume.level * 100.0f + 0.5f));
+    } else {
+        wcscpy_s(value, L"Volume");
     }
     s.value = value;
     s.compact = value;

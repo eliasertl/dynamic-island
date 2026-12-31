@@ -2,6 +2,7 @@
 
 #include "island/core/config.hpp"
 #include "island/core/theme.hpp"
+#include "island/platform/audio_outputs.hpp"
 #include "island/platform/quick_settings.hpp"
 #include "island/shell/control_panel.hpp"
 #include "island/ui/renderer.hpp"
@@ -63,9 +64,12 @@ struct ControlPanelHost {
     // Dark Mode tile: the app colour variant (Settings > Appearance).
     std::function<bool()> app_dark;
     std::function<void(bool dark)> set_app_dark;
-    // The flyout height changed (tiles added or removed, error line shown or cleared): the
-    // App lays out the window again.
+    // The flyout height changed (tiles added or removed, error line shown or cleared, Sound
+    // expanded): the App lays out the window again.
     std::function<void()> layout_changed;
+    // Per-state glyph override (component id, state key) -> glyph; empty when none is set.
+    std::function<std::wstring(const std::string& component, const std::string& state)>
+        icon_override;
 };
 
 /// State and input for the Control Panel flyout window. The App owns the window and backdrop;
@@ -126,6 +130,13 @@ public:
     bool on_mouse_move(float x, float y);
     bool on_mouse_leave();
     void on_mouse_up(float x, float y);
+    /// Mouse wheel over the expanded Sound output list scrolls it. Returns true when the list
+    /// scrolled and a repaint is needed.
+    bool on_wheel(float delta, float x, float y);
+    /// True while the Sound tile is expanded to its 4x4 output list.
+    bool sound_expanded() const {
+        return sound_expanded_;
+    }
     /// Keyboard: Esc leaves edit mode; arrows/Tab move the tile focus; Enter or Space activates
     /// the focused tile; Delete removes it and R resizes it in edit mode.
     /// Returns true when it consumed the key.
@@ -148,12 +159,15 @@ private:
             Nearby,
             Ssid,
             Action,
+            Outputs,
         };
         Kind kind = Kind::Refresh;
         std::uint64_t seq = 0;       // radio sequence for Radio/Ssid, focus sequence for Focus
         std::uint64_t focus_seq = 0; // Refresh: focus sequence when the job was queued
+        std::uint64_t outputs_seq = 0; // Outputs: generation of the output list request
         int attempt = 0;             // Ssid: retry number (1-based)
         std::string error;
+        std::vector<platform::AudioOutput> outputs;
         bool have_radios = false;
         platform::RadioStates radios;
         std::wstring ssid;
@@ -179,6 +193,9 @@ private:
         std::array<island::ui::RectF, 3> media{};
         island::ui::RectF mute_button;
         island::ui::RectF output_button;
+        island::ui::RectF outputs_area;
+        // Expanded Sound output list rows: (index in outputs_, rect).
+        std::vector<std::pair<std::size_t, island::ui::RectF>> output_rows;
     };
 
     bool is_extension_id(const std::string& id) const;
@@ -229,7 +246,23 @@ private:
                        bool pending, float hover, float press);
     void render_slider(island::ui::Renderer& renderer, const shell::ControlPanelTile& tile,
                        const island::ui::RectF& rect, const core::Theme& theme,
-                       const core::ColorSet& colors, float exponent, bool is_sound, float hover);
+                       const core::ColorSet& colors, float exponent, bool is_sound, float hover,
+                       bool draw_bg = true, float layer_alpha = 1.0f,
+                       bool draw_output = true);
+    void render_slider_bg(island::ui::Renderer& renderer, const shell::ControlPanelTile& tile,
+                          const island::ui::RectF& rect, const core::Theme& theme, float exponent,
+                          float hover);
+    void render_sound_outputs(island::ui::Renderer& renderer, const shell::ControlPanelTile& tile,
+                              const island::ui::RectF& rect, const core::Theme& theme,
+                              const core::ColorSet& colors, float exponent, float hover,
+                              bool draw_bg, float layer_alpha, bool draw_output = true);
+    void expand_sound();
+    void collapse_sound();
+    void request_outputs();
+    void set_default_output(std::size_t index);
+    shell::ControlPanelLayout effective_layout() const;
+    std::wstring state_icon(const std::string& component, const std::string& state,
+                            const std::wstring& fallback) const;
     void render_media(island::ui::Renderer& renderer, const island::ui::RectF& rect,
                       const core::Theme& theme, const core::ColorSet& colors, float exponent,
                       float hover);
@@ -251,6 +284,17 @@ private:
     bool volume_available_ = false;
     float volume_ = 0.0f;
     bool volume_muted_ = false;
+    // Sound tile 4x4 output menu (not saved to the layout).
+    bool sound_expanded_ = false;
+    float expand_motion_ = 0.0f;
+    float expand_target_ = 0.0f;
+    float sound_morph_t_ = 0.0f; // render interpolation 0 = 4x1, 1 = 4x4
+    float sound_shape_exp_ = 2.0f; // squircle exponent morphs from capsule to theme
+    std::vector<platform::AudioOutput> outputs_;
+    bool outputs_loading_ = false;
+    std::wstring outputs_error_;
+    int outputs_scroll_ = 0;
+    std::uint64_t outputs_seq_ = 0;
     MediaTileState media_;
     std::shared_ptr<const std::vector<std::uint8_t>> artwork_source_;
     std::vector<std::uint8_t> artwork_pixels_;

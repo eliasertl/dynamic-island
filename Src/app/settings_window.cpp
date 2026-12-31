@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cwchar>
+#include <iterator>
 
 namespace island::app {
 namespace {
@@ -60,16 +61,156 @@ std::string extension_type_label(const std::string& type) {
     return type;
 }
 
-constexpr float kTitleHeight = 44.0f;
-constexpr float kTabTop = 46.0f;
+// The window has a native title bar, so the custom tab strip starts near the top.
+constexpr float kTitleHeight = 0.0f;
+constexpr float kTabTop = 14.0f;
 constexpr float kTabHeight = 30.0f;
 constexpr float kTabGap = 4.0f;
 constexpr float kTabPad = 22.0f;
-constexpr float kPreviewTop = 86.0f;
+constexpr float kPreviewTop = 54.0f;
 constexpr float kTrayHeight = 72.0f;
 constexpr float kPreviewMargin = 16.0f;
 constexpr float kLabelColumn = 296.0f;
 constexpr float kRowHeight = 44.0f;
+
+struct GlyphEntry {
+    std::wstring name;
+    wchar_t glyph = 0;
+};
+
+std::wstring lower_wide(std::wstring text) {
+    for (wchar_t& ch : text) {
+        if (ch >= L'A' && ch <= L'Z') {
+            ch = static_cast<wchar_t>(ch - L'A' + L'a');
+        }
+    }
+    return text;
+}
+
+std::wstring glyph_hex(wchar_t glyph) {
+    wchar_t buffer[16]{};
+    swprintf_s(buffer, L"U+%04X", static_cast<unsigned>(glyph));
+    return buffer;
+}
+
+/// Built-in glyph table for the icon picker. Every codepoint exists in Segoe Fluent Icons.
+const std::vector<GlyphEntry>& glyph_entries() {
+    static const std::vector<GlyphEntry> entries = [] {
+        std::vector<GlyphEntry> list = {
+            {L"Menu", 0xE700},          {L"Wifi", 0xE701},
+            {L"Bluetooth", 0xE702},     {L"Devices", 0xE703},
+            {L"Broadcast", 0xE704},     {L"Shield", 0xE705},
+            {L"Brightness", 0xE706},    {L"Location", 0xE707},
+            {L"Moon", 0xE708},          {L"Airplane", 0xE709},
+            {L"Tablet", 0xE70A},        {L"Chevron down", 0xE70D},
+            {L"Chevron up", 0xE70E},    {L"Edit", 0xE70F},
+            {L"Add", 0xE710},           {L"Close", 0xE711},
+            {L"More", 0xE712},          {L"Settings", 0xE713},
+            {L"Video", 0xE714},         {L"Mail", 0xE715},
+            {L"People", 0xE716},        {L"Pin", 0xE718},
+            {L"Link", 0xE71B},          {L"Details", 0xE71D},
+            {L"Search", 0xE721},        {L"Camera", 0xE722},
+            {L"Attach", 0xE723},        {L"Refresh", 0xE72C},
+            {L"Share", 0xE72D},         {L"Lock", 0xE72E},
+            {L"Star", 0xE734},          {L"Star filled", 0xE735},
+            {L"Print", 0xE749},         {L"Delete", 0xE74D},
+            {L"Mute", 0xE74F},          {L"Volume", 0xE767},
+            {L"Play", 0xE768},          {L"Pause", 0xE769},
+            {L"Chevron left", 0xE76B},  {L"Chevron right", 0xE76C},
+            {L"Output", 0xE772},        {L"Globe", 0xE774},
+            {L"Contact", 0xE77B},       {L"Unlock", 0xE785},
+            {L"Calendar", 0xE787},      {L"Eye", 0xE7B3},
+            {L"Warning", 0xE7BA},       {L"Flag", 0xE7C1},
+            {L"Document", 0xE7C3},      {L"Message", 0xE7E7},
+            {L"Laptop", 0xE7F8},        {L"Grid", 0xE80A},
+            {L"Home", 0xE80F},          {L"Recent", 0xE81C},
+            {L"Clock", 0xE823},         {L"Battery charging full", 0xE83E},
+            {L"Battery full", 0xE83F},  {L"Cloud", 0xE753},
+            {L"Battery empty", 0xE850}, {L"Battery charging 0", 0xE85A},
+            {L"Wifi off", 0xE871},      {L"Wifi 1", 0xE872},
+            {L"Wifi 2", 0xE873},        {L"Wifi 3", 0xE874},
+            {L"Sync", 0xE895},          {L"Download", 0xE896},
+            {L"Upload", 0xE898},        {L"List details", 0xE8A4},
+            {L"View all", 0xE8A9},      {L"Folder", 0xE8B7},
+            {L"Calculator", 0xE8EF},    {L"Stopwatch", 0xE916},
+            {L"Clock alt", 0xE917},     {L"Info", 0xE946},
+            {L"Sliders", 0xE9E9},       {L"Gears", 0xE9F5},
+            {L"List", 0xEA37},          {L"Bell", 0xEA8F},
+            {L"Lightbulb", 0xEA80},     {L"Microphone", 0xE720},
+            {L"Full screen", 0xE740},   {L"Back", 0xE72B},
+            {L"Cancel", 0xE894},
+        };
+        for (int level = 1; level <= 9; ++level) {
+            list.push_back(
+                {L"Battery " + std::to_wstring(level), static_cast<wchar_t>(0xE850 + level)});
+            list.push_back({L"Battery charging " + std::to_wstring(level),
+                            static_cast<wchar_t>(0xE85A + level)});
+            list.push_back(
+                {L"Battery saver " + std::to_wstring(level), static_cast<wchar_t>(0xE863 + level)});
+        }
+        return list;
+    }();
+    return entries;
+}
+
+std::vector<const GlyphEntry*> filtered_glyphs(const std::wstring& query) {
+    std::vector<const GlyphEntry*> out;
+    std::wstring needle = lower_wide(query);
+    while (!needle.empty() && needle.front() == L' ') {
+        needle.erase(needle.begin());
+    }
+    while (!needle.empty() && needle.back() == L' ') {
+        needle.pop_back();
+    }
+    for (const GlyphEntry& entry : glyph_entries()) {
+        if (needle.empty() || lower_wide(entry.name).find(needle) != std::wstring::npos ||
+            lower_wide(glyph_hex(entry.glyph)).find(needle) != std::wstring::npos) {
+            out.push_back(&entry);
+        }
+    }
+    return out;
+}
+
+/// Parse a hex codepoint like "E83F", "U+E83F" or "0xE83F". Returns 0 when invalid.
+wchar_t parse_hex_glyph(const std::wstring& text) {
+    std::wstring digits = text;
+    while (!digits.empty() && digits.front() == L' ') {
+        digits.erase(digits.begin());
+    }
+    while (!digits.empty() && digits.back() == L' ') {
+        digits.pop_back();
+    }
+    std::wstring lower = lower_wide(digits);
+    if (lower.rfind(L"u+", 0) == 0) {
+        digits = digits.substr(2);
+    } else if (lower.rfind(L"0x", 0) == 0) {
+        digits = digits.substr(2);
+    }
+    if (digits.empty() || digits.size() > 5) {
+        return 0;
+    }
+    unsigned value = 0;
+    for (const wchar_t ch : digits) {
+        unsigned digit = 0;
+        if (ch >= L'0' && ch <= L'9') {
+            digit = static_cast<unsigned>(ch - L'0');
+        } else if (ch >= L'a' && ch <= L'f') {
+            digit = static_cast<unsigned>(ch - L'a' + 10);
+        } else if (ch >= L'A' && ch <= L'F') {
+            digit = static_cast<unsigned>(ch - L'A' + 10);
+        } else {
+            return 0;
+        }
+        value = value * 16 + digit;
+    }
+    if (value < 0xE000 || value > 0xF8FF) {
+        return 0;
+    }
+    return static_cast<wchar_t>(value);
+}
+
+constexpr int kGlyphColumns = 6;
+constexpr float kGlyphCellHeight = 58.0f;
 
 /// Thin 2 DIP focus frame around a control (drawn after the control content, outline only).
 void draw_focus_frame(island::ui::Renderer& renderer, const island::ui::RectF& rect,
@@ -149,7 +290,10 @@ void SettingsWindow::reset() {
     scroll_ = 0.0f;
     cancel_edit();
     slider_drag_.clear();
-    drag_slot_.clear();
+    picker_open_ = false;
+    picker_search_.clear();
+    picker_hex_.clear();
+    picker_scroll_ = 0;
     focus_index_ = -1;
     keyboard_mode_ = false;
     tab_scroll_ = 0.0f;
@@ -192,6 +336,16 @@ void SettingsWindow::commit_edit() {
             actions_.profile_rename(from, text);
         }
         break;
+    case EditField::GlyphSearch:
+        picker_search_ = buffer;
+        picker_scroll_ = 0;
+        break;
+    case EditField::GlyphHex:
+        picker_hex_ = buffer;
+        if (parse_hex_glyph(picker_hex_) != 0) {
+            apply_hex_override();
+        }
+        break;
     case EditField::None:
         break;
     }
@@ -202,7 +356,7 @@ void SettingsWindow::add_hit(const island::ui::RectF& rect, std::function<void()
     // Scrolling-content hits are clamped to the visible band, so a scrolled-out control cannot
     // be clicked through the tabs or the preview tray.
     island::ui::RectF clipped = rect;
-    if (!in_preview_) {
+    if (!in_preview_ && !in_picker_) {
         if (rect.bottom < content_top_ || rect.top > content_bottom_) {
             return;
         }
@@ -361,6 +515,49 @@ void SettingsWindow::draw_text_field(RenderCtx& ctx, float x, float y, float wid
     }
 }
 
+void SettingsWindow::draw_plain_field(RenderCtx& ctx, const island::ui::RectF& rect,
+                                      EditField field, const std::wstring& value,
+                                      const std::wstring& placeholder) {
+    const bool active = editing_ == field;
+    ctx.r.fill_squircle(rect, ctx.theme.radius.control, ctx.theme.squircle_exponent,
+                        with_alpha(ctx.colors.surface, active ? 0.95f : 0.72f));
+    ctx.r.fill_squircle(island::ui::RectF{rect.left, rect.top, rect.right, rect.top + 1.0f}, 0.5f,
+                        ctx.theme.squircle_exponent, with_alpha(ctx.colors.separator, 0.9f));
+    if (active) {
+        ctx.r.fill_squircle(
+            island::ui::RectF{rect.left + 8.0f, rect.bottom - 1.5f, rect.right - 8.0f, rect.bottom},
+            0.75f, ctx.theme.squircle_exponent, ctx.colors.accent);
+    }
+    const std::wstring shown = active ? edit_buffer_ : value;
+    if (shown.empty()) {
+        ctx.r.draw_text(
+            placeholder,
+            island::ui::RectF{rect.left + 10.0f, rect.top, rect.right - 10.0f, rect.bottom},
+            ctx.theme.typography.caption_size, ctx.theme.typography.weight, ctx.colors.text_muted);
+    } else {
+        ctx.r.draw_text(
+            shown, island::ui::RectF{rect.left + 10.0f, rect.top, rect.right - 10.0f, rect.bottom},
+            ctx.theme.typography.body_size, ctx.theme.typography.weight, ctx.colors.text);
+    }
+    if (active) {
+        edit_field_rect_ = rect;
+        const float text_width = ctx.r.measure_text(edit_buffer_, ctx.theme.typography.body_size,
+                                                    ctx.theme.typography.weight);
+        const float caret_x = std::min(rect.left + 10.0f + text_width + 2.0f, rect.right - 6.0f);
+        ctx.r.fill_squircle(
+            island::ui::RectF{caret_x, rect.top + 6.0f, caret_x + 1.5f, rect.bottom - 6.0f}, 0.75f,
+            ctx.theme.squircle_exponent, ctx.colors.accent);
+    }
+    add_hit(rect, [this, field, value, rect] {
+        if (editing_ != field) {
+            editing_ = field;
+            edit_buffer_ = value;
+            edit_target_.clear();
+        }
+        edit_field_rect_ = rect;
+    });
+}
+
 void SettingsWindow::draw_small(RenderCtx& ctx, float x, float y, float width,
                                 const std::wstring& text, const island::core::Color& color,
                                 bool wrap) {
@@ -420,22 +617,9 @@ float SettingsWindow::draw_option_row(RenderCtx& ctx, const std::wstring& label,
 }
 
 void SettingsWindow::render_title(RenderCtx& ctx) {
-    const std::wstring title = L"Settings - " + to_wide(pane_);
-    ctx.r.draw_text(title, island::ui::RectF{20.0f, 0.0f, width_ - 80.0f, kTitleHeight},
-                    ctx.theme.typography.title_size + 2.0f, ctx.theme.typography.title_weight,
-                    ctx.colors.text);
-    const island::ui::RectF close{width_ - 44.0f, 8.0f, width_ - 12.0f, 40.0f};
-    ctx.r.fill_squircle(close, ctx.theme.radius.control, ctx.theme.squircle_exponent,
-                        with_alpha(ctx.colors.surface_raised, 0.6f));
-    ctx.r.draw_symbol(L"\uE711", close, 12.0f, ctx.colors.text);
-    Hit close_hit;
-    close_hit.rect = close;
-    close_hit.action = [this] {
-        if (actions_.close_window) {
-            actions_.close_window();
-        }
-    };
-    hits_.push_back(std::move(close_hit));
+    // Native window frame: the title bar and close button come from Windows. The page name
+    // is still shown at the left of the tab strip area via the window title set by the App.
+    (void)ctx;
 }
 
 void SettingsWindow::render_tabs(RenderCtx& ctx) {
@@ -537,195 +721,441 @@ void SettingsWindow::render_preview(RenderCtx& ctx) {
         ctx.r.push_clip(preview_content_);
         ctx.data.draw_preview(ctx.r, preview_content_);
         ctx.r.pop_clip();
-        // Selection frame and drop indicator.
-        for (const PreviewItem& item : ctx.data.preview_items) {
-            if (item.hidden) {
-                continue;
-            }
-            const island::ui::RectF rect{
-                preview_content_.left + item.rect.left, preview_content_.top + item.rect.top,
-                preview_content_.left + item.rect.right, preview_content_.top + item.rect.bottom};
-            preview_hits_.emplace_back(item.id, rect);
-            if (item.selected) {
-                draw_focus_frame(ctx.r, rect, ctx.theme, with_alpha(ctx.colors.accent, 0.95f));
-            }
-        }
-        if (drop_indicator_x_ >= 0.0f) {
-            const float x = preview_content_.left + drop_indicator_x_;
-            ctx.r.fill_squircle(island::ui::RectF{x - 1.0f, preview_content_.top - 4.0f, x + 1.0f,
-                                                  preview_content_.bottom + 4.0f},
-                                1.0f, ctx.theme.squircle_exponent, ctx.colors.accent);
-        }
     } else if (!ctx.data.preview_message.empty()) {
         ctx.r.draw_text(ctx.data.preview_message, preview_content_,
                         ctx.theme.typography.caption_size, ctx.theme.typography.weight,
                         ctx.colors.text_muted, island::ui::TextAlign::Center);
     }
-
-    float row_y = tray.bottom + 4.0f;
-    // Hidden elements: listed as chips; click or drag back into the strip restores them.
-    if (!ctx.data.preview_hidden.empty()) {
-        const float row_height = 28.0f;
-        float x = tray.left + 8.0f;
-        ctx.r.draw_text(L"Hidden", island::ui::RectF{x, row_y, x + 52.0f, row_y + row_height},
-                        ctx.theme.typography.caption_size - 1.0f, ctx.theme.typography.title_weight,
-                        ctx.colors.text_muted);
-        x += 54.0f;
-        for (const PreviewItem& item : ctx.data.preview_hidden) {
-            const float chip_width =
-                std::clamp(ctx.r.measure_text(item.title, ctx.theme.typography.caption_size - 1.0f,
-                                              ctx.theme.typography.weight) +
-                               22.0f,
-                           48.0f, 150.0f);
-            if (x + chip_width > tray.right - 8.0f) {
-                break;
-            }
-            const island::ui::RectF chip{x, row_y, x + chip_width, row_y + row_height};
-            ctx.r.fill_squircle(chip, chip.height() * 0.5f, ctx.theme.squircle_exponent,
-                                with_alpha(ctx.colors.surface_raised, 0.72f));
-            ctx.r.draw_text(item.title, chip, ctx.theme.typography.caption_size - 1.0f,
-                            ctx.theme.typography.weight, ctx.colors.text,
-                            island::ui::TextAlign::Center);
-            hidden_hits_.emplace_back(item.id, chip);
-            x += chip_width + 6.0f;
-        }
-        row_y += row_height + 2.0f;
-    }
-
-    // Options for the selected element (selected by a click in the preview or the list).
-    if (!ctx.data.selected_slot.empty()) {
-        const PreviewItem* selected = nullptr;
-        for (const PreviewItem& item : ctx.data.preview_items) {
-            if (item.id == ctx.data.selected_slot) {
-                selected = &item;
-                break;
-            }
-        }
-        if (selected == nullptr) {
-            for (const PreviewItem& item : ctx.data.preview_hidden) {
-                if (item.id == ctx.data.selected_slot) {
-                    selected = &item;
-                    break;
-                }
-            }
-        }
-        if (selected != nullptr) {
-            const float row_height = 30.0f;
-            float x = tray.left + 8.0f;
-            const std::wstring label = L"Selected: " + selected->title;
-            ctx.r.draw_text(label, island::ui::RectF{x, row_y, x + 190.0f, row_y + row_height},
-                            ctx.theme.typography.caption_size, ctx.theme.typography.title_weight,
-                            ctx.colors.text);
-            x += 196.0f;
-            const std::string id = selected->id;
-            const bool hidden = selected->hidden;
-            float bx = x;
-            if (!selected->separator) {
-                draw_small_button(ctx, bx, row_y + 2.0f, 78.0f, 26.0f, L"Icon only",
-                                  selected->icon_only, true,
-                                  [this, id, icon = selected->icon_only] {
-                                      if (actions_.set_slot_icon_only) {
-                                          actions_.set_slot_icon_only(id, !icon);
-                                      }
-                                  });
-                bx += 84.0f;
-                draw_small_button(ctx, bx, row_y + 2.0f, 62.0f, 26.0f, hidden ? L"Show" : L"Hide",
-                                  false, true, [this, id, hidden] {
-                                      if (actions_.set_slot_hidden) {
-                                          actions_.set_slot_hidden(id, !hidden);
-                                      }
-                                  });
-                bx += 68.0f;
-            } else {
-                draw_small_button(ctx, bx, row_y + 2.0f, 70.0f, 26.0f, L"Remove", false, true,
-                                  [this, id] {
-                                      if (actions_.remove_slot) {
-                                          actions_.remove_slot(id);
-                                      }
-                                  });
-                bx += 76.0f;
-            }
-            draw_small_button(ctx, bx, row_y + 2.0f, 30.0f, 26.0f, L"\u2039", false, true,
-                              [this, id] {
-                                  if (actions_.set_slot_order_step) {
-                                      actions_.set_slot_order_step(id, -1);
-                                  }
-                              });
-            bx += 34.0f;
-            draw_small_button(ctx, bx, row_y + 2.0f, 30.0f, 26.0f, L"\u203A", false, true,
-                              [this, id] {
-                                  if (actions_.set_slot_order_step) {
-                                      actions_.set_slot_order_step(id, 1);
-                                  }
-                              });
-            row_y += row_height + 4.0f;
-        }
-    }
     in_preview_ = false;
-    content_top_ = std::max(tray.bottom, row_y) + 10.0f;
+    // Read-only live preview: element editing lives in the Components cards.
+    content_top_ = tray.bottom + 10.0f;
 }
 
 void SettingsWindow::render_components(RenderCtx& ctx) {
     draw_section(ctx, L"Components",
-                 L"Built-in components are part of the app. Changes apply at once to the bar, "
-                 L"island and pill.");
+                 L"Built-in components are part of the app. Each card turns a component on or "
+                 L"off, sets how its element shows on the line, overrides its icons and changes "
+                 L"its options. Changes apply at once to island, pill and bar.");
     for (const ComponentView& component : ctx.data.components) {
-        const std::string id = component.id;
-        const bool enabled = component.enabled;
-        float right = ctx.right - 170.0f;
-        // Option cycle buttons (for example Format: 24h). Drawn right to left of the toggle.
-        std::vector<ComponentOptionView> shown;
-        for (auto it = component.options.rbegin(); it != component.options.rend(); ++it) {
-            if (!it->choices.empty()) {
-                shown.push_back(*it);
-            }
-        }
-        draw_option_row(
-            ctx, to_wide(component.title), L"Show on the bar, island and pill.",
-            [&](float row_top) {
-                float rx = right;
-                for (const ComponentOptionView& option : shown) {
-                    std::size_t index = 0;
-                    for (std::size_t i = 0; i < option.choices.size(); ++i) {
-                        if (option.choices[i] == option.value) {
-                            index = i;
-                            break;
-                        }
-                    }
-                    const std::wstring display_value =
-                        option.key == "units" ? (option.value == "f" ? L"\u00B0F" : L"\u00B0C")
-                                              : to_wide(option.value);
-                    const std::wstring label = to_wide(option.label) + L": " + display_value;
-                    const float width = std::clamp(
-                        ctx.r.measure_text(label, ctx.theme.typography.caption_size - 1.0f,
-                                           ctx.theme.typography.title_weight) +
-                            20.0f,
-                        76.0f, 210.0f);
-                    rx -= width;
-                    const ComponentOptionView opt = option;
-                    const std::string next = opt.choices[(index + 1) % opt.choices.size()];
-                    draw_small_button(ctx, rx, row_top + 9.0f, width, 26.0f, label, false, true,
-                                      [this, opt, next] {
-                                          if (actions_.set_component_option) {
-                                              actions_.set_component_option(opt.component, opt.key,
-                                                                            next);
-                                          }
-                                      });
-                    rx -= 6.0f;
-                }
-            });
-        draw_toggle(ctx, ctx.right - 82.0f, ctx.y - (kRowHeight + 18.0f) + 11.0f, enabled,
-                    [this, id, enabled] {
-                        if (actions_.set_component_enabled) {
-                            actions_.set_component_enabled(id, !enabled);
-                        }
-                    });
+        render_component_card(ctx, component);
     }
-    ctx.y += 4.0f;
+
+    draw_section(ctx, L"Layout",
+                 L"Separators and the reset apply to the active mode. Element order and "
+                 L"visibility live in the component cards.");
+    draw_button(ctx, ctx.left, ctx.y, 132.0f, L"Add separator", false, [this] {
+        if (actions_.add_separator_after) {
+            actions_.add_separator_after("");
+        }
+    });
+    ctx.y += 36.0f;
+    for (const std::string& separator : ctx.data.layout_separators) {
+        const float row_top = ctx.y;
+        draw_row_text(ctx, ctx.left, row_top, ctx.right - ctx.left - 90.0f, L"Separator",
+                      to_wide(separator));
+        const std::string id = separator;
+        draw_small_button(ctx, ctx.right - 78.0f, row_top + 8.0f, 74.0f, 24.0f, L"Remove", false,
+                          true, [this, id] {
+                              if (actions_.remove_separator) {
+                                  actions_.remove_separator(id);
+                              }
+                          });
+        ctx.y += 44.0f;
+    }
+    draw_button(ctx, ctx.left, ctx.y, 150.0f, L"Reset layout", false, [this] {
+        if (actions_.reset_layout) {
+            actions_.reset_layout();
+        }
+    });
+    ctx.y += 40.0f;
     draw_small(ctx, ctx.left, ctx.y, ctx.right - ctx.left,
                L"Notifications: replacement is not set up yet (arrives with M6).",
                ctx.colors.text_muted);
-    ctx.y += 34.0f;
+    ctx.y += 30.0f;
+}
+
+void SettingsWindow::render_component_card(RenderCtx& ctx, const ComponentView& component) {
+    const float card_left = ctx.left;
+    const float card_right = ctx.right;
+    const float pad = 14.0f;
+    const float x0 = card_left + pad;
+    const float x1 = card_right - pad;
+    const std::size_t state_count = std::max<std::size_t>(1, component.icon_states.size());
+    const bool has_options = !component.options.empty();
+    float height = 10.0f + 32.0f;
+    if (component.has_slot) {
+        height += 34.0f + 34.0f + 8.0f;
+    }
+    height += 8.0f + 20.0f + static_cast<float>(state_count) * 32.0f + 4.0f;
+    if (has_options) {
+        height += 8.0f + 20.0f + static_cast<float>(component.options.size()) * 32.0f + 4.0f;
+    }
+    height += 34.0f + 10.0f;
+    const float card_top = ctx.y;
+    ctx.r.fill_squircle(island::ui::RectF{card_left, card_top, card_right, card_top + height},
+                        ctx.theme.radius.card, ctx.theme.squircle_exponent,
+                        with_alpha(ctx.colors.surface_raised, component.enabled ? 0.55f : 0.30f));
+    const std::string id = component.id;
+    ctx.r.draw_text(to_wide(component.title),
+                    island::ui::RectF{x0, card_top + 8.0f, x1 - 90.0f, card_top + 34.0f},
+                    ctx.theme.typography.body_size + 1.0f, ctx.theme.typography.title_weight,
+                    component.enabled ? ctx.colors.text : ctx.colors.text_muted);
+    draw_toggle(ctx, x1 - 86.0f, card_top + 12.0f, component.enabled,
+                [this, id, enabled = component.enabled] {
+                    if (actions_.set_component_enabled) {
+                        actions_.set_component_enabled(id, !enabled);
+                    }
+                });
+    float y = card_top + 10.0f + 32.0f;
+
+    if (component.has_slot) {
+        ctx.r.draw_text(L"Show on line", island::ui::RectF{x0, y + 2.0f, x0 + 96.0f, y + 28.0f},
+                        ctx.theme.typography.caption_size, ctx.theme.typography.weight,
+                        ctx.colors.text);
+        draw_toggle(ctx, x0 + 104.0f, y + 4.0f, component.shown,
+                    [this, id, shown = component.shown] {
+                        if (actions_.set_element_hidden) {
+                            actions_.set_element_hidden(id, shown);
+                        }
+                    });
+        const float seg_width = 252.0f;
+        const int mode_index =
+            component.label_mode == "icon" ? 0 : (component.label_mode == "text" ? 1 : 2);
+        draw_segmented(ctx, x1 - seg_width, y + 1.0f, seg_width, {L"Icon", L"Text", L"Icon + text"},
+                       mode_index, [this, id](int index) {
+                           if (actions_.set_element_label_mode) {
+                               actions_.set_element_label_mode(id, index == 0   ? "icon"
+                                                                   : index == 1 ? "text"
+                                                                                : "both");
+                           }
+                       });
+        y += 34.0f;
+
+        ctx.r.draw_text(L"Order", island::ui::RectF{x0, y + 2.0f, x0 + 48.0f, y + 28.0f},
+                        ctx.theme.typography.caption_size, ctx.theme.typography.weight,
+                        ctx.colors.text);
+        draw_small_button(ctx, x0 + 52.0f, y + 2.0f, 30.0f, 26.0f, L"\u2191", false,
+                          component.can_move_up, [this, id] {
+                              if (actions_.move_element_step) {
+                                  actions_.move_element_step(id, -1);
+                              }
+                          });
+        draw_small_button(ctx, x0 + 86.0f, y + 2.0f, 30.0f, 26.0f, L"\u2193", false,
+                          component.can_move_down, [this, id] {
+                              if (actions_.move_element_step) {
+                                  actions_.move_element_step(id, 1);
+                              }
+                          });
+        ctx.r.draw_text(
+            L"Minimum width", island::ui::RectF{x0 + 150.0f, y + 2.0f, x0 + 300.0f, y + 28.0f},
+            ctx.theme.typography.caption_size, ctx.theme.typography.weight, ctx.colors.text);
+        int width_step = 0;
+        for (int i = 0; i < static_cast<int>(std::size(kWidthSteps)); ++i) {
+            if (component.min_width >= kWidthSteps[i] - 0.5f) {
+                width_step = i;
+            }
+        }
+        const int next_step = (width_step + 1) % static_cast<int>(std::size(kWidthSteps));
+        const float next_width = kWidthSteps[next_step];
+        const std::wstring width_label =
+            component.min_width <= 0.5f ? L"Auto" : px_label(component.min_width);
+        draw_small_button(ctx, x0 + 252.0f, y + 2.0f, 92.0f, 26.0f, width_label, false, true,
+                          [this, id, next_width] {
+                              if (actions_.set_element_min_width) {
+                                  actions_.set_element_min_width(id, next_width);
+                              }
+                          });
+        y += 34.0f + 8.0f;
+    }
+
+    auto draw_state_row = [&](const ElementStateView& state) {
+        const std::wstring shown_glyph =
+            state.override_glyph.empty() ? state.glyph : state.override_glyph;
+        ctx.r.draw_text(state.label, island::ui::RectF{x0 + 8.0f, y + 2.0f, x0 + 196.0f, y + 28.0f},
+                        ctx.theme.typography.caption_size, ctx.theme.typography.weight,
+                        ctx.colors.text);
+        const island::ui::RectF glyph_box{x0 + 200.0f, y + 2.0f, x0 + 230.0f, y + 30.0f};
+        ctx.r.fill_squircle(glyph_box, ctx.theme.radius.control, ctx.theme.squircle_exponent,
+                            with_alpha(ctx.colors.surface, 0.8f));
+        if (!shown_glyph.empty()) {
+            ctx.r.draw_symbol(shown_glyph, glyph_box, 15.0f, ctx.colors.text);
+        }
+        if (!state.override_glyph.empty() && !shown_glyph.empty()) {
+            ctx.r.draw_text(glyph_hex(shown_glyph[0]),
+                            island::ui::RectF{x0 + 236.0f, y + 2.0f, x0 + 304.0f, y + 28.0f},
+                            ctx.theme.typography.caption_size - 1.0f, ctx.theme.typography.weight,
+                            ctx.colors.text_muted);
+        }
+        draw_small_button(ctx, x0 + 308.0f, y + 3.0f, 78.0f, 24.0f, L"Override", false, true,
+                          [this, id, title = component.title, state] {
+                              open_picker(id, to_wide(title), state);
+                              if (actions_.request_redraw) {
+                                  actions_.request_redraw();
+                              }
+                          });
+        if (!state.override_glyph.empty()) {
+            draw_small_button(ctx, x0 + 392.0f, y + 3.0f, 56.0f, 24.0f, L"Reset", false, true,
+                              [this, id, key = state.state] {
+                                  if (actions_.set_element_icon_override) {
+                                      actions_.set_element_icon_override(id, key, "");
+                                  }
+                              });
+        }
+        y += 32.0f;
+    };
+    draw_small(ctx, x0, y, 200.0f, L"Icons", ctx.colors.text_muted);
+    y += 20.0f;
+    if (component.icon_states.empty()) {
+        ElementStateView fallback;
+        fallback.state = "default";
+        fallback.label = L"Default";
+        draw_state_row(fallback);
+    } else {
+        for (const ElementStateView& state : component.icon_states) {
+            draw_state_row(state);
+        }
+    }
+    y += 4.0f;
+
+    if (has_options) {
+        draw_small(ctx, x0, y, 200.0f, L"Options", ctx.colors.text_muted);
+        y += 20.0f;
+        for (const ComponentOptionView& option : component.options) {
+            ctx.r.draw_text(to_wide(option.label),
+                            island::ui::RectF{x0 + 8.0f, y + 2.0f, x0 + 268.0f, y + 28.0f},
+                            ctx.theme.typography.caption_size, ctx.theme.typography.weight,
+                            ctx.colors.text);
+            std::size_t index = 0;
+            for (std::size_t i = 0; i < option.choices.size(); ++i) {
+                if (option.choices[i] == option.value) {
+                    index = i;
+                    break;
+                }
+            }
+            std::wstring display = to_wide(option.value);
+            if (option.key == "units") {
+                display = option.value == "f" ? L"\u00B0F" : L"\u00B0C";
+            } else if (option.value == "on") {
+                display = L"On";
+            } else if (option.value == "off") {
+                display = L"Off";
+            }
+            const std::wstring label = to_wide(option.label) + L": " + display;
+            const std::string next = option.choices.empty()
+                                         ? std::string()
+                                         : option.choices[(index + 1) % option.choices.size()];
+            draw_small_button(ctx, x0 + 276.0f, y + 3.0f, 240.0f, 26.0f, label, false, true,
+                              [this, opt = option, next] {
+                                  if (actions_.set_component_option && !next.empty()) {
+                                      actions_.set_component_option(opt.component, opt.key, next);
+                                  }
+                              });
+            y += 32.0f;
+        }
+        y += 4.0f;
+    }
+
+    draw_small_button(ctx, x0, y, 140.0f, 26.0f, L"Reset component", false, true, [this, id] {
+        if (actions_.reset_component) {
+            actions_.reset_component(id);
+        }
+    });
+    ctx.y = card_top + height + 10.0f;
+}
+
+island::ui::RectF SettingsWindow::picker_panel_rect(float width, float height) const {
+    const float w = std::min(560.0f, std::max(360.0f, width - 80.0f));
+    const float h = std::min(490.0f, std::max(320.0f, height - 80.0f));
+    const float left = (width - w) * 0.5f;
+    const float top = (height - h) * 0.5f;
+    return island::ui::RectF{left, top, left + w, top + h};
+}
+
+island::ui::RectF SettingsWindow::picker_grid_rect(float width, float height) const {
+    const island::ui::RectF panel = picker_panel_rect(width, height);
+    return island::ui::RectF{panel.left + 18.0f, panel.top + 150.0f, panel.right - 18.0f,
+                             panel.bottom - 16.0f};
+}
+
+void SettingsWindow::open_picker(const std::string& component, const std::wstring& component_title,
+                                 const ElementStateView& state) {
+    picker_open_ = true;
+    picker_component_ = component;
+    picker_component_title_ = component_title;
+    picker_state_ = state.state;
+    picker_state_label_ = state.label;
+    picker_search_.clear();
+    picker_hex_.clear();
+    picker_scroll_ = 0;
+    editing_ = EditField::GlyphSearch;
+    edit_buffer_.clear();
+    edit_target_.clear();
+}
+
+void SettingsWindow::close_picker() {
+    picker_open_ = false;
+    picker_search_.clear();
+    picker_hex_.clear();
+    picker_scroll_ = 0;
+    cancel_edit();
+}
+
+bool SettingsWindow::apply_hex_override() {
+    const wchar_t glyph = parse_hex_glyph(picker_hex_);
+    if (glyph == 0) {
+        return false;
+    }
+    if (actions_.set_element_icon_override) {
+        const wchar_t text[2] = {glyph, 0};
+        actions_.set_element_icon_override(picker_component_, picker_state_,
+                                           island::core::wide_to_utf8(text));
+    }
+    close_picker();
+    return true;
+}
+
+void SettingsWindow::render_glyph_picker(RenderCtx& ctx) {
+    hits_.clear();
+    preview_hits_.clear();
+    hidden_hits_.clear();
+    in_picker_ = true;
+    const island::ui::RectF panel = picker_panel_rect(width_, height_);
+    ctx.r.fill_squircle(island::ui::RectF{0.0f, 0.0f, width_, height_}, 0.0f,
+                        ctx.theme.squircle_exponent, island::core::Color{0.0f, 0.0f, 0.0f, 0.45f});
+    ctx.r.fill_squircle(panel, ctx.theme.radius.panel, ctx.theme.squircle_exponent,
+                        ctx.colors.separator);
+    ctx.r.fill_squircle(panel.inset(1.0f), std::max(0.0f, ctx.theme.radius.panel - 1.0f),
+                        ctx.theme.squircle_exponent, ctx.colors.surface);
+    add_hit(island::ui::RectF{0.0f, 0.0f, width_, height_}, [this] {
+        close_picker();
+        if (actions_.request_redraw) {
+            actions_.request_redraw();
+        }
+    });
+    add_hit(panel, [] {});
+
+    ctx.r.draw_text(L"Choose icon",
+                    island::ui::RectF{panel.left + 18.0f, panel.top + 12.0f, panel.right - 18.0f,
+                                      panel.top + 36.0f},
+                    ctx.theme.typography.body_size + 2.0f, ctx.theme.typography.title_weight,
+                    ctx.colors.text);
+    const std::wstring subtitle = picker_component_title_ + L"  \u00B7  " + picker_state_label_;
+    ctx.r.draw_text(subtitle,
+                    island::ui::RectF{panel.left + 18.0f, panel.top + 34.0f, panel.right - 18.0f,
+                                      panel.top + 54.0f},
+                    ctx.theme.typography.caption_size - 1.0f, ctx.theme.typography.weight,
+                    ctx.colors.text_muted);
+
+    const float field_left = panel.left + 18.0f;
+    const float field_right = panel.right - 18.0f;
+    draw_plain_field(
+        ctx, island::ui::RectF{field_left, panel.top + 62.0f, field_right, panel.top + 94.0f},
+        EditField::GlyphSearch, picker_search_, L"Search glyphs by name or U+ code");
+    const island::ui::RectF hex_rect{field_left, panel.top + 102.0f, field_left + 190.0f,
+                                     panel.top + 134.0f};
+    draw_plain_field(ctx, hex_rect, EditField::GlyphHex, picker_hex_, L"U+E83F");
+    const wchar_t preview =
+        parse_hex_glyph(editing_ == EditField::GlyphHex ? edit_buffer_ : picker_hex_);
+    const island::ui::RectF preview_box{hex_rect.right + 8.0f, panel.top + 102.0f,
+                                        hex_rect.right + 42.0f, panel.top + 134.0f};
+    ctx.r.fill_squircle(preview_box, ctx.theme.radius.control, ctx.theme.squircle_exponent,
+                        with_alpha(ctx.colors.surface_raised, 0.9f));
+    if (preview != 0) {
+        const wchar_t text[2] = {preview, 0};
+        ctx.r.draw_symbol(text, preview_box, 16.0f, ctx.colors.text);
+    }
+    const bool hex_valid = preview != 0;
+    draw_small_button(ctx, hex_rect.right + 50.0f, panel.top + 102.0f, 64.0f, 32.0f, L"Use", true,
+                      hex_valid, [this] {
+                          if (!apply_hex_override()) {
+                              return;
+                          }
+                          if (actions_.request_redraw) {
+                              actions_.request_redraw();
+                          }
+                      });
+    draw_small_button(ctx, hex_rect.right + 120.0f, panel.top + 102.0f, 72.0f, 32.0f, L"Reset",
+                      false, true, [this] {
+                          if (actions_.set_element_icon_override) {
+                              actions_.set_element_icon_override(picker_component_, picker_state_,
+                                                                 "");
+                          }
+                          close_picker();
+                          if (actions_.request_redraw) {
+                              actions_.request_redraw();
+                          }
+                      });
+    draw_small_button(ctx, panel.right - 18.0f - 72.0f, panel.top + 102.0f, 72.0f, 32.0f, L"Cancel",
+                      false, true, [this] {
+                          close_picker();
+                          if (actions_.request_redraw) {
+                              actions_.request_redraw();
+                          }
+                      });
+
+    const island::ui::RectF grid = picker_grid_rect(width_, height_);
+    const std::vector<const GlyphEntry*> glyphs = filtered_glyphs(picker_search_);
+    picker_filtered_count_ = static_cast<int>(glyphs.size());
+    const float col_width = grid.width() / static_cast<float>(kGlyphColumns);
+    const int visible_rows = std::max(1, static_cast<int>(grid.height() / kGlyphCellHeight));
+    const int total_rows = static_cast<int>((glyphs.size() + kGlyphColumns - 1) / kGlyphColumns);
+    const int max_scroll = std::max(0, total_rows - visible_rows);
+    picker_scroll_ = std::clamp(picker_scroll_, 0, max_scroll);
+    ctx.r.push_clip(grid);
+    if (glyphs.empty()) {
+        ctx.r.draw_text(L"No glyphs match", grid, ctx.theme.typography.caption_size,
+                        ctx.theme.typography.weight, ctx.colors.text_muted,
+                        island::ui::TextAlign::Center);
+    }
+    for (int i = picker_scroll_ * kGlyphColumns; i < static_cast<int>(glyphs.size()); ++i) {
+        const int row = i / kGlyphColumns - picker_scroll_;
+        if (row >= visible_rows) {
+            break;
+        }
+        const int col = i % kGlyphColumns;
+        const float left = grid.left + static_cast<float>(col) * col_width;
+        const float top = grid.top + static_cast<float>(row) * kGlyphCellHeight;
+        const island::ui::RectF cell{left + 2.0f, top + 2.0f, left + col_width - 2.0f,
+                                     top + kGlyphCellHeight - 2.0f};
+        ctx.r.fill_squircle(cell, ctx.theme.radius.control, ctx.theme.squircle_exponent,
+                            with_alpha(ctx.colors.surface_raised, 0.75f));
+        const GlyphEntry& entry = *glyphs[static_cast<std::size_t>(i)];
+        const wchar_t text[2] = {entry.glyph, 0};
+        ctx.r.draw_symbol(
+            text, island::ui::RectF{cell.left, cell.top + 2.0f, cell.right, cell.top + 34.0f},
+            20.0f, ctx.colors.text);
+        ctx.r.draw_text(
+            entry.name,
+            island::ui::RectF{cell.left + 2.0f, cell.top + 32.0f, cell.right - 2.0f, cell.bottom},
+            ctx.theme.typography.caption_size - 2.0f, ctx.theme.typography.weight,
+            ctx.colors.text_muted, island::ui::TextAlign::Center);
+        const wchar_t chosen = entry.glyph;
+        add_hit(cell, [this, chosen] {
+            if (actions_.set_element_icon_override) {
+                const wchar_t glyph_text[2] = {chosen, 0};
+                actions_.set_element_icon_override(picker_component_, picker_state_,
+                                                   island::core::wide_to_utf8(glyph_text));
+            }
+            close_picker();
+            if (actions_.request_redraw) {
+                actions_.request_redraw();
+            }
+        });
+    }
+    ctx.r.pop_clip();
+    if (max_scroll > 0) {
+        const float track_height = grid.height();
+        const float thumb_height = std::max(24.0f, track_height * static_cast<float>(visible_rows) /
+                                                       static_cast<float>(total_rows));
+        const float thumb_top =
+            grid.top + (track_height - thumb_height) *
+                           (static_cast<float>(picker_scroll_) / static_cast<float>(max_scroll));
+        ctx.r.fill_squircle(island::ui::RectF{panel.right - 10.0f, thumb_top, panel.right - 6.0f,
+                                              thumb_top + thumb_height},
+                            2.0f, ctx.theme.squircle_exponent,
+                            with_alpha(ctx.colors.text_muted, 0.5f));
+    }
+    in_picker_ = false;
 }
 
 void SettingsWindow::render_menu_bar(RenderCtx& ctx) {
@@ -850,140 +1280,11 @@ void SettingsWindow::render_menu_bar(RenderCtx& ctx) {
                        });
     });
 
-    draw_section(ctx, L"Elements",
-                 L"Show or hide elements, switch them to icon only, resize them or change their "
-                 L"order. Hidden elements stay listed here.");
-    for (const MenuSlotView& slot : data.menu_slots) {
-        const float row_top = ctx.y;
-        const bool selected = slot.id == data.selected_slot;
-        const island::ui::RectF row_rect{ctx.left - 6.0f, row_top - 2.0f, ctx.right,
-                                         row_top + 46.0f};
-        if (selected) {
-            ctx.r.fill_squircle(row_rect, ctx.theme.radius.control, ctx.theme.squircle_exponent,
-                                with_alpha(ctx.colors.accent, 0.14f));
-            ctx.r.fill_squircle(island::ui::RectF{row_rect.left, row_rect.top + 8.0f,
-                                                  row_rect.left + 3.0f, row_rect.bottom - 8.0f},
-                                1.5f, ctx.theme.squircle_exponent, ctx.colors.accent);
-        }
-        std::wstring description;
-        if (slot.separator) {
-            description = L"Spacer";
-        } else if (slot.hidden) {
-            description = L"Hidden";
-        } else if (slot.icon_only) {
-            description = L"Icon only";
-        } else {
-            description = L"Icon and label";
-        }
-        if (!slot.separator && !slot.enabled) {
-            description += L"  \u00B7  component off";
-        }
-        draw_row_text(ctx, ctx.left, row_top, ctx.right - ctx.left - 300.0f, slot.title,
-                      description);
-        {
-            Hit hit;
-            hit.rect = island::ui::RectF{ctx.left, row_top, ctx.right - 290.0f, row_top + 44.0f};
-            const std::string id = slot.id;
-            hit.action = [this, id] {
-                if (actions_.select_slot) {
-                    actions_.select_slot(id);
-                }
-            };
-            if (hit.rect.bottom >= content_top_ && hit.rect.top <= content_bottom_) {
-                hits_.push_back(std::move(hit));
-            }
-        }
-        float rx = ctx.right;
-        const std::string id = slot.id;
-        draw_small_button(ctx, rx - 26.0f, row_top + 10.0f, 26.0f, 24.0f, L"\u2193", false, true,
-                          [this, id] {
-                              if (actions_.set_slot_order_step) {
-                                  actions_.set_slot_order_step(id, 1);
-                              }
-                          });
-        draw_small_button(ctx, rx - 56.0f, row_top + 10.0f, 26.0f, 24.0f, L"\u2191", false, true,
-                          [this, id] {
-                              if (actions_.set_slot_order_step) {
-                                  actions_.set_slot_order_step(id, -1);
-                              }
-                          });
-        rx -= 66.0f;
-        if (slot.separator) {
-            draw_small_button(ctx, rx - 64.0f, row_top + 10.0f, 64.0f, 24.0f, L"Remove", false,
-                              true, [this, id] {
-                                  if (actions_.remove_slot) {
-                                      actions_.remove_slot(id);
-                                  }
-                              });
-            rx -= 72.0f;
-        } else {
-            draw_small_button(ctx, rx - 62.0f, row_top + 10.0f, 62.0f, 24.0f,
-                              slot.hidden ? L"Show" : L"Hide", slot.hidden, true,
-                              [this, id, hidden = slot.hidden] {
-                                  if (actions_.set_slot_hidden) {
-                                      actions_.set_slot_hidden(id, !hidden);
-                                  }
-                              });
-            rx -= 70.0f;
-            draw_small_button(ctx, rx - 78.0f, row_top + 10.0f, 78.0f, 24.0f, L"Icon only",
-                              slot.icon_only, true, [this, id, icon = slot.icon_only] {
-                                  if (actions_.set_slot_icon_only) {
-                                      actions_.set_slot_icon_only(id, !icon);
-                                  }
-                              });
-            rx -= 86.0f;
-            int step = 0;
-            for (int i = 0; i < static_cast<int>(std::size(kWidthSteps)); ++i) {
-                if (slot.min_width >= kWidthSteps[i] - 0.5f) {
-                    step = i;
-                }
-            }
-            draw_small_button(
-                ctx, rx - 26.0f, row_top + 10.0f, 26.0f, 24.0f, L"+", false,
-                step < static_cast<int>(std::size(kWidthSteps)) - 1, [this, id, step] {
-                    if (actions_.set_slot_min_width) {
-                        actions_.set_slot_min_width(
-                            id, kWidthSteps[std::min(
-                                    step + 1, static_cast<int>(std::size(kWidthSteps)) - 1)]);
-                    }
-                });
-            const std::wstring width_label =
-                slot.min_width <= 0.5f ? L"Auto" : px_label(slot.min_width);
-            ctx.r.draw_text(
-                width_label,
-                island::ui::RectF{rx - 68.0f, row_top + 10.0f, rx - 30.0f, row_top + 34.0f},
-                ctx.theme.typography.caption_size - 1.0f, ctx.theme.typography.weight,
-                ctx.colors.text_muted, island::ui::TextAlign::Center);
-            draw_small_button(ctx, rx - 98.0f, row_top + 10.0f, 26.0f, 24.0f, L"\u2212", false,
-                              step > 0, [this, id, step] {
-                                  if (actions_.set_slot_min_width) {
-                                      actions_.set_slot_min_width(
-                                          id, kWidthSteps[std::max(0, step - 1)]);
-                                  }
-                              });
-        }
-        ctx.y += 50.0f;
-    }
-
-    ctx.y += 4.0f;
-    const std::string after = data.selected_slot;
-    draw_button(ctx, ctx.left, ctx.y, 128.0f, L"Add separator", false, [this, after] {
-        if (actions_.add_separator_after) {
-            actions_.add_separator_after(after);
-        }
-    });
-    draw_button(ctx, ctx.left + 136.0f, ctx.y, 132.0f, L"Reset to defaults", false, [this] {
-        if (actions_.reset_layout) {
-            actions_.reset_layout();
-        }
-    });
-    ctx.y += 38.0f;
     draw_small(ctx, ctx.left, ctx.y, ctx.right - ctx.left,
-               L"Drag elements in the preview strip to reorder them or pull them out of the strip "
-               L"to hide them. In a left-aligned bar, drag an element to the right half to move "
-               L"it to the right side. Use the list buttons for size, order and visibility.",
+               L"Element order, visibility, label mode and icon overrides live in Settings > "
+               L"Components. This preview is read-only.",
                ctx.colors.text_muted, true);
-    ctx.y += 46.0f;
+    ctx.y += 34.0f;
 }
 
 void SettingsWindow::render_accounts(RenderCtx& ctx) {
@@ -1521,9 +1822,7 @@ void SettingsWindow::render(island::ui::Renderer& renderer, float width, float h
     const float exponent = theme.squircle_exponent;
     // Settings is always opaque in every glass mode; only the preview strip draws glass (D-045).
     const island::ui::RectF panel{0.0f, 0.0f, width, height};
-    renderer.fill_squircle(panel, theme.radius.panel, exponent, colors.separator);
-    renderer.fill_squircle(panel.inset(1.0f), std::max(0.0f, theme.radius.panel - 1.0f), exponent,
-                           colors.surface);
+    renderer.fill_squircle(panel, 0.0f, exponent, colors.surface);
     content_bottom_ = height - 14.0f;
     content_left_ = 24.0f;
     content_right_ = width - 28.0f;
@@ -1585,6 +1884,9 @@ void SettingsWindow::render(island::ui::Renderer& renderer, float width, float h
         draw_focus_frame(renderer, hits_[static_cast<std::size_t>(focus_index_)].rect, theme,
                          with_alpha(colors.accent, 0.95f));
     }
+    if (picker_open_) {
+        render_glyph_picker(ctx);
+    }
 }
 
 float SettingsWindow::apply_slider_value(const std::string& id, float x) {
@@ -1631,35 +1933,6 @@ void SettingsWindow::on_mouse_down(float x, float y) {
             commit_edit();
         }
     }
-    // Hidden element chips under the preview: click restores, drag into the strip restores.
-    for (const auto& [id, rect] : hidden_hits_) {
-        if (rect_contains(rect, x, y)) {
-            drag_slot_ = id;
-            drag_from_hidden_ = true;
-            drag_moved_ = false;
-            drag_hidden_applied_ = false;
-            drag_start_ = island::ui::PointF{x, y};
-            if (actions_.select_slot) {
-                actions_.select_slot(id);
-            }
-            return;
-        }
-    }
-    // Preview items: click selects, drag reorders; pull out of the strip to hide.
-    for (const auto& [id, rect] : preview_hits_) {
-        if (rect_contains(rect, x, y)) {
-            if (actions_.select_slot) {
-                actions_.select_slot(id);
-            }
-            drag_slot_ = id;
-            drag_from_hidden_ = false;
-            drag_moved_ = false;
-            drag_hidden_applied_ = false;
-            drag_start_ = island::ui::PointF{x, y};
-            drag_neighbor_.clear();
-            return;
-        }
-    }
     for (auto it = hits_.rbegin(); it != hits_.rend(); ++it) {
         const Hit& hit = *it;
         if (x < hit.rect.left || x > hit.rect.right || y < hit.rect.top || y > hit.rect.bottom) {
@@ -1684,103 +1957,37 @@ bool SettingsWindow::on_mouse_move(float x, float y) {
         apply_slider_value(slider_drag_, x);
         return true;
     }
-    if (drag_slot_.empty()) {
-        return false;
-    }
-    if (!drag_moved_ &&
-        (std::fabs(x - drag_start_.x) > 4.0f || std::fabs(y - drag_start_.y) > 4.0f)) {
-        drag_moved_ = true;
-    }
-    if (!drag_moved_) {
-        return false;
-    }
-    const bool in_content = rect_contains(preview_content_.inset(-6.0f), x, y);
-    if (drag_from_hidden_) {
-        if (in_content && !drag_hidden_applied_) {
-            drag_hidden_applied_ = true;
-            if (actions_.preview_set_hidden) {
-                actions_.preview_set_hidden(drag_slot_, false);
-            }
-            drag_slot_.clear();
-            drop_indicator_x_ = -1.0f;
-            return true;
-        }
-        return false;
-    }
-    // Pull the element out of the strip (well above or below it) to hide it.
-    const float out_margin = 14.0f;
-    if (y < preview_content_.top - out_margin || y > preview_rect_.bottom + out_margin) {
-        if (!drag_hidden_applied_) {
-            drag_hidden_applied_ = true;
-            const std::string id = drag_slot_;
-            drag_slot_.clear();
-            drop_indicator_x_ = -1.0f;
-            if (actions_.preview_set_hidden) {
-                actions_.preview_set_hidden(id, true);
-            }
-            return true;
-        }
-        return false;
-    }
-    // Reorder: find the closest other element to the pointer.
-    const std::string moving = drag_slot_;
-    std::string neighbor;
-    bool place_after = false;
-    float best_distance = 1e9f;
-    float indicator = -1.0f;
-    for (const auto& [id, rect] : preview_hits_) {
-        if (id == moving) {
-            continue;
-        }
-        const float center = rect.center().x;
-        const float distance = std::fabs(x - center);
-        if (distance < best_distance) {
-            best_distance = distance;
-            neighbor = id;
-            place_after = x > center;
-            indicator = (place_after ? rect.right : rect.left) - preview_content_.left;
-        }
-    }
-    drop_indicator_x_ = indicator;
-    if (!neighbor.empty() && (neighbor != drag_neighbor_ || place_after != drag_place_after_)) {
-        drag_neighbor_ = neighbor;
-        drag_place_after_ = place_after;
-        if (actions_.preview_reorder) {
-            const float fraction =
-                (x - preview_content_.left) / std::max(1.0f, preview_content_.width());
-            actions_.preview_reorder(moving, neighbor, place_after, fraction);
-        }
-    }
-    if (actions_.request_redraw) {
-        actions_.request_redraw();
-    }
-    return true;
+    (void)x;
+    (void)y;
+    return false;
 }
 
 void SettingsWindow::on_mouse_up(float x, float y) {
     (void)x;
     (void)y;
     slider_drag_.clear();
-    if (!drag_slot_.empty()) {
-        if (drag_from_hidden_ && !drag_moved_ && actions_.preview_set_hidden) {
-            // A plain click on a hidden chip brings the element back.
-            actions_.preview_set_hidden(drag_slot_, false);
-        }
-    }
-    drag_slot_.clear();
-    drag_from_hidden_ = false;
-    drag_moved_ = false;
-    drag_hidden_applied_ = false;
-    drag_neighbor_.clear();
-    drop_indicator_x_ = -1.0f;
 }
 
 void SettingsWindow::on_wheel(float delta, float x, float y) {
-    if (max_scroll_ <= 0.0f || delta == 0.0f) {
+    if (delta == 0.0f) {
         return;
     }
-    if (y < content_top_ && x >= kPreviewMargin && x <= width_ - kPreviewMargin) {
-        return; // wheel on the preview strip does not scroll the pane
+    if (picker_open_) {
+        const island::ui::RectF grid = picker_grid_rect(width_, height_);
+        const int visible_rows = std::max(1, static_cast<int>(grid.height() / kGlyphCellHeight));
+        const int count = static_cast<int>(filtered_glyphs(picker_search_).size());
+        const int total_rows = (count + kGlyphColumns - 1) / kGlyphColumns;
+        const int max_scroll = std::max(0, total_rows - visible_rows);
+        picker_scroll_ = std::clamp(picker_scroll_ - static_cast<int>(delta), 0, max_scroll);
+        if (actions_.request_redraw) {
+            actions_.request_redraw();
+        }
+        return;
+    }
+    (void)x;
+    (void)y;
+    if (max_scroll_ <= 0.0f) {
+        return;
     }
     scroll_ = std::clamp(scroll_ - delta * 60.0f, 0.0f, max_scroll_);
     if (actions_.request_redraw) {
@@ -1789,6 +1996,51 @@ void SettingsWindow::on_wheel(float delta, float x, float y) {
 }
 
 bool SettingsWindow::on_key(unsigned int vk) {
+    if (picker_open_) {
+        if (vk == VK_ESCAPE) {
+            close_picker();
+            return true;
+        }
+        if (editing_ != EditField::None) {
+            if (vk == VK_RETURN) {
+                if (editing_ == EditField::GlyphHex) {
+                    picker_hex_ = edit_buffer_;
+                    if (apply_hex_override()) {
+                        return true;
+                    }
+                    commit_edit();
+                    return true;
+                }
+                commit_edit();
+                return true;
+            }
+            if (vk == VK_BACK) {
+                if (!edit_buffer_.empty()) {
+                    edit_buffer_.pop_back();
+                }
+                if (editing_ == EditField::GlyphSearch) {
+                    picker_search_ = edit_buffer_;
+                    picker_scroll_ = 0;
+                } else if (editing_ == EditField::GlyphHex) {
+                    picker_hex_ = edit_buffer_;
+                }
+                return true;
+            }
+            if (vk == VK_UP || vk == VK_DOWN) {
+                const island::ui::RectF grid = picker_grid_rect(width_, height_);
+                const int visible_rows =
+                    std::max(1, static_cast<int>(grid.height() / kGlyphCellHeight));
+                const int count = static_cast<int>(filtered_glyphs(picker_search_).size());
+                const int total_rows = (count + kGlyphColumns - 1) / kGlyphColumns;
+                const int max_scroll = std::max(0, total_rows - visible_rows);
+                picker_scroll_ =
+                    std::clamp(picker_scroll_ + (vk == VK_DOWN ? 1 : -1), 0, max_scroll);
+                return true;
+            }
+            return true;
+        }
+        return true;
+    }
     if (vk == VK_ESCAPE) {
         if (editing_ != EditField::None) {
             cancel_edit();
@@ -1886,6 +2138,11 @@ void SettingsWindow::on_char(wchar_t ch) {
         return;
     }
     if (ch == L'\r' || ch == L'\n') {
+        if (editing_ == EditField::GlyphHex && picker_open_) {
+            picker_hex_ = edit_buffer_;
+            apply_hex_override();
+            return;
+        }
         commit_edit();
         return;
     }
@@ -1893,10 +2150,23 @@ void SettingsWindow::on_char(wchar_t ch) {
         if (!edit_buffer_.empty()) {
             edit_buffer_.pop_back();
         }
+        if (editing_ == EditField::GlyphSearch) {
+            picker_search_ = edit_buffer_;
+            picker_scroll_ = 0;
+        } else if (editing_ == EditField::GlyphHex) {
+            picker_hex_ = edit_buffer_;
+        }
         return;
     }
-    if (ch >= 32 && edit_buffer_.size() < 64) {
+    const std::size_t limit = editing_ == EditField::GlyphHex ? 8u : 64u;
+    if (ch >= 32 && edit_buffer_.size() < limit) {
         edit_buffer_.push_back(ch);
+        if (editing_ == EditField::GlyphSearch) {
+            picker_search_ = edit_buffer_;
+            picker_scroll_ = 0;
+        } else if (editing_ == EditField::GlyphHex) {
+            picker_hex_ = edit_buffer_;
+        }
     }
 }
 

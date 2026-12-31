@@ -36,7 +36,9 @@ Components are built-in features that ship with the app. Each one has a folder i
 | Transfers (`transfers`) | Downloads and transfer progress | Island live activity, Control Panel widget | Own HTTP downloads, CLI/HTTP notifications, extension-reported transfers | M7 | on |
 | Now playing (`nowplaying`) | Now playing details and audio output switcher | Island, bar, Control Panel flyout | Media sessions (SMTC) and Core Audio | M7 | on |
 | Launcher (`launcher`) | App launcher overlay with search and actions | Launcher overlay | Win32 apps, packaged apps, files, settings, action registry | M2 basic, M3 full | on |
-| Control Panel (`controlpanel`) | The `Control Panel` line slot: clicking it (or `Ctrl+Alt+C`) toggles the Control Panel flyout | Island, pill, bar | Built-in app feature (flyout is in `Src/app/control_panel.*` and `Src/shell/control_panel.*`) | M4 | on |
+| Control Panel (`controlpanel`) | The `Control Panel` line slot (glyph E8A9): clicking it (or `Ctrl+Alt+C`) toggles the Control Panel flyout | Island, pill, bar | Built-in app feature (flyout is in `Src/app/control_panel.*` and `Src/shell/control_panel.*`) | M4 | on |
+| Wi-Fi (`wifi`) | Wi-Fi icon and SSID; clicking opens the anchored Wi-Fi card (networks, password field, disconnect, radio toggle) | Island, pill, bar | Windows WLAN API and WinRT radios (`Src/platform/win/src/wifi.cpp`) | M4 | on |
+| Bluetooth (`bluetooth`) | Bluetooth icon (dim when off or not connected); clicking opens the anchored Bluetooth card (paired devices, connect/disconnect, Add device, radio toggle) | Island, pill, bar | WinRT paired devices and `BluetoothSetServiceState` (`Src/platform/win/src/bluetooth.cpp`) | M4 | on |
 
 Notes:
 
@@ -72,13 +74,16 @@ These are out of scope. Do not build them, and do not add them to the component 
 
 ## M4 component notes
 
-- `controlpanel` (folder `controlpanel`): renders as a normal chip with glyph E7E7 and the text `Control Panel`. It is in the default layouts for island, pill and bar. Clicking the slot toggles the Control Panel flyout (the `controlpanel` branch in `App::on_mouse_down`); the flyout itself is documented in `Docs/Design.md`. The flyout's Settings tile opens the Settings window, Notes opens the notes card, Launcher opens the launcher window and Timers activates the timer default. Disabling the component removes the slot; the flyout hotkey still works.
+- `wifi` and `bluetooth` (folders `wifi`, `bluetooth`, D-053): inserted before Control Panel in the default layouts for island, pill and bar. `wifi` renders an icon (`Wifi` E701 when connected, `Wifi1`–`Wifi3` = E872–E874 by signal level, `Wifi` E871 dim when off/disconnected) plus the SSID (`showSsid`, default on). `bluetooth` is icon-only by default (`iconOnly`), glyph E702, dim when off or not connected (`showLabel` option). Clicking either line element opens its anchored card (320 DIP wide, one card at a time, glass in Blur/Liquid); Esc, a click outside, another element click or a toggle closes it. Layout version 5 adds `textOnly` and these two slots; older layout files migrate by inserting them before `controlpanel`.
+- `battery` (D-053): nine-step glyph sets `Battery1`–`Battery9` = E851–E859 (normal), `BatteryCharging1`–`BatteryCharging9` = E85B–E863 (only while charging), `BatterySaver1`–`BatterySaver9` = E864–E86C (Energy Saver); AC at 100 % shows `Full`. Options: `percent` (default on), `detail` (default on), `lowThreshold` 10/15/20/25/30 (default 20). Power events update the icon immediately. Icons are mapped by `Snapshot` state and can be overridden in `settings.json` `iconOverrides` (Settings > Components glyph picker); overrides apply to the line and the Control Panel flyout.
+- `controlpanel` (folder `controlpanel`): renders as a normal chip with glyph E8A9 and the text `Control Panel`. It is in the default layouts for island, pill and bar. Clicking the slot toggles the Control Panel flyout (the `controlpanel` branch in `App::on_mouse_down`); the flyout itself is documented in `Docs/Design.md`. The flyout's Settings tile opens the Settings window, Notes opens the notes card, Launcher opens the launcher window and Timers activates the timer default. Disabling the component removes the slot; the flyout hotkey still works.
 - Component options live in `settings.json` as `componentOptions` and are edited in Settings > Components with cycle buttons (`ComponentServices::options`):
   - `clock`: `format` = `24h` (default) or `12h`.
   - `weather`: `units` = `c` (default) or `f`.
   - `sysmon`: `metrics` = comma list of `cpu`, `ram`, `gpu`, `disk`, `net` (default `cpu,ram,gpu`; Settings offers presets).
   - `worldclock`: `cities` = comma list of up to three of `tokyo`, `london`, `new-york`, `berlin`, `paris`, `sydney`, `los-angeles`, `utc` (default `tokyo,london,new-york`; Settings offers presets).
-  - `timers`: `minutes` = default timer length 1 to 180 (default `5`; Settings offers 1, 3, 5, 10, 15, 30, 60).
+  - `timers`: `minutes` = default timer length 1 to 180 (default `5`; Settings offers 1, 3, 5, 10, 15, 30, 60) and `pomodoro` (default `25`).
+  - `clock`: `showDate` and `showSeconds` (`on`/`off`). `weather`: `showLocation`, `showFeelsLike`, `showCondition`. `media`: `showArtist`, `progressBar`, `transport`. `sysmon`: `labels`. `volume`: `showPercent`, `muteOnClick`. `worldclock`: `format`, `showDate`. `notes`, `launcher`, `bluetooth`: `showLabel`. `wifi`: `showSsid`. (D-053)
   Changing an option saves the setting and restarts the affected components. Unknown option values fall back to the defaults inside the component.
 
 ## Rules for components

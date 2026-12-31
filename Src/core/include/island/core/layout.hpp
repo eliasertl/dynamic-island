@@ -24,6 +24,8 @@ struct LayoutSlot {
     bool hidden = false;
     // Show only the glyph; no text label. The click target stays at least 24 DIP at 100 %.
     bool icon_only = false;
+    // Show only the text; no glyph (for example the Clock text-only option).
+    bool text_only = false;
     // A spacer between elements. Separators have no component behind them.
     bool separator = false;
 
@@ -36,7 +38,7 @@ struct LayoutSlot {
 };
 
 /// Component layout for one mode (island, pill or bar). Saved as layouts/<mode>.json.
-/// Version 4 adds hidden/iconOnly elements, separators and the row options below.
+/// Version 5 adds text-only elements plus the Wi-Fi and Bluetooth elements.
 struct Layout {
     int version = 4;
     AppMode mode = AppMode::Island;
@@ -60,8 +62,8 @@ struct Layout {
 inline constexpr float kSurfaceCellSize = 24.0f;
 inline constexpr float kSurfaceCellGap = 4.0f;
 
-/// Current layout file version. Older files (1 to 3) migrate by defaults.
-inline constexpr int kLayoutFileVersion = 4;
+/// Current layout file version. Older files (1 to 4) migrate by defaults.
+inline constexpr int kLayoutFileVersion = 5;
 
 /// True for the supported row alignment values: "left", "center" and "right".
 bool row_align_valid(std::string_view text);

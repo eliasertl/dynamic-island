@@ -8,10 +8,10 @@ dynamic-island sits at the top of the screen. It shows a compact line of live co
 
 - **Three surface modes:** `island` (a content-sized pill that reserves a strip at the top edge), `pill` (the same pill that floats over windows) and `bar` (a full-width top bar). All show one line of components.
 - **Launcher:** tap the Windows key to open a centered search window for apps, files, settings and component actions.
-- **Control Panel flyout:** click the Control Panel slot or press `Ctrl+Alt+C` to open the Control Panel flyout with Wi-Fi, Bluetooth, media, sound, display, dark mode and more. Tiles can be rearranged, resized and removed in Edit Controls mode.
-- **Settings window:** change the mode, glass, theme, components, menu bar layout, shortcuts, profiles, extensions and updates. Profiles can be exported and imported.
+- **Control Panel flyout:** click the Control Panel slot or press `Ctrl+Alt+C` to open the Control Panel flyout with Wi-Fi, Bluetooth, media, sound, display, dark mode and more. The Sound tile expands to a list of playback outputs (click sets the Windows default output). Tiles can be rearranged, resized and removed in Edit Controls mode.
+- **Settings window:** a native window to change the mode, glass, theme, components and their options, icon overrides, menu bar row settings, shortcuts, profiles, extensions and updates. Profiles can be exported and imported.
 - **Glass modes:** `Off` (flat theme fill, no GPU effect), `Blur` (frosted blur and tint) and `Liquid Glass` (blur plus lens refraction and rim highlight). All three modes are available on every surface.
-- **Built-in components:** clock, media controls, system monitor, volume and brightness, battery, weather, notes, timers, world clock, window layout helper and the launcher.
+- **Built-in components:** clock, media controls, system monitor, volume and brightness, battery, weather, notes, timers, world clock, window layout helper, the launcher, Wi-Fi and Bluetooth. Wi-Fi and Bluetooth line elements open anchored cards with networks or paired devices.
 - **Extensions:** sandboxed Lua widgets and native C ABI extensions, with manifests, permissions and an extension manager. A Lua sample and a native sample are in `Sdk/`.
 
 ### Status

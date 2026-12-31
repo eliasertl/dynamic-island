@@ -33,6 +33,9 @@ public:
         std::shared_ptr<const std::vector<std::uint8_t>> artwork;
     };
     MediaState media_state() const;
+    /// Component options used by the Control Panel media tile.
+    bool show_artist() const;
+    bool transport_controls() const;
     bool live_activity() const override;
     bool activate() override;
     bool secondary() override;

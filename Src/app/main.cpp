@@ -13,7 +13,9 @@
 #include "island/launcher/providers.hpp"
 #include "island/launcher/search.hpp"
 #include "island/launcher/trigger.hpp"
+#include "island/platform/audio_outputs.hpp"
 #include "island/platform/autostart.hpp"
+#include "island/platform/bluetooth.hpp"
 #include "island/platform/file_watcher.hpp"
 #include "island/platform/gfx.hpp"
 #include "island/platform/perf.hpp"
@@ -21,6 +23,7 @@
 #include "island/platform/screen_capture.hpp"
 #include "island/platform/single_instance.hpp"
 #include "island/platform/system.hpp"
+#include "island/platform/wifi.hpp"
 #include "island/shell/control_panel.hpp"
 #include "island/shell/surface.hpp"
 #include "island/ui/renderer.hpp"
@@ -35,6 +38,7 @@
 #include "island/components/render_chip.hpp"
 
 #include "battery/battery.hpp"
+#include "bluetooth/bluetooth.hpp"
 #include "clock/clock.hpp"
 #include "controlpanel/controlpanel.hpp"
 #include "launcher/launcher.hpp"
@@ -45,6 +49,7 @@
 #include "timers/timers.hpp"
 #include "volume/volume.hpp"
 #include "weather/weather.hpp"
+#include "wifi/wifi.hpp"
 #include "worldclock/worldclock.hpp"
 
 #include "control_panel.hpp"
@@ -64,6 +69,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <iterator>
@@ -79,6 +85,8 @@
 
 namespace {
 
+namespace platform = island::platform;
+
 constexpr wchar_t kWindowClass[] = L"DynamicIslandTestWindow";
 constexpr wchar_t kLauncherWindowClass[] = L"DynamicIslandLauncherWindow";
 constexpr wchar_t kControlPanelWindowClass[] = L"DynamicIslandControlPanelWindow";
@@ -93,6 +101,8 @@ constexpr UINT kMessageLauncherIcons = WM_APP + 10;
 constexpr UINT kMessageUpdate = WM_APP + 11;
 constexpr UINT kMessageExtensions = WM_APP + 12;
 constexpr UINT kMessageControlPanelWake = WM_APP + 13;
+constexpr UINT kMessageWifiWake = WM_APP + 14;
+constexpr UINT kMessageBluetoothWake = WM_APP + 15;
 constexpr int kFlyoutHotkeyId = 1;
 constexpr float kSettingsDefaultWidth = 860.0f;
 constexpr float kSettingsDefaultHeight = 600.0f;
@@ -177,6 +187,119 @@ island::core::Color with_alpha(island::core::Color color, float alpha) {
 
 bool rect_contains(const island::ui::RectF& rect, float x, float y) {
     return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+}
+
+/// Single glyph from a 4 or 5 digit hex codepoint string; empty when invalid.
+std::wstring glyph_from_hex(const std::string& hex) {
+    if (hex.empty()) {
+        return {};
+    }
+    char* end = nullptr;
+    const unsigned long value = std::strtoul(hex.c_str(), &end, 16);
+    if (end == hex.c_str() || *end != '\0' || value < 0x20 || value > 0xFFFF) {
+        return {};
+    }
+    return std::wstring(1, static_cast<wchar_t>(value));
+}
+
+/// UTF-8 glyph string from the settings window to a 4 to 5 digit hex codepoint string.
+std::string hex_from_glyph(const std::string& glyph) {
+    const std::wstring wide = to_wide(glyph);
+    if (wide.empty()) {
+        return {};
+    }
+    wchar_t buffer[8]{};
+    swprintf_s(buffer, L"%04X", static_cast<unsigned>(wide[0]));
+    return island::core::wide_to_utf8(buffer);
+}
+
+/// Default value-based icon states of one component for Settings > Components > Icons.
+struct ElementStateDef {
+    const char* state;
+    const wchar_t* label;
+    wchar_t glyph;
+};
+
+std::vector<ElementStateDef> element_state_defs(const std::string& id) {
+    if (id == "clock") {
+        return {{"default", L"Icon", 0xE823}};
+    }
+    if (id == "weather") {
+        return {{"clear", L"Clear", 0xE706},
+                {"night", L"Night", 0xE708},
+                {"partly", L"Partly cloudy", 0xE753},
+                {"cloudy", L"Cloudy", 0xE753},
+                {"fog", L"Fog", 0xE753},
+                {"rain", L"Rain", 0xE9C4},
+                {"snow", L"Snow", 0xE9C5},
+                {"storm", L"Storm", 0xE9C4}};
+    }
+    if (id == "media") {
+        return {{"playing", L"Playing", 0xE769},
+                {"paused", L"Paused", 0xE768},
+                {"none", L"Nothing playing", 0xE768}};
+    }
+    if (id == "sysmon") {
+        return {{"default", L"Icon", 0xE7F8}};
+    }
+    if (id == "volume") {
+        return {{"mute", L"Sound muted", 0xE74F},
+                {"low", L"Sound low", 0xE993},
+                {"medium", L"Sound medium", 0xE994},
+                {"high", L"Sound high", 0xE767},
+                {"display_low", L"Display dim", 0xE706},
+                {"display_medium", L"Display medium", 0xE706},
+                {"display_high", L"Display bright", 0xE706}};
+    }
+    if (id == "battery") {
+        return {{"empty", L"Empty", 0xE851},  {"low", L"Low", 0xE852},
+                {"half", L"Half", 0xE854},    {"high", L"High", 0xE858},
+                {"full", L"Full", 0xE859},    {"charging", L"Charging", 0xE85B},
+                {"ac", L"No battery", 0xE7E8}};
+    }
+    if (id == "notes") {
+        return {{"default", L"Icon", 0xE70B}};
+    }
+    if (id == "timers") {
+        return {{"default", L"Icon", 0xE916}};
+    }
+    if (id == "worldclock") {
+        return {{"default", L"Icon", 0xE774}};
+    }
+    if (id == "controlpanel") {
+        return {{"default", L"Icon", 0xE8A9}};
+    }
+    if (id == "launcher") {
+        return {{"default", L"Icon", 0xE721}};
+    }
+    if (id == "layout") {
+        return {{"default", L"Icon", 0xE80A}};
+    }
+    if (id == "wifi") {
+        return {{"off", L"Off or disconnected", 0xE871},
+                {"1", L"Signal 1 of 4", 0xE872},
+                {"2", L"Signal 2 of 4", 0xE873},
+                {"3", L"Signal 3 of 4", 0xE874},
+                {"4", L"Signal full", 0xE701}};
+    }
+    if (id == "bluetooth") {
+        return {{"default", L"Icon", 0xE702}};
+    }
+    return {{"default", L"Icon", 0xE783}};
+}
+
+/// The Wi-Fi signal glyph for a 0..100 quality value (shared with the card and the picker).
+wchar_t wifi_level_glyph(int quality) {
+    if (quality < 25) {
+        return 0xE872;
+    }
+    if (quality < 50) {
+        return 0xE873;
+    }
+    if (quality < 75) {
+        return 0xE874;
+    }
+    return 0xE701;
 }
 
 struct AppOptions {
@@ -505,6 +628,66 @@ private:
     std::wstring pick_open_zip();
     void redraw_all_windows();
 
+    // Per-element settings shared by island, pill and bar (D-053).
+    const std::map<std::string, std::string>* icon_overrides_for(const std::string& id) const;
+    void rebuild_glyph_overrides();
+    std::wstring icon_override_glyph(const std::string& component, const std::string& state) const;
+    void save_all_layouts();
+    void apply_element_change(const std::string& id,
+                              const std::function<void(island::core::LayoutSlot&)>& fn);
+    void refresh_line_layout(bool bar_changed);
+    void update_settings_title();
+
+    // Small hover and press feedback on the line elements (bar, island, pill).
+    void on_line_mouse_move(float x, float y);
+    bool on_line_mouse_leave();
+    void on_line_mouse_up(float x, float y);
+    std::string line_slot_at(float x, float y);
+    bool advance_line_motions();
+
+    // Wi-Fi and Bluetooth anchored element cards.
+    enum class CardKind {
+        None,
+        Notification,
+        Notes,
+        Wifi,
+        Bluetooth,
+    };
+    struct CardHit {
+        island::ui::RectF rect;
+        int action = 0; // 0 toggle, 1 row, 2 password field, 3 connect, 4 cancel, 5 add device
+        int index = -1;
+    };
+    bool element_card_open() const {
+        return wifi_card_open_ || bt_card_open_;
+    }
+    bool card_is_element(CardKind kind) const {
+        return kind == CardKind::Wifi || kind == CardKind::Bluetooth;
+    }
+    void open_element_card(const std::string& id);
+    void close_element_cards();
+    void toggle_element_card(const std::string& id);
+    float element_card_height() const;
+    float element_card_width() const {
+        return 320.0f;
+    }
+    void start_wifi_refresh(bool scan);
+    void start_bluetooth_refresh();
+    void run_card_job(std::function<void()> job, UINT message);
+    void on_wifi_wake();
+    void on_bluetooth_wake();
+    void copy_card_state();
+    void on_card_click(float x, float y);
+    void on_card_key(UINT vk);
+    void on_card_wheel(float delta);
+    void connect_wifi_row(const std::string& ssid);
+    void render_wifi_card(island::ui::Renderer& renderer, const island::ui::RectF& card,
+                          const island::components::ViewStyle& style);
+    void render_bluetooth_card(island::ui::Renderer& renderer, const island::ui::RectF& card,
+                               const island::components::ViewStyle& style);
+    void draw_card_switch(island::ui::Renderer& renderer, const island::ui::RectF& track, bool on,
+                          const island::core::ColorSet& colors);
+
     void update_hit_region();
     island::ui::RectF overlay_panel_rect(const island::shell::SurfaceLayout& surface);
     std::wstring slot_title(const std::string& id) const;
@@ -526,6 +709,7 @@ private:
         island::ui::RectF rect;
         bool separator = false;
         bool icon_only = false;
+        bool text_only = false;
     };
     /// One-line row of enabled components, packed to their content width with equal gaps.
     /// The optional renderer is used for text measuring (preview strip); default is the
@@ -534,13 +718,9 @@ private:
                                    island::ui::Renderer* renderer = nullptr);
     float row_content_width(island::ui::Renderer* renderer = nullptr);
 
-    // Card below the line: notification or notes flyout. closing_card_ keeps the last card's
-    // content drawn while its close animation shrinks the card into the line.
-    enum class CardKind {
-        None,
-        Notification,
-        Notes,
-    };
+    // Card below the line: notification, notes flyout or a Wi-Fi / Bluetooth element card.
+    // closing_card_ keeps the last card's content drawn while its close animation shrinks the
+    // card into the line.
     CardKind card_kind() const;
     /// Horizontal center of the widget a flyout card opens under, in line-local DIPs.
     float card_anchor_x(CardKind kind);
@@ -688,6 +868,51 @@ private:
     bool launcher_open_ = false;
     bool notes_open_ = false;
     CardKind closing_card_ = CardKind::None;
+
+    // Line hover / press animation state.
+    std::string line_hover_;
+    std::map<std::string, float> line_hover_values_;
+    std::map<std::string, float> line_press_values_;
+    double line_motion_last_ = 0.0;
+    bool line_motion_active_ = false;
+
+    // Wi-Fi and Bluetooth element cards: UI-thread copies plus shared async state.
+    struct CardAsyncState {
+        std::mutex mutex;
+        platform::WifiState wifi_state;
+        std::vector<platform::WifiNetwork> wifi_networks;
+        bool wifi_loading = false;
+        bool wifi_scanning = false;
+        std::wstring wifi_error;
+        std::wstring wifi_busy;
+        platform::BluetoothState bt_state;
+        std::vector<platform::BluetoothDevice> bt_devices;
+        bool bt_loading = false;
+        std::wstring bt_error;
+        std::wstring bt_busy;
+    };
+    std::shared_ptr<CardAsyncState> card_state_ = std::make_shared<CardAsyncState>();
+    platform::WifiState wifi_state_;
+    std::vector<platform::WifiNetwork> wifi_networks_;
+    bool wifi_loading_ = false;
+    std::wstring wifi_error_;
+    std::wstring wifi_busy_;
+    platform::BluetoothState bt_state_;
+    std::vector<platform::BluetoothDevice> bt_devices_;
+    bool bt_loading_ = false;
+    std::wstring bt_error_;
+    std::wstring bt_busy_;
+    bool wifi_card_open_ = false;
+    bool bt_card_open_ = false;
+    std::wstring wifi_password_for_;
+    std::wstring wifi_password_;
+    bool wifi_edit_password_ = false;
+    int wifi_scroll_ = 0;
+    int bt_scroll_ = 0;
+    int card_hover_row_ = -1;
+    std::vector<CardHit> card_hits_;
+    std::map<std::string, std::map<std::string, std::string>> glyph_overrides_utf8_;
+    float control_panel_anchor_x_ = 0.0f;
     std::wstring launcher_query_;
     std::wstring launcher_error_;
     struct LauncherRow {
@@ -835,6 +1060,7 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
         settings_.performance_overlay = true;
     }
 
+    rebuild_glyph_overrides();
     if (!load_active_theme(paths_, settings_.theme, theme_, error)) {
         spdlog::error("theme load failed, using default theme: {}", error);
         theme_ = island::core::default_theme();
@@ -921,6 +1147,16 @@ int App::run(HINSTANCE instance, const AppOptions& options) {
         }
     };
     callbacks.mouse_down = [this](float x, float y) { on_mouse_down(x, y); };
+    callbacks.mouse_move = [this](float x, float y) { on_line_mouse_move(x, y); };
+    callbacks.mouse_leave = [this] { on_line_mouse_leave(); };
+    callbacks.mouse_up = [this](float x, float y) { on_line_mouse_up(x, y); };
+    callbacks.mouse_wheel = [this](float delta, float x, float y) {
+        (void)x;
+        (void)y;
+        if (element_card_open()) {
+            on_card_wheel(delta);
+        }
+    };
     callbacks.tick = [this] { on_frame(); };
     callbacks.message = [this](UINT message, WPARAM wparam, LPARAM lparam) {
         on_message(message, wparam, lparam);
@@ -1096,6 +1332,8 @@ void App::create_components() {
     add(std::make_unique<WorldClockComponent>());
     add(std::make_unique<WeatherComponent>());
     add(std::make_unique<LayoutComponent>());
+    add(std::make_unique<WifiComponent>());
+    add(std::make_unique<BluetoothComponent>());
     add(std::make_unique<LauncherComponent>());
     add(std::make_unique<ControlPanelComponent>());
 }
@@ -1131,6 +1369,12 @@ void App::sync_components() {
     if (notes_open_ && !settings_.component_enabled("notes")) {
         closing_card_ = CardKind::Notes;
         notes_open_ = false;
+    }
+    if (wifi_card_open_ && !settings_.component_enabled("wifi")) {
+        close_element_cards();
+    }
+    if (bt_card_open_ && !settings_.component_enabled("bluetooth")) {
+        close_element_cards();
     }
     if ((launcher_open_ || launcher_shown_) && !settings_.component_enabled("launcher")) {
         close_launcher();
@@ -1246,14 +1490,21 @@ island::shell::SurfaceInput App::make_surface_input() {
     input.bar_position = settings_.bar_notification_position;
     input.monitor_width = monitor_width_dip();
     const CardKind kind = card_kind();
-    input.use_anchor = kind == CardKind::Notes;
+    input.use_anchor = kind == CardKind::Notes || card_is_element(kind);
     if (input.use_anchor) {
         input.anchor_x = card_anchor_x(kind);
+    }
+    if (card_is_element(kind)) {
+        // Element cards are panel-style cards 320 DIP wide, anchored under their element.
+        input.notes = true;
+        input.card_width = element_card_width();
+        input.card_height = element_card_height();
+        input.card_panel = true;
     }
     if (is_island_like(settings_.mode)) {
         input.content_width = row_content_width();
     }
-    input.notes = notes_open_;
+    input.notes = notes_open_ || card_is_element(kind);
     input.island_radius = effective_theme_.radius.island;
     input.card_radius = effective_theme_.radius.card;
     input.panel_radius = effective_theme_.radius.panel;
@@ -1303,8 +1554,9 @@ void App::refresh_surface(bool allow_animation) {
 }
 
 void App::on_frame() {
+    const bool line_moving = advance_line_motions();
     if (!animator_.active()) {
-        if (window_ != nullptr && window_->animating()) {
+        if (window_ != nullptr && window_->animating() && !line_moving) {
             window_->set_animating(false);
         }
         return;
@@ -1313,7 +1565,7 @@ void App::on_frame() {
     update_window_geometry(layout);
     update_hit_region();
     if (!animator_.active()) {
-        if (window_ != nullptr && window_->animating()) {
+        if (window_ != nullptr && window_->animating() && !line_moving) {
             window_->set_animating(false);
         }
         if (!animator_.target().show_notification) {
@@ -1412,6 +1664,9 @@ void App::refresh_presentation() {
         if (w != nullptr && w->renderer() != nullptr) {
             w->renderer()->invalidate_text_cache();
         }
+    }
+    if (settings_window_ != nullptr) {
+        settings_window_->set_title_bar_dark(dark_variant_);
     }
 }
 
@@ -2714,6 +2969,12 @@ void App::close_launcher() {
 }
 
 App::CardKind App::card_kind() const {
+    if (wifi_card_open_) {
+        return CardKind::Wifi;
+    }
+    if (bt_card_open_) {
+        return CardKind::Bluetooth;
+    }
     if (notes_open_) {
         return CardKind::Notes;
     }
@@ -2724,6 +2985,8 @@ App::CardKind App::card_kind() const {
 }
 
 void App::open_notes() {
+    wifi_card_open_ = false;
+    bt_card_open_ = false;
     notes_open_ = true;
     if (launcher_open_ || launcher_shown_) {
         close_launcher();
@@ -2827,12 +3090,20 @@ island::ui::RectF App::overlay_panel_rect(const island::shell::SurfaceLayout& su
 
 std::wstring App::slot_title(const std::string& id) const {
     static const std::map<std::string, const wchar_t*> titles = {
-        {"clock", L"Clock"},           {"weather", L"Weather"},
-        {"sysmon", L"System monitor"}, {"volume", L"Volume"},
-        {"battery", L"Battery"},       {"notes", L"Notes"},
-        {"timers", L"Timers"},         {"worldclock", L"World clock"},
-        {"media", L"Media"},           {"controlpanel", L"Control Panel"},
-        {"launcher", L"Launcher"},     {"layout", L"Layout"},
+        {"clock", L"Clock"},
+        {"weather", L"Weather"},
+        {"sysmon", L"System monitor"},
+        {"volume", L"Volume"},
+        {"battery", L"Battery"},
+        {"notes", L"Notes"},
+        {"timers", L"Timers"},
+        {"worldclock", L"World clock"},
+        {"media", L"Media"},
+        {"controlpanel", L"Control Panel"},
+        {"launcher", L"Launcher"},
+        {"layout", L"Layout"},
+        {"wifi", L"Wi-Fi"},
+        {"bluetooth", L"Bluetooth"},
     };
     const auto it = titles.find(id);
     if (it != titles.end()) {
@@ -3123,6 +3394,8 @@ std::vector<App::RowSlot> App::row_slots(const island::shell::SurfaceLayout& sur
         }
         island::components::ViewStyle item_style = base_style;
         item_style.icon_only = slot.icon_only;
+        item_style.text_only = slot.text_only;
+        item_style.icon_overrides = icon_overrides_for(slot.id);
         float width = island::components::chip_width(*r, c->snapshot(), true, item_style);
         if (slot.icon_only) {
             width = std::max(width, 24.0f);
@@ -3145,6 +3418,7 @@ std::vector<App::RowSlot> App::row_slots(const island::shell::SurfaceLayout& sur
         item.rect = island::ui::RectF{left, top, left + slot_width(slot), top + height};
         item.separator = slot.separator;
         item.icon_only = slot.icon_only;
+        item.text_only = slot.text_only;
         return item;
     };
     if (is_island_like(settings_.mode)) {
@@ -3243,6 +3517,8 @@ float App::row_content_width(island::ui::Renderer* renderer) {
         }
         island::components::ViewStyle item_style = base_style;
         item_style.icon_only = slot.icon_only;
+        item_style.text_only = slot.text_only;
+        item_style.icon_overrides = icon_overrides_for(slot.id);
         float width = island::components::chip_width(*r, c->snapshot(), true, item_style);
         if (slot.icon_only) {
             width = std::max(width, 24.0f);
@@ -3259,8 +3535,12 @@ float App::row_content_width(island::ui::Renderer* renderer) {
 }
 
 float App::card_anchor_x(CardKind kind) {
-    (void)kind;
     const char* id = "notes";
+    if (kind == CardKind::Wifi) {
+        id = "wifi";
+    } else if (kind == CardKind::Bluetooth) {
+        id = "bluetooth";
+    }
     island::shell::SurfaceLayout base;
     if (is_island_like(settings_.mode)) {
         base.width = row_content_width();
@@ -3579,6 +3859,841 @@ void App::render_notes(island::ui::Renderer& renderer, const island::ui::RectF& 
                            0.75f, effective_theme_.squircle_exponent, colors.accent);
 }
 
+// ---------------------------------------------------------------------------
+// Line hover/press feedback.
+
+std::string App::line_slot_at(float x, float y) {
+    for (const RowSlot& item : row_slots(animator_.current())) {
+        if (!item.separator && rect_contains(item.rect, x, y)) {
+            return item.id;
+        }
+    }
+    return {};
+}
+
+void App::on_line_mouse_move(float x, float y) {
+    if (window_ == nullptr) {
+        return;
+    }
+    const std::string slot = line_slot_at(x, y);
+    if (slot != line_hover_) {
+        line_hover_ = slot;
+        if (!slot.empty()) {
+            line_hover_values_.try_emplace(slot, 0.0f);
+        }
+        line_motion_active_ = true;
+        if (!window_->animating()) {
+            window_->set_animating(true);
+        }
+        window_->request_redraw();
+    }
+    int row = -1;
+    const island::shell::SurfaceLayout& surface = animator_.current();
+    if (element_card_open() && surface.show_notification &&
+        rect_contains(surface.notification, x, y)) {
+        const float lx = x - surface.notification.left;
+        const float ly = y - surface.notification.top;
+        for (const CardHit& hit : card_hits_) {
+            if ((hit.action == 1 || hit.action == 5) && rect_contains(hit.rect, lx, ly)) {
+                row = hit.action == 1 ? hit.index : 1000;
+            }
+        }
+    }
+    if (row != card_hover_row_) {
+        card_hover_row_ = row;
+        window_->request_redraw();
+    }
+}
+
+bool App::on_line_mouse_leave() {
+    bool changed = false;
+    if (!line_hover_.empty()) {
+        line_hover_.clear();
+        line_motion_active_ = true;
+        changed = true;
+    }
+    if (card_hover_row_ != -1) {
+        card_hover_row_ = -1;
+        changed = true;
+    }
+    if (changed && window_ != nullptr) {
+        if (!window_->animating()) {
+            window_->set_animating(true);
+        }
+        window_->request_redraw();
+    }
+    return changed;
+}
+
+void App::on_line_mouse_up(float, float) {
+    if (window_ != nullptr) {
+        window_->request_redraw();
+    }
+}
+
+bool App::advance_line_motions() {
+    if (!line_motion_active_) {
+        return false;
+    }
+    const double now = now_seconds();
+    const float dt = line_motion_last_ > 0.0
+                         ? static_cast<float>(std::clamp(now - line_motion_last_, 0.0, 0.1))
+                         : 0.016f;
+    line_motion_last_ = now;
+    bool active = false;
+    auto step = [&](std::map<std::string, float>& values, bool is_press) {
+        for (auto it = values.begin(); it != values.end();) {
+            const float target = is_press ? 0.0f : (it->first == line_hover_ ? 1.0f : 0.0f);
+            const float tau = is_press ? 0.09f : 0.07f;
+            const float k = 1.0f - std::exp(-dt / tau);
+            it->second += (target - it->second) * k;
+            if (std::fabs(target - it->second) < 0.004f) {
+                it->second = target;
+            }
+            if (it->second <= 0.001f && target <= 0.001f) {
+                it = values.erase(it);
+            } else {
+                active = true;
+                ++it;
+            }
+        }
+    };
+    step(line_hover_values_, false);
+    step(line_press_values_, true);
+    line_motion_active_ = active;
+    if (window_ != nullptr) {
+        window_->request_redraw();
+    }
+    return active;
+}
+
+// ---------------------------------------------------------------------------
+// Wi-Fi and Bluetooth anchored element cards.
+
+void App::run_card_job(std::function<void()> job, UINT message) {
+    const auto alive = alive_;
+    const HWND hwnd = hwnd_;
+    std::thread([alive, hwnd, message, job = std::move(job)]() mutable {
+        job();
+        if (alive && alive->load() && hwnd != nullptr) {
+            PostMessageW(hwnd, message, 0, 0);
+        }
+    }).detach();
+}
+
+void App::copy_card_state() {
+    if (card_state_ == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(card_state_->mutex);
+    wifi_state_ = card_state_->wifi_state;
+    wifi_networks_ = card_state_->wifi_networks;
+    wifi_loading_ = card_state_->wifi_loading;
+    wifi_error_ = card_state_->wifi_error;
+    wifi_busy_ = card_state_->wifi_busy;
+    bt_state_ = card_state_->bt_state;
+    bt_devices_ = card_state_->bt_devices;
+    bt_loading_ = card_state_->bt_loading;
+    bt_error_ = card_state_->bt_error;
+    bt_busy_ = card_state_->bt_busy;
+}
+
+void App::start_wifi_refresh(bool scan) {
+    const auto st = card_state_;
+    {
+        std::lock_guard<std::mutex> lock(st->mutex);
+        st->wifi_loading = true;
+    }
+    run_card_job(
+        [st, scan] {
+            const platform::WifiState ws = platform::get_wifi_state();
+            std::vector<platform::WifiNetwork> nets;
+            std::wstring err;
+            if (scan) {
+                platform::list_wifi_networks(nets, err);
+            }
+            std::lock_guard<std::mutex> lock(st->mutex);
+            st->wifi_state = ws;
+            if (scan) {
+                st->wifi_networks = std::move(nets);
+                st->wifi_error = err;
+            }
+            st->wifi_loading = false;
+        },
+        kMessageWifiWake);
+}
+
+void App::start_bluetooth_refresh() {
+    const auto st = card_state_;
+    {
+        std::lock_guard<std::mutex> lock(st->mutex);
+        st->bt_loading = true;
+    }
+    run_card_job(
+        [st] {
+            const platform::BluetoothState bs = platform::get_bluetooth_state();
+            std::vector<platform::BluetoothDevice> devices;
+            std::wstring err;
+            platform::list_bluetooth_devices(devices, err);
+            std::lock_guard<std::mutex> lock(st->mutex);
+            st->bt_state = bs;
+            st->bt_devices = std::move(devices);
+            st->bt_error = err;
+            st->bt_loading = false;
+        },
+        kMessageBluetoothWake);
+}
+
+void App::on_wifi_wake() {
+    const std::wstring old_busy = wifi_busy_;
+    const std::wstring old_for = wifi_password_for_;
+    copy_card_state();
+    if (!old_busy.empty() && wifi_busy_.empty() && old_busy == old_for) {
+        // A connect attempt finished: close the password field when it was in use.
+        wifi_password_for_.clear();
+        wifi_password_.clear();
+        wifi_edit_password_ = false;
+    }
+    if (wifi_card_open_ || closing_card_ == CardKind::Wifi) {
+        refresh_surface(true);
+    } else if (window_ != nullptr) {
+        window_->request_redraw();
+    }
+}
+
+void App::on_bluetooth_wake() {
+    copy_card_state();
+    if (bt_card_open_ || closing_card_ == CardKind::Bluetooth) {
+        refresh_surface(true);
+    } else if (window_ != nullptr) {
+        window_->request_redraw();
+    }
+}
+
+float App::element_card_height() const {
+    const CardKind kind = card_kind();
+    if (kind == CardKind::Wifi) {
+        const int rows = std::clamp(static_cast<int>(wifi_networks_.size()), 1, 6);
+        float height = 44.0f + static_cast<float>(rows) * 34.0f + 10.0f;
+        if (!wifi_password_for_.empty()) {
+            height += 40.0f;
+        }
+        if (!wifi_error_.empty()) {
+            height += 16.0f;
+        }
+        return height;
+    }
+    if (kind == CardKind::Bluetooth) {
+        const int rows = std::clamp(static_cast<int>(bt_devices_.size()), 1, 6);
+        float height = 44.0f + static_cast<float>(rows) * 34.0f + 34.0f + 10.0f;
+        if (!bt_error_.empty()) {
+            height += 16.0f;
+        }
+        return height;
+    }
+    return 0.0f;
+}
+
+void App::open_element_card(const std::string& id) {
+    wifi_card_open_ = id == "wifi";
+    bt_card_open_ = id == "bluetooth";
+    notes_open_ = false;
+    notification_active_ = false;
+    focused_id_.clear();
+    closing_card_ = CardKind::None;
+    card_hover_row_ = -1;
+    card_hits_.clear();
+    if (wifi_card_open_) {
+        wifi_password_for_.clear();
+        wifi_password_.clear();
+        wifi_edit_password_ = false;
+        wifi_scroll_ = 0;
+        start_wifi_refresh(true);
+    } else {
+        bt_scroll_ = 0;
+        start_bluetooth_refresh();
+    }
+    refresh_surface(true);
+}
+
+void App::close_element_cards() {
+    if (!element_card_open()) {
+        return;
+    }
+    closing_card_ = wifi_card_open_ ? CardKind::Wifi : CardKind::Bluetooth;
+    wifi_card_open_ = false;
+    bt_card_open_ = false;
+    wifi_edit_password_ = false;
+    card_hover_row_ = -1;
+    refresh_surface(true);
+}
+
+void App::toggle_element_card(const std::string& id) {
+    const bool open = id == "wifi" ? wifi_card_open_ : bt_card_open_;
+    if (open) {
+        close_element_cards();
+    } else {
+        open_element_card(id);
+    }
+}
+
+void App::connect_wifi_row(const std::string& ssid) {
+    const std::wstring ssid_w = to_wide(ssid);
+    const std::wstring password = wifi_password_;
+    const auto st = card_state_;
+    {
+        std::lock_guard<std::mutex> lock(st->mutex);
+        st->wifi_busy = ssid_w;
+        st->wifi_error.clear();
+    }
+    wifi_busy_ = ssid_w;
+    wifi_error_.clear();
+    run_card_job(
+        [st, ssid_w, password] {
+            std::wstring err;
+            const bool ok = platform::connect_wifi(ssid_w, password, err);
+            const platform::WifiState ws = platform::get_wifi_state();
+            std::vector<platform::WifiNetwork> nets;
+            std::wstring scan_error;
+            platform::list_wifi_networks(nets, scan_error);
+            std::lock_guard<std::mutex> lock(st->mutex);
+            st->wifi_state = ws;
+            st->wifi_networks = std::move(nets);
+            st->wifi_busy.clear();
+            st->wifi_loading = false;
+            st->wifi_error = ok ? std::wstring() : err;
+        },
+        kMessageWifiWake);
+    if (window_ != nullptr) {
+        window_->request_redraw();
+    }
+}
+
+void App::on_card_click(float x, float y) {
+    CardHit found;
+    bool hit_any = false;
+    for (const CardHit& hit : card_hits_) {
+        if (rect_contains(hit.rect, x, y)) {
+            found = hit;
+            hit_any = true;
+            break;
+        }
+    }
+    if (!hit_any) {
+        return;
+    }
+    const auto st = card_state_;
+    if (wifi_card_open_) {
+        switch (found.action) {
+        case 0: {
+            const bool next = !wifi_state_.on;
+            {
+                std::lock_guard<std::mutex> lock(st->mutex);
+                st->wifi_busy = L"toggle";
+                st->wifi_error.clear();
+            }
+            wifi_busy_ = L"toggle";
+            run_card_job(
+                [st, next] {
+                    std::string err;
+                    const bool ok = platform::set_wifi_radio(next, err);
+                    const platform::WifiState ws = platform::get_wifi_state();
+                    std::vector<platform::WifiNetwork> nets;
+                    std::wstring scan_error;
+                    if (ok && ws.on) {
+                        platform::list_wifi_networks(nets, scan_error);
+                    }
+                    std::lock_guard<std::mutex> lock(st->mutex);
+                    st->wifi_state = ws;
+                    if (ok && ws.on) {
+                        st->wifi_networks = std::move(nets);
+                    }
+                    st->wifi_busy.clear();
+                    st->wifi_loading = false;
+                    if (!ok) {
+                        st->wifi_error = to_wide(err);
+                    }
+                },
+                kMessageWifiWake);
+            if (window_ != nullptr) {
+                window_->request_redraw();
+            }
+            break;
+        }
+        case 1: {
+            if (found.index < 0 || found.index >= static_cast<int>(wifi_networks_.size())) {
+                break;
+            }
+            const platform::WifiNetwork entry =
+                wifi_networks_[static_cast<std::size_t>(found.index)];
+            if (entry.connected) {
+                {
+                    std::lock_guard<std::mutex> lock(st->mutex);
+                    st->wifi_busy = entry.ssid;
+                    st->wifi_error.clear();
+                }
+                wifi_busy_ = entry.ssid;
+                run_card_job(
+                    [st] {
+                        std::wstring err;
+                        const bool ok = platform::disconnect_wifi(err);
+                        const platform::WifiState ws = platform::get_wifi_state();
+                        std::vector<platform::WifiNetwork> nets;
+                        std::wstring scan_error;
+                        platform::list_wifi_networks(nets, scan_error);
+                        std::lock_guard<std::mutex> lock(st->mutex);
+                        st->wifi_state = ws;
+                        st->wifi_networks = std::move(nets);
+                        st->wifi_busy.clear();
+                        st->wifi_loading = false;
+                        st->wifi_error = ok ? std::wstring() : err;
+                    },
+                    kMessageWifiWake);
+                if (window_ != nullptr) {
+                    window_->request_redraw();
+                }
+            } else if (!entry.secured || entry.has_profile) {
+                connect_wifi_row(island::core::wide_to_utf8(entry.ssid));
+            } else {
+                wifi_password_for_ = entry.ssid;
+                wifi_password_.clear();
+                wifi_edit_password_ = true;
+                refresh_surface(true);
+            }
+            break;
+        }
+        case 2:
+            wifi_edit_password_ = true;
+            if (window_ != nullptr) {
+                window_->request_redraw();
+            }
+            break;
+        case 3:
+            if (!wifi_password_for_.empty()) {
+                connect_wifi_row(island::core::wide_to_utf8(wifi_password_for_));
+            }
+            break;
+        case 4:
+            wifi_edit_password_ = false;
+            wifi_password_.clear();
+            wifi_password_for_.clear();
+            refresh_surface(true);
+            break;
+        default:
+            break;
+        }
+        return;
+    }
+    if (bt_card_open_) {
+        switch (found.action) {
+        case 0: {
+            const bool next = !bt_state_.on;
+            {
+                std::lock_guard<std::mutex> lock(st->mutex);
+                st->bt_busy = L"toggle";
+                st->bt_error.clear();
+            }
+            bt_busy_ = L"toggle";
+            run_card_job(
+                [st, next] {
+                    std::string err;
+                    const bool ok = platform::set_bluetooth_radio(next, err);
+                    const platform::BluetoothState bs = platform::get_bluetooth_state();
+                    std::vector<platform::BluetoothDevice> devices;
+                    std::wstring list_error;
+                    if (ok && bs.on) {
+                        platform::list_bluetooth_devices(devices, list_error);
+                    }
+                    std::lock_guard<std::mutex> lock(st->mutex);
+                    st->bt_state = bs;
+                    if (ok && bs.on) {
+                        st->bt_devices = std::move(devices);
+                    }
+                    st->bt_busy.clear();
+                    st->bt_loading = false;
+                    if (!ok) {
+                        st->bt_error = to_wide(err);
+                    }
+                },
+                kMessageBluetoothWake);
+            if (window_ != nullptr) {
+                window_->request_redraw();
+            }
+            break;
+        }
+        case 1: {
+            if (found.index < 0 || found.index >= static_cast<int>(bt_devices_.size())) {
+                break;
+            }
+            const platform::BluetoothDevice device =
+                bt_devices_[static_cast<std::size_t>(found.index)];
+            if (!device.audio) {
+                platform::open_settings_page(L"ms-settings:bluetooth");
+                break;
+            }
+            const bool connect = !device.connected;
+            {
+                std::lock_guard<std::mutex> lock(st->mutex);
+                st->bt_busy = device.address;
+                st->bt_error.clear();
+            }
+            bt_busy_ = device.address;
+            bt_error_.clear();
+            run_card_job(
+                [st, device, connect] {
+                    std::wstring err;
+                    const bool ok = platform::set_bluetooth_device_connected(device, connect, err);
+                    const platform::BluetoothState bs = platform::get_bluetooth_state();
+                    std::vector<platform::BluetoothDevice> devices;
+                    std::wstring list_error;
+                    platform::list_bluetooth_devices(devices, list_error);
+                    std::lock_guard<std::mutex> lock(st->mutex);
+                    st->bt_state = bs;
+                    st->bt_devices = std::move(devices);
+                    st->bt_busy.clear();
+                    st->bt_loading = false;
+                    st->bt_error = ok ? std::wstring() : err;
+                },
+                kMessageBluetoothWake);
+            if (window_ != nullptr) {
+                window_->request_redraw();
+            }
+            break;
+        }
+        case 5:
+            platform::open_settings_page(L"ms-settings:bluetooth");
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+void App::on_card_key(UINT vk) {
+    if (vk == VK_ESCAPE) {
+        if (wifi_card_open_ && wifi_edit_password_) {
+            wifi_edit_password_ = false;
+            wifi_password_.clear();
+            wifi_password_for_.clear();
+            refresh_surface(true);
+            return;
+        }
+        close_element_cards();
+        return;
+    }
+    if (wifi_card_open_ && wifi_edit_password_) {
+        if (vk == VK_BACK && !wifi_password_.empty()) {
+            wifi_password_.pop_back();
+        } else if (vk == VK_RETURN && !wifi_password_for_.empty()) {
+            connect_wifi_row(island::core::wide_to_utf8(wifi_password_for_));
+            return;
+        }
+        if (window_ != nullptr) {
+            window_->request_redraw();
+        }
+    }
+}
+
+void App::on_card_wheel(float delta) {
+    if (wifi_card_open_) {
+        const int max_scroll = std::max(0, static_cast<int>(wifi_networks_.size()) - 6);
+        const int next = std::clamp(wifi_scroll_ - static_cast<int>(delta), 0, max_scroll);
+        if (next != wifi_scroll_) {
+            wifi_scroll_ = next;
+            if (window_ != nullptr) {
+                window_->request_redraw();
+            }
+        }
+    } else if (bt_card_open_) {
+        const int max_scroll = std::max(0, static_cast<int>(bt_devices_.size()) - 6);
+        const int next = std::clamp(bt_scroll_ - static_cast<int>(delta), 0, max_scroll);
+        if (next != bt_scroll_) {
+            bt_scroll_ = next;
+            if (window_ != nullptr) {
+                window_->request_redraw();
+            }
+        }
+    }
+}
+
+void App::draw_card_switch(island::ui::Renderer& renderer, const island::ui::RectF& track, bool on,
+                           const island::core::ColorSet& colors) {
+    const float radius = track.height() * 0.5f;
+    const island::core::Color fill = on ? colors.accent : with_alpha(colors.text, 0.22f);
+    renderer.fill_squircle(track, radius, 2.0f, fill);
+    const float knob_r = radius - 2.0f;
+    const float cx = on ? track.right - radius : track.left + radius;
+    renderer.fill_squircle(island::ui::RectF{cx - knob_r, track.center().y - knob_r, cx + knob_r,
+                                             track.center().y + knob_r},
+                           knob_r, 2.0f, colors.surface);
+}
+
+namespace {
+std::wstring fit_text(island::ui::Renderer& renderer, const std::wstring& text, float size,
+                      int weight, float width) {
+    if (width <= 0.0f || renderer.measure_text(text, size, weight) <= width) {
+        return text;
+    }
+    std::wstring out = text;
+    while (out.size() > 1 && renderer.measure_text(out + L"\u2026", size, weight) > width) {
+        out.pop_back();
+    }
+    return out + L"\u2026";
+}
+} // namespace
+
+void App::render_wifi_card(island::ui::Renderer& renderer, const island::ui::RectF& card,
+                           const island::components::ViewStyle& style) {
+    card_hits_.clear();
+    const island::core::ColorSet& colors = effective_theme_.colors(dark_variant_);
+    const float exponent = effective_theme_.squircle_exponent;
+    const float caption = effective_theme_.typography.caption_size;
+    const int weight = effective_theme_.typography.weight;
+    const float body = effective_theme_.typography.body_size;
+    const float pad = 14.0f;
+
+    renderer.draw_text(
+        L"Wi-Fi",
+        island::ui::RectF{card.left + pad, card.top + 8.0f, card.right - 70.0f, card.top + 34.0f},
+        body + 1.0f, effective_theme_.typography.title_weight, colors.text);
+    const island::ui::RectF toggle{card.right - pad - 40.0f, card.top + 12.0f, card.right - pad,
+                                   card.top + 32.0f};
+    draw_card_switch(renderer, toggle, wifi_state_.on, colors);
+    card_hits_.push_back({island::ui::RectF{toggle.left - 8.0f, card.top + 4.0f,
+                                            toggle.right + 8.0f, card.top + 40.0f},
+                          0, -1});
+    renderer.fill_squircle(
+        island::ui::RectF{card.left + pad, card.top + 40.0f, card.right - pad, card.top + 41.0f},
+        0.5f, exponent, with_alpha(colors.separator, 0.7f));
+
+    const bool password_row = !wifi_password_for_.empty();
+    const float bottom_reserved =
+        10.0f + (password_row ? 40.0f : 0.0f) + (wifi_error_.empty() ? 0.0f : 16.0f);
+    const float list_top = card.top + 46.0f;
+    const float list_bottom = card.bottom - bottom_reserved;
+    const int visible = std::max(1, static_cast<int>((list_bottom - list_top) / 34.0f));
+    const int count = static_cast<int>(wifi_networks_.size());
+    const int max_scroll = std::max(0, count - visible);
+    const int first = std::clamp(wifi_scroll_, 0, max_scroll);
+
+    if (!wifi_state_.available) {
+        renderer.draw_text(
+            L"Wi-Fi is not available on this device",
+            island::ui::RectF{card.left + pad, list_top, card.right - pad, list_top + 32.0f},
+            caption, weight, colors.text_muted);
+    } else if (!wifi_state_.on) {
+        renderer.draw_text(
+            L"Wi-Fi is off",
+            island::ui::RectF{card.left + pad, list_top, card.right - pad, list_top + 32.0f},
+            caption, weight, colors.text_muted);
+    } else if (count == 0) {
+        renderer.draw_text(
+            wifi_loading_ ? L"Scanning\u2026" : L"No networks found",
+            island::ui::RectF{card.left + pad, list_top, card.right - pad, list_top + 32.0f},
+            caption, weight, colors.text_muted);
+    } else {
+        for (int i = first; i < count && i < first + visible; ++i) {
+            const platform::WifiNetwork& entry = wifi_networks_[static_cast<std::size_t>(i)];
+            const float top = list_top + static_cast<float>(i - first) * 34.0f;
+            const island::ui::RectF row{card.left + 8.0f, top, card.right - 8.0f, top + 32.0f};
+            if (card_hover_row_ == i) {
+                renderer.fill_squircle(row, 8.0f, exponent, with_alpha(colors.text, 0.08f));
+            }
+            const wchar_t glyph = wifi_level_glyph(entry.signal);
+            renderer.draw_symbol(
+                std::wstring(1, glyph),
+                island::ui::RectF{row.left + 8.0f, row.top, row.left + 28.0f, row.bottom}, 16.0f,
+                colors.text);
+            const std::wstring right_mark =
+                wifi_busy_ == entry.ssid
+                    ? std::wstring(L"\u2026")
+                    : (entry.connected ? std::wstring(L"\uE73E") : std::wstring());
+            const float mark_width = right_mark.empty() ? 0.0f : 22.0f;
+            if (!right_mark.empty()) {
+                renderer.draw_symbol(
+                    right_mark,
+                    island::ui::RectF{row.right - 28.0f, row.top, row.right - 8.0f, row.bottom},
+                    15.0f, entry.connected ? colors.accent : colors.text_muted);
+            }
+            const float lock_space = (entry.secured && !entry.connected) ? 18.0f : 0.0f;
+            if (entry.secured && !entry.connected) {
+                renderer.draw_symbol(L"\uE72E",
+                                     island::ui::RectF{row.right - mark_width - 26.0f, row.top,
+                                                       row.right - mark_width - 8.0f, row.bottom},
+                                     12.0f, colors.text_muted);
+            }
+            const float name_left = row.left + 34.0f;
+            const float name_right = row.right - 10.0f - mark_width - lock_space;
+            const std::wstring name =
+                fit_text(renderer, entry.ssid, body, weight, name_right - name_left);
+            renderer.draw_text(name, island::ui::RectF{name_left, row.top, name_right, row.bottom},
+                               body, weight, colors.text);
+            card_hits_.push_back({row, 1, i});
+        }
+        if (max_scroll > 0) {
+            const float track_top = list_top + 2.0f;
+            const float track_bottom = list_bottom - 2.0f;
+            const float frac = static_cast<float>(visible) / static_cast<float>(count);
+            const float thumb = std::max(18.0f, (track_bottom - track_top) * frac);
+            const float pos = max_scroll > 0
+                                  ? static_cast<float>(first) / static_cast<float>(max_scroll) *
+                                        (track_bottom - track_top - thumb)
+                                  : 0.0f;
+            renderer.fill_squircle(island::ui::RectF{card.right - 6.0f, track_top + pos,
+                                                     card.right - 4.0f, track_top + pos + thumb},
+                                   1.0f, exponent, with_alpha(colors.text, 0.28f));
+        }
+    }
+
+    float error_top = card.bottom - bottom_reserved;
+    if (!wifi_error_.empty()) {
+        const std::wstring error =
+            fit_text(renderer, wifi_error_, caption, weight, card.width() - 2.0f * pad);
+        renderer.draw_text(
+            error,
+            island::ui::RectF{card.left + pad, error_top, card.right - pad, error_top + 16.0f},
+            caption, weight, colors.danger);
+        error_top += 16.0f;
+    }
+    if (password_row) {
+        const island::ui::RectF field{card.left + 10.0f, error_top + 3.0f, card.right - 88.0f,
+                                      error_top + 33.0f};
+        renderer.fill_squircle(field, 8.0f, exponent, with_alpha(colors.separator, 0.35f));
+        const std::wstring shown = wifi_password_.empty()
+                                       ? std::wstring(L"Password")
+                                       : std::wstring(wifi_password_.size(), L'\u2022');
+        renderer.draw_text(
+            fit_text(renderer, shown, body, weight, field.width() - 16.0f),
+            island::ui::RectF{field.left + 8.0f, field.top, field.right - 8.0f, field.bottom}, body,
+            weight, wifi_password_.empty() ? colors.text_muted : colors.text);
+        card_hits_.push_back({field, 2, -1});
+        const island::ui::RectF connect{card.right - 84.0f, error_top + 3.0f, card.right - 10.0f,
+                                        error_top + 33.0f};
+        renderer.fill_squircle(connect, 8.0f, exponent, colors.accent);
+        renderer.draw_text(L"Connect", connect, caption + 1.0f,
+                           effective_theme_.typography.title_weight, colors.on_tint,
+                           island::ui::TextAlign::Center);
+        card_hits_.push_back({connect, 3, -1});
+    }
+    (void)style;
+}
+
+void App::render_bluetooth_card(island::ui::Renderer& renderer, const island::ui::RectF& card,
+                                const island::components::ViewStyle& style) {
+    card_hits_.clear();
+    const island::core::ColorSet& colors = effective_theme_.colors(dark_variant_);
+    const float exponent = effective_theme_.squircle_exponent;
+    const float caption = effective_theme_.typography.caption_size;
+    const int weight = effective_theme_.typography.weight;
+    const float body = effective_theme_.typography.body_size;
+    const float pad = 14.0f;
+
+    renderer.draw_text(
+        L"Bluetooth",
+        island::ui::RectF{card.left + pad, card.top + 8.0f, card.right - 70.0f, card.top + 34.0f},
+        body + 1.0f, effective_theme_.typography.title_weight, colors.text);
+    const island::ui::RectF toggle{card.right - pad - 40.0f, card.top + 12.0f, card.right - pad,
+                                   card.top + 32.0f};
+    draw_card_switch(renderer, toggle, bt_state_.on, colors);
+    card_hits_.push_back({island::ui::RectF{toggle.left - 8.0f, card.top + 4.0f,
+                                            toggle.right + 8.0f, card.top + 40.0f},
+                          0, -1});
+    renderer.fill_squircle(
+        island::ui::RectF{card.left + pad, card.top + 40.0f, card.right - pad, card.top + 41.0f},
+        0.5f, exponent, with_alpha(colors.separator, 0.7f));
+
+    const float list_top = card.top + 46.0f;
+    const float add_row_h = 34.0f;
+    const float error_h = bt_error_.empty() ? 0.0f : 16.0f;
+    const float list_bottom = card.bottom - 10.0f - add_row_h - error_h;
+    const int visible = std::max(1, static_cast<int>((list_bottom - list_top) / 34.0f));
+    const int count = static_cast<int>(bt_devices_.size());
+    const int max_scroll = std::max(0, count - visible);
+    const int first = std::clamp(bt_scroll_, 0, max_scroll);
+
+    if (!bt_state_.available) {
+        renderer.draw_text(
+            L"Bluetooth is not available on this device",
+            island::ui::RectF{card.left + pad, list_top, card.right - pad, list_top + 32.0f},
+            caption, weight, colors.text_muted);
+    } else if (!bt_state_.on) {
+        renderer.draw_text(
+            L"Bluetooth is off",
+            island::ui::RectF{card.left + pad, list_top, card.right - pad, list_top + 32.0f},
+            caption, weight, colors.text_muted);
+    } else if (count == 0) {
+        renderer.draw_text(
+            bt_loading_ ? L"Looking for devices\u2026" : L"No paired devices",
+            island::ui::RectF{card.left + pad, list_top, card.right - pad, list_top + 32.0f},
+            caption, weight, colors.text_muted);
+    } else {
+        for (int i = first; i < count && i < first + visible; ++i) {
+            const platform::BluetoothDevice& device = bt_devices_[static_cast<std::size_t>(i)];
+            const float top = list_top + static_cast<float>(i - first) * 34.0f;
+            const island::ui::RectF row{card.left + 8.0f, top, card.right - 8.0f, top + 32.0f};
+            if (card_hover_row_ == i) {
+                renderer.fill_squircle(row, 8.0f, exponent, with_alpha(colors.text, 0.08f));
+            }
+            renderer.draw_symbol(
+                L"\uE702",
+                island::ui::RectF{row.left + 8.0f, row.top, row.left + 28.0f, row.bottom}, 16.0f,
+                device.connected ? colors.accent : with_alpha(colors.text, 0.8f));
+            const std::wstring kind = device.kind.empty() ? std::wstring() : device.kind;
+            const float kind_width =
+                kind.empty() ? 0.0f : renderer.measure_text(kind, caption, weight) + 10.0f;
+            if (!kind.empty()) {
+                renderer.draw_text(kind,
+                                   island::ui::RectF{row.right - 10.0f - kind_width, row.top,
+                                                     row.right - 10.0f, row.bottom},
+                                   caption, weight, colors.text_muted);
+            }
+            const float name_left = row.left + 34.0f;
+            const float name_right = row.right - 10.0f - kind_width;
+            const std::wstring name =
+                fit_text(renderer, device.name.empty() ? device.address : device.name, body, weight,
+                         name_right - name_left);
+            renderer.draw_text(name, island::ui::RectF{name_left, row.top, name_right, row.bottom},
+                               body, weight, colors.text);
+            card_hits_.push_back({row, 1, i});
+        }
+        if (max_scroll > 0) {
+            const float track_top = list_top + 2.0f;
+            const float track_bottom = list_bottom - 2.0f;
+            const float frac = static_cast<float>(visible) / static_cast<float>(count);
+            const float thumb = std::max(18.0f, (track_bottom - track_top) * frac);
+            const float pos = static_cast<float>(first) / static_cast<float>(max_scroll) *
+                              (track_bottom - track_top - thumb);
+            renderer.fill_squircle(island::ui::RectF{card.right - 6.0f, track_top + pos,
+                                                     card.right - 4.0f, track_top + pos + thumb},
+                                   1.0f, exponent, with_alpha(colors.text, 0.28f));
+        }
+    }
+
+    float error_top = list_bottom;
+    if (!bt_error_.empty()) {
+        renderer.draw_text(
+            fit_text(renderer, bt_error_, caption, weight, card.width() - 2.0f * pad),
+            island::ui::RectF{card.left + pad, error_top, card.right - pad, error_top + 16.0f},
+            caption, weight, colors.danger);
+        error_top += 16.0f;
+    }
+    const island::ui::RectF add_row{card.left + 8.0f, error_top, card.right - 8.0f,
+                                    error_top + add_row_h - 2.0f};
+    if (card_hover_row_ == 1000) {
+        renderer.fill_squircle(add_row, 8.0f, exponent, with_alpha(colors.text, 0.08f));
+    }
+    renderer.draw_symbol(
+        L"\uE710",
+        island::ui::RectF{add_row.left + 8.0f, add_row.top, add_row.left + 28.0f, add_row.bottom},
+        14.0f, colors.accent);
+    renderer.draw_text(
+        L"Add device",
+        island::ui::RectF{add_row.left + 34.0f, add_row.top, add_row.right - 10.0f, add_row.bottom},
+        body, weight, colors.accent);
+    card_hits_.push_back({add_row, 5, -1});
+    (void)style;
+}
+
 void App::render(island::ui::Renderer& renderer, float dpi) {
     const double now = now_seconds();
     overlay_.note_frame(now);
@@ -3623,15 +4738,42 @@ void App::render(island::ui::Renderer& renderer, float dpi) {
             }
             island::components::ViewStyle item_style = style;
             item_style.icon_only = item.icon_only;
+            item_style.text_only = item.text_only;
             item_style.icon_size = layout.icon_size;
             item_style.text_size = layout.text_size;
+            item_style.icon_overrides = icon_overrides_for(item.id);
+            const auto hover_it = line_hover_values_.find(item.id);
+            const float hover = hover_it != line_hover_values_.end() ? hover_it->second : 0.0f;
+            const auto press_it = line_press_values_.find(item.id);
+            const float press = press_it != line_press_values_.end() ? press_it->second : 0.0f;
+            // Small hover highlight and press feedback on line elements (D-053).
+            if (hover > 0.002f) {
+                const float mid = item.rect.center().y;
+                const island::ui::RectF chip{item.rect.left - 2.0f, mid - 11.0f,
+                                             item.rect.right + 2.0f, mid + 11.0f};
+                renderer.fill_squircle(chip, 6.0f, exponent,
+                                       with_alpha(colors.text, 0.08f * hover));
+            }
+            if (press > 0.002f) {
+                renderer.push_scale(1.0f - 0.04f * press, item.rect.center().x,
+                                    item.rect.center().y);
+            }
             item.component->render(renderer, item.rect, item_style);
+            if (press > 0.002f) {
+                renderer.pop_transform();
+            }
         }
     }
     if (surface.show_notification) {
         switch (card_kind()) {
         case CardKind::Notes:
             render_notes(renderer, surface.notification, style);
+            break;
+        case CardKind::Wifi:
+            render_wifi_card(renderer, surface.notification, style);
+            break;
+        case CardKind::Bluetooth:
+            render_bluetooth_card(renderer, surface.notification, style);
             break;
         case CardKind::Notification:
             render_notification(renderer, surface.notification, style);
@@ -3662,6 +4804,10 @@ void App::render(island::ui::Renderer& renderer, float dpi) {
 }
 
 void App::on_key(UINT vk) {
+    if (element_card_open()) {
+        on_card_key(vk);
+        return;
+    }
     if (notes_open_) {
         if (vk == VK_ESCAPE) {
             close_notes();
@@ -3701,6 +4847,15 @@ void App::on_key(UINT vk) {
 }
 
 void App::on_char(wchar_t ch) {
+    if (wifi_card_open_ && wifi_edit_password_) {
+        if (ch >= 32 && ch != 127 && wifi_password_.size() < 128) {
+            wifi_password_.push_back(ch);
+            if (window_ != nullptr) {
+                window_->request_redraw();
+            }
+        }
+        return;
+    }
     if (notes_open_) {
         if (auto* notes = dynamic_cast<island::components::NotesComponent*>(component("notes"))) {
             if (notes->handle_key(ch)) {
@@ -3731,9 +4886,39 @@ void App::on_mouse_down(float x, float y) {
     launcher_dismissed_by_click_ = false;
     const bool flyout_dismissed = control_panel_dismissed_by_click_;
     control_panel_dismissed_by_click_ = false;
+    if (element_card_open() && surface.show_notification &&
+        rect_contains(surface.notification, x, y)) {
+        on_card_click(x - surface.notification.left, y - surface.notification.top);
+        return;
+    }
+    if (element_card_open()) {
+        bool on_toggle_slot = false;
+        for (const RowSlot& item : row_slots(surface)) {
+            if ((item.id == "wifi" || item.id == "bluetooth") && rect_contains(item.rect, x, y)) {
+                on_toggle_slot = true;
+            }
+        }
+        if (!on_toggle_slot) {
+            close_element_cards();
+        }
+    }
     for (const RowSlot& item : row_slots(surface)) {
         if (!rect_contains(item.rect, x, y)) {
             continue;
+        }
+        if (!item.separator) {
+            line_press_values_[item.id] = 1.0f;
+            line_motion_active_ = true;
+            line_motion_last_ = 0.0;
+            if (window_ != nullptr && !window_->animating()) {
+                window_->set_animating(true);
+            }
+        }
+        if (item.id == "wifi" || item.id == "bluetooth") {
+            if (item.component != nullptr && item.component->has_slot_card()) {
+                toggle_element_card(item.id);
+                return;
+            }
         }
         if (item.id == "launcher") {
             if (launcher_open_) {
@@ -3850,6 +5035,14 @@ void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     if (message == kMessageControlPanelWake) {
         on_control_panel_wake();
+        return;
+    }
+    if (message == kMessageWifiWake) {
+        on_wifi_wake();
+        return;
+    }
+    if (message == kMessageBluetoothWake) {
+        on_bluetooth_wake();
         return;
     }
     if (message == kMessageExtensions) {
@@ -4216,6 +5409,9 @@ void App::layout_control_panel_window() {
     }
     int x = window_x_ + static_cast<int>(std::lround(anchor_dip * scale)) - width_px / 2;
     int y = window_y_ + static_cast<int>(std::lround((base.main.bottom + 8.0f) * scale));
+    // Horizontal anchor under the Control Panel slot in window-local DIPs, for the open/close
+    // scale (clamping to the monitor must not make the flyout grow from a moving center).
+    control_panel_anchor_x_ = anchor_dip + static_cast<float>(window_x_ - x) / scale;
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(monitor);
     if (GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &monitor)) {
@@ -4409,7 +5605,9 @@ void App::render_control_panel_window(island::ui::Renderer& renderer, float pain
     if (animating) {
         const float alpha = std::clamp(control_panel_anim_, 0.0f, 1.0f);
         const float scale = 0.94f + 0.06f * alpha;
-        renderer.push_frame_effect(scale, control_panel_.width_dip() * 0.5f, 0.0f, alpha);
+        const float anchor_x =
+            std::clamp(control_panel_anchor_x_, 0.0f, control_panel_.width_dip());
+        renderer.push_frame_effect(scale, anchor_x, 0.0f, alpha);
     }
     control_panel_.render(renderer, effective_theme_, dark_variant_, settings_.glass_mode,
                           control_panel_dpi_);
@@ -4506,11 +5704,15 @@ void App::layout_settings_window(bool initial) {
     int height_px = std::max(1, static_cast<int>(std::lround(kSettingsDefaultHeight * scale)));
     width_px = std::min(width_px, std::max(1, monitor_width - 40));
     height_px = std::min(height_px, std::max(1, monitor_height - 80));
-    settings_x_ = area.left + (monitor_width - width_px) / 2;
-    settings_y_ = area.top + (monitor_height - height_px) / 2;
+    // Client size stays the content size; the native frame adds the title bar and borders.
+    int outer_w = width_px;
+    int outer_h = height_px;
+    settings_window_->window_size_for_client(width_px, height_px, outer_w, outer_h);
+    settings_x_ = area.left + (monitor_width - outer_w) / 2;
+    settings_y_ = area.top + (monitor_height - outer_h) / 2;
     settings_width_px_ = width_px;
     settings_height_px_ = height_px;
-    SetWindowPos(settings_hwnd_, nullptr, settings_x_, settings_y_, width_px, height_px,
+    SetWindowPos(settings_hwnd_, nullptr, settings_x_, settings_y_, outer_w, outer_h,
                  SWP_NOZORDER | SWP_NOACTIVATE);
     settings_window_->configure_surface(width_px, height_px, settings_dpi_);
 }
@@ -4524,9 +5726,13 @@ void App::open_settings_window() {
     }
     settings_ui_.set_pane(settings_.last_pane);
     settings_ui_.reset();
+    int outer_w = 0;
+    int outer_h = 0;
     if (!settings_placed_) {
         settings_dpi_ = dpi_;
         layout_settings_window(true);
+        settings_window_->window_size_for_client(settings_width_px_, settings_height_px_, outer_w,
+                                                 outer_h);
         settings_placed_ = true;
     } else {
         // Keep the size and the place the user moved the window to.
@@ -4534,17 +5740,23 @@ void App::open_settings_window() {
         if (GetWindowRect(settings_hwnd_, &rect)) {
             settings_x_ = rect.left;
             settings_y_ = rect.top;
-            settings_width_px_ = std::max(1, static_cast<int>(rect.right - rect.left));
-            settings_height_px_ = std::max(1, static_cast<int>(rect.bottom - rect.top));
+        }
+        RECT client{};
+        if (GetClientRect(settings_hwnd_, &client)) {
+            settings_width_px_ = std::max(1L, client.right - client.left);
+            settings_height_px_ = std::max(1L, client.bottom - client.top);
         }
         settings_dpi_ = settings_window_->dpi();
         settings_window_->configure_surface(settings_width_px_, settings_height_px_, settings_dpi_);
+        settings_window_->window_size_for_client(settings_width_px_, settings_height_px_, outer_w,
+                                                 outer_h);
     }
     if (settings_window_->renderer() != nullptr) {
         settings_window_->renderer()->clear_backdrop();
     }
+    update_settings_title();
     settings_shown_ = true;
-    settings_window_->show(settings_x_, settings_y_, settings_width_px_, settings_height_px_);
+    settings_window_->show(settings_x_, settings_y_, outer_w, outer_h);
     settings_window_->focus();
     request_settings_redraw();
 }
@@ -4637,6 +5849,84 @@ void App::on_settings_message(UINT message, WPARAM wparam, LPARAM lparam) {
     }
 }
 
+void App::rebuild_glyph_overrides() {
+    glyph_overrides_utf8_.clear();
+    for (const auto& [component, states] : settings_.icon_overrides) {
+        for (const auto& [state, hex] : states) {
+            const std::wstring glyph = glyph_from_hex(hex);
+            if (!glyph.empty()) {
+                glyph_overrides_utf8_[component][state] = island::core::wide_to_utf8(glyph);
+            }
+        }
+    }
+}
+
+const std::map<std::string, std::string>* App::icon_overrides_for(const std::string& id) const {
+    const auto it = glyph_overrides_utf8_.find(id);
+    return it == glyph_overrides_utf8_.end() ? nullptr : &it->second;
+}
+
+std::wstring App::icon_override_glyph(const std::string& component,
+                                      const std::string& state) const {
+    const auto component_it = settings_.icon_overrides.find(component);
+    if (component_it == settings_.icon_overrides.end()) {
+        return {};
+    }
+    const auto state_it = component_it->second.find(state);
+    if (state_it == component_it->second.end()) {
+        return {};
+    }
+    return glyph_from_hex(state_it->second);
+}
+
+void App::save_all_layouts() {
+    std::string error;
+    for (const island::core::AppMode mode :
+         {island::core::AppMode::Island, island::core::AppMode::Pill, island::core::AppMode::Bar}) {
+        if (!island::core::save_layout_file(layout_file(paths_, mode), layout_for(mode), error)) {
+            spdlog::warn("could not save layout for {}: {}", island::core::to_string(mode), error);
+        }
+    }
+}
+
+void App::apply_element_change(const std::string& id,
+                               const std::function<void(island::core::LayoutSlot&)>& fn) {
+    bool changed = false;
+    for (const island::core::AppMode mode :
+         {island::core::AppMode::Island, island::core::AppMode::Pill, island::core::AppMode::Bar}) {
+        island::core::Layout& layout = layout_for(mode);
+        island::core::LayoutSlot* slot = island::core::find_slot(layout, id);
+        if (slot == nullptr || slot->separator) {
+            continue;
+        }
+        fn(*slot);
+        changed = true;
+    }
+    if (changed) {
+        save_all_layouts();
+        refresh_line_layout(false);
+    }
+}
+
+void App::refresh_line_layout(bool bar_changed) {
+    if (bar_changed) {
+        update_app_bar();
+    }
+    if (window_ != nullptr) {
+        refresh_surface(true);
+    }
+    request_settings_redraw();
+    request_control_panel_redraw();
+}
+
+void App::update_settings_title() {
+    if (settings_hwnd_ == nullptr) {
+        return;
+    }
+    const std::wstring title = L"Settings - " + to_wide(settings_ui_.pane());
+    SetWindowTextW(settings_hwnd_, title.c_str());
+}
+
 island::app::SettingsData App::build_settings_data() {
     island::app::SettingsData data;
     data.settings = settings_;
@@ -4651,13 +5941,36 @@ island::app::SettingsData App::build_settings_data() {
     };
     static const ComponentDef component_defs[] = {
         {"clock", "Clock"},           {"weather", "Weather"},
-        {"sysmon", "System monitor"}, {"volume", "Volume"},
-        {"battery", "Battery"},       {"notes", "Notes"},
-        {"timers", "Timers"},         {"worldclock", "World clock"},
-        {"media", "Media"},           {"controlpanel", "Control Panel"},
-        {"launcher", "Launcher"},
+        {"media", "Media"},           {"notes", "Notes"},
+        {"launcher", "Launcher"},     {"wifi", "Wi-Fi"},
+        {"bluetooth", "Bluetooth"},   {"controlpanel", "Control Panel"},
+        {"layout", "Layout"},         {"timers", "Timers"},
+        {"volume", "Volume"},         {"battery", "Battery"},
+        {"sysmon", "System monitor"}, {"worldclock", "World clock"},
     };
-    for (const ComponentDef& def : component_defs) {
+    const island::core::Layout& active_layout = layout_for(settings_.mode);
+    std::vector<island::core::LayoutSlot> visual = visual_order_slots(active_layout);
+    std::vector<std::string> visible_ids;
+    for (const island::core::LayoutSlot& slot : visual) {
+        if (slot.separator || slot.hidden || !settings_.component_enabled(slot.id)) {
+            continue;
+        }
+        visible_ids.push_back(slot.id);
+    }
+    auto visual_index = [&](const std::string& id) -> int {
+        for (std::size_t i = 0; i < visual.size(); ++i) {
+            if (visual[i].id == id) {
+                return static_cast<int>(i);
+            }
+        }
+        return static_cast<int>(visual.size()) + 1000;
+    };
+    std::vector<ComponentDef> ordered_defs(std::begin(component_defs), std::end(component_defs));
+    std::stable_sort(ordered_defs.begin(), ordered_defs.end(),
+                     [&](const ComponentDef& a, const ComponentDef& b) {
+                         return visual_index(a.id) < visual_index(b.id);
+                     });
+    for (const ComponentDef& def : ordered_defs) {
         island::app::ComponentView view;
         view.id = def.id;
         view.title = def.title;
@@ -4675,21 +5988,84 @@ island::app::SettingsData App::build_settings_data() {
             }
             view.options.push_back(std::move(opt));
         };
+        const std::vector<std::string> on_off = {"on", "off"};
         if (view.id == "clock") {
             option("format", "Format", {"24h", "12h"}, "24h");
+            option("showDate", "Show date", on_off, "on");
+            option("showSeconds", "Show seconds", on_off, "off");
         } else if (view.id == "weather") {
             option("units", "Units", {"c", "f"}, "c");
+            option("showLocation", "Show location", on_off, "on");
+            option("showFeelsLike", "Show feels like", on_off, "on");
+            option("showCondition", "Show condition", on_off, "on");
+        } else if (view.id == "media") {
+            option("showArtist", "Show artist", on_off, "on");
+            option("progressBar", "Progress bar", on_off, "on");
+            option("transport", "Transport buttons", on_off, "on");
         } else if (view.id == "sysmon") {
             option("metrics", "Metrics",
                    {"cpu,ram,gpu", "cpu,ram", "cpu,ram,gpu,disk", "cpu,ram,gpu,disk,net"},
                    "cpu,ram,gpu");
+            option("labels", "Labels", on_off, "on");
+        } else if (view.id == "volume") {
+            option("showPercent", "Show percent", on_off, "on");
+            option("muteOnClick", "Mute on click", on_off, "on");
+        } else if (view.id == "battery") {
+            option("percent", "Show percent", on_off, "on");
+            option("detail", "Show state or time left", on_off, "on");
+            option("lowThreshold", "Low threshold", {"10", "15", "20", "25", "30"}, "20");
         } else if (view.id == "worldclock") {
             option("cities", "Cities",
                    {"tokyo,london,new-york", "london,new-york", "berlin,paris,london",
                     "tokyo,london,sydney"},
                    "tokyo,london,new-york");
+            option("format", "Format", {"24h", "12h"}, "24h");
+            option("showDate", "Show date", on_off, "off");
         } else if (view.id == "timers") {
             option("minutes", "Default minutes", {"1", "3", "5", "10", "15", "30", "60"}, "5");
+            option("pomodoro", "Pomodoro minutes", {"10", "15", "20", "25", "30", "45", "60"},
+                   "25");
+        } else if (view.id == "notes") {
+            option("showLabel", "Show label", on_off, "on");
+        } else if (view.id == "launcher") {
+            option("showLabel", "Show label", on_off, "on");
+        } else if (view.id == "wifi") {
+            option("showSsid", "Show network name", on_off, "on");
+        } else if (view.id == "bluetooth") {
+            option("showLabel", "Show label", on_off, "on");
+        }
+        const island::core::LayoutSlot* slot = island::core::find_slot(active_layout, view.id);
+        view.has_slot = slot != nullptr && !slot->separator;
+        view.shown = slot != nullptr ? !slot->hidden : true;
+        view.min_width = slot != nullptr ? slot->min_width : 0.0f;
+        view.label_mode = "both";
+        if (slot != nullptr && slot->icon_only) {
+            view.label_mode = "icon";
+        } else if (slot != nullptr && slot->text_only) {
+            view.label_mode = "text";
+        }
+        const auto visible_it = std::find(visible_ids.begin(), visible_ids.end(), view.id);
+        if (visible_it != visible_ids.end()) {
+            const int index = static_cast<int>(visible_it - visible_ids.begin());
+            view.can_move_up = index > 0;
+            view.can_move_down = index + 1 < static_cast<int>(visible_ids.size());
+        }
+        for (const ElementStateDef& def_state : element_state_defs(view.id)) {
+            island::app::ElementStateView state;
+            state.state = def_state.state;
+            state.label = def_state.label;
+            state.glyph = std::wstring(1, def_state.glyph);
+            const auto comp_it = settings_.icon_overrides.find(view.id);
+            if (comp_it != settings_.icon_overrides.end()) {
+                const auto state_it = comp_it->second.find(def_state.state);
+                if (state_it != comp_it->second.end()) {
+                    const std::wstring override_glyph = glyph_from_hex(state_it->second);
+                    if (!override_glyph.empty()) {
+                        state.override_glyph = override_glyph;
+                    }
+                }
+            }
+            view.icon_states.push_back(std::move(state));
         }
         data.components.push_back(std::move(view));
     }
@@ -4756,6 +6132,9 @@ island::app::SettingsData App::build_settings_data() {
         view.enabled = slot.separator || settings_.component_enabled(slot.id);
         view.min_width = slot.min_width;
         data.menu_slots.push_back(std::move(view));
+        if (slot.separator) {
+            data.layout_separators.push_back(slot.id);
+        }
     }
     if (settings_window_ != nullptr && settings_window_->renderer() != nullptr) {
         island::ui::Renderer& renderer = *settings_window_->renderer();
@@ -4807,6 +6186,7 @@ island::app::SettingsActions App::make_settings_actions() {
         settings_.last_pane = pane;
         save_settings();
         settings_ui_.set_pane(pane);
+        update_settings_title();
         request_settings_redraw();
     };
     actions.set_glass_mode = [this](island::core::GlassMode mode) {
@@ -5423,6 +6803,148 @@ island::app::SettingsActions App::make_settings_actions() {
         normalize_layout_order(layout);
         settings_after_layout(false);
     };
+
+    // Components pane: per-element settings shared by island, pill and bar (D-053).
+    actions.set_element_hidden = [this](const std::string& id, bool hidden) {
+        if (hidden && focused_id_ == id) {
+            focused_id_.clear();
+        }
+        apply_element_change(id, [hidden](island::core::LayoutSlot& slot) {
+            if (slot.hidden != hidden) {
+                slot.hidden = hidden;
+            }
+        });
+    };
+    actions.set_element_label_mode = [this](const std::string& id, const std::string& mode) {
+        const bool icon = mode == "icon";
+        const bool text = mode == "text";
+        apply_element_change(id, [icon, text](island::core::LayoutSlot& slot) {
+            slot.icon_only = icon;
+            slot.text_only = text;
+        });
+    };
+    actions.set_element_min_width = [this](const std::string& id, float width) {
+        width = std::clamp(width, 0.0f, 240.0f);
+        apply_element_change(id,
+                             [width](island::core::LayoutSlot& slot) { slot.min_width = width; });
+    };
+    actions.move_element_step = [this](const std::string& id, int delta) {
+        if (delta == 0) {
+            return;
+        }
+        bool changed = false;
+        for (const island::core::AppMode mode :
+             {island::core::AppMode::Island, island::core::AppMode::Pill,
+              island::core::AppMode::Bar}) {
+            island::core::Layout& layout = layout_for(mode);
+            if (island::core::find_slot(layout, id) == nullptr) {
+                continue;
+            }
+            std::vector<island::core::LayoutSlot> visual = visual_order_slots(layout);
+            int from = -1;
+            for (std::size_t i = 0; i < visual.size(); ++i) {
+                if (visual[i].id == id) {
+                    from = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (from < 0) {
+                continue;
+            }
+            int target = -1;
+            for (int i = from + delta; i >= 0 && i < static_cast<int>(visual.size()); i += delta) {
+                const island::core::LayoutSlot& candidate = visual[static_cast<std::size_t>(i)];
+                if (candidate.separator || candidate.hidden ||
+                    !settings_.component_enabled(candidate.id)) {
+                    continue;
+                }
+                target = i;
+                break;
+            }
+            if (target < 0) {
+                continue;
+            }
+            const bool target_right = visual[static_cast<std::size_t>(target)].anchor_right;
+            island::core::LayoutSlot moved = visual[static_cast<std::size_t>(from)];
+            moved.anchor_right = target_right;
+            visual.erase(visual.begin() + from);
+            visual.insert(visual.begin() + target, moved);
+            write_visual_order(layout, visual);
+            normalize_layout_order(layout);
+            changed = true;
+        }
+        if (changed) {
+            save_all_layouts();
+            refresh_line_layout(false);
+        }
+    };
+    actions.set_element_icon_override = [this](const std::string& component,
+                                               const std::string& state, const std::string& glyph) {
+        if (glyph.empty()) {
+            auto comp_it = settings_.icon_overrides.find(component);
+            if (comp_it == settings_.icon_overrides.end()) {
+                return;
+            }
+            comp_it->second.erase(state);
+            if (comp_it->second.empty()) {
+                settings_.icon_overrides.erase(comp_it);
+            }
+        } else {
+            const std::string hex = hex_from_glyph(glyph);
+            if (hex.empty()) {
+                return;
+            }
+            settings_.icon_overrides[component][state] = hex;
+        }
+        rebuild_glyph_overrides();
+        save_settings();
+        if (window_ != nullptr) {
+            window_->request_redraw();
+        }
+        if (control_panel_shown_) {
+            control_panel_.mark_dirty();
+            request_control_panel_redraw();
+        }
+        request_settings_redraw();
+    };
+    actions.reset_component = [this](const std::string& id) {
+        const island::core::Settings previous = settings_;
+        settings_.components.erase(id);
+        settings_.component_options.erase(id);
+        settings_.icon_overrides.erase(id);
+        rebuild_glyph_overrides();
+        for (const island::core::AppMode mode :
+             {island::core::AppMode::Island, island::core::AppMode::Pill,
+              island::core::AppMode::Bar}) {
+            island::core::Layout& layout = layout_for(mode);
+            island::core::LayoutSlot* slot = island::core::find_slot(layout, id);
+            if (slot == nullptr || slot->separator) {
+                continue;
+            }
+            slot->hidden = false;
+            slot->min_width = 0.0f;
+            slot->text_only = false;
+            slot->icon_only = id == "bluetooth";
+        }
+        save_settings();
+        save_all_layouts();
+        apply_live_settings(previous);
+        if (window_ != nullptr) {
+            refresh_surface(true);
+        }
+        request_settings_redraw();
+    };
+    actions.remove_separator = [this](const std::string& id) {
+        island::core::Layout& layout = layout_for(settings_.mode);
+        if (!island::core::remove_separator(layout, id)) {
+            return;
+        }
+        if (focused_id_ == id) {
+            focused_id_.clear();
+        }
+        normalize_layout_order(layout);
+        settings_after_layout(false);
+    };
     return actions;
 }
 
@@ -5677,6 +7199,11 @@ void App::init_m4() {
         callbacks.mouse_move = [this](float x, float y) { on_control_panel_mouse_move(x, y); };
         callbacks.mouse_up = [this](float x, float y) { on_control_panel_mouse_up(x, y); };
         callbacks.mouse_leave = [this] { on_control_panel_mouse_leave(); };
+        callbacks.mouse_wheel = [this](float delta, float x, float y) {
+            if (control_panel_.on_wheel(delta, x, y)) {
+                request_control_panel_redraw();
+            }
+        };
         callbacks.tick = [this] { on_control_panel_frame(); };
         callbacks.focus_lost = [this] { on_control_panel_focus_lost(); };
         callbacks.close_requested = [this] { close_control_panel(); };
@@ -5759,6 +7286,9 @@ void App::init_m4() {
         layout_control_panel_window();
         request_control_panel_redraw();
     };
+    host.icon_override = [this](const std::string& component, const std::string& state) {
+        return icon_override_glyph(component, state);
+    };
     host.media_state = [this]() -> island::app::MediaTileState {
         island::app::MediaTileState state;
         if (auto* media = component("media")) {
@@ -5819,8 +7349,8 @@ void App::init_m4() {
     };
     control_panel_.init(std::move(host));
 
-    settings_window_ = island::ui::Window::create(instance_, kSettingsWindowClass,
-                                                  L"dynamic-island settings", *gfx_, error, true);
+    settings_window_ = island::ui::Window::create(
+        instance_, kSettingsWindowClass, L"dynamic-island settings", *gfx_, error, true, true);
     if (settings_window_ == nullptr) {
         spdlog::error("settings window creation failed: {}", error);
     } else {
@@ -5844,7 +7374,7 @@ void App::init_m4() {
             on_settings_message(message, wparam, lparam);
         };
         settings_window_->set_callbacks(std::move(callbacks));
-        settings_window_->set_drag_area(46.0f, 56.0f);
+        settings_window_->set_title_bar_dark(dark_variant_);
         settings_ui_.init(make_settings_actions(), settings_dpi_);
     }
 
@@ -5893,6 +7423,16 @@ void App::apply_settings_changes(const island::core::Settings& previous) {
         sync_components();
         refresh_launcher_entries();
         request_launcher_redraw();
+    }
+    if (settings_.icon_overrides != previous.icon_overrides) {
+        rebuild_glyph_overrides();
+        if (window_ != nullptr) {
+            window_->request_redraw();
+        }
+        if (control_panel_shown_) {
+            control_panel_.mark_dirty();
+            request_control_panel_redraw();
+        }
     }
     if (settings_.component_options != previous.component_options) {
         for (ComponentEntry& entry : components_) {
@@ -6016,6 +7556,7 @@ void App::reload_from_disk() {
     if (settings_shown_ && settings_.last_pane != settings_ui_.pane()) {
         settings_ui_.set_pane(settings_.last_pane);
     }
+    update_settings_title();
 
     apply_capture_exclusion();
     if (glass_pad_px(effective_theme_, dpi_) != old_pad) {

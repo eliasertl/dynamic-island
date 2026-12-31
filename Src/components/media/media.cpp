@@ -7,6 +7,7 @@
 #include <winrt/Windows.Storage.Streams.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 
 namespace island::components {
@@ -26,6 +27,8 @@ struct MediaComponent::Shared {
     std::wstring title;
     std::wstring artist;
     std::shared_ptr<const std::vector<std::uint8_t>> artwork;
+    double position = 0.0;
+    double duration = 0.0;
     std::function<void()> request_redraw;
 
     static bool same_bytes(const std::shared_ptr<const std::vector<std::uint8_t>>& a,
@@ -40,7 +43,8 @@ struct MediaComponent::Shared {
     }
 
     void publish(bool has, bool is_playing, std::wstring new_title, std::wstring new_artist,
-                 std::shared_ptr<const std::vector<std::uint8_t>> new_artwork) {
+                 std::shared_ptr<const std::vector<std::uint8_t>> new_artwork, double pos = 0.0,
+                 double dur = 0.0) {
         bool changed = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -50,6 +54,8 @@ struct MediaComponent::Shared {
             }
             changed = has_session != has || playing != is_playing || title != new_title ||
                       artist != new_artist || artwork != new_artwork;
+            position = pos;
+            duration = dur;
             has_session = has;
             playing = is_playing;
             title = std::move(new_title);
@@ -146,6 +152,16 @@ struct WorkerContext {
             }
             std::wstring title;
             std::wstring artist;
+            double position = 0.0;
+            double duration = 0.0;
+            try {
+                const auto timeline = session.GetTimelineProperties();
+                position = std::chrono::duration<double>(timeline.Position() - timeline.StartTime())
+                               .count();
+                duration = std::chrono::duration<double>(timeline.EndTime() - timeline.StartTime())
+                               .count();
+            } catch (...) {
+            }
             std::shared_ptr<const std::vector<std::uint8_t>> track_artwork;
             try {
                 const auto properties = session.TryGetMediaPropertiesAsync().get();
@@ -169,7 +185,7 @@ struct WorkerContext {
             if (title.empty()) {
                 title = L"Now playing";
             }
-            shared->publish(true, playing, title, artist, track_artwork);
+            shared->publish(true, playing, title, artist, track_artwork, position, duration);
         } catch (...) {
             shared->publish(false, false, {}, {}, {});
         }
@@ -294,30 +310,58 @@ void MediaComponent::queue_command(Command command) {
 }
 
 Snapshot MediaComponent::snapshot() const {
+    auto option_on = [&](const char* key, bool fallback) {
+        const auto it = services_.options.find(key);
+        if (it == services_.options.end() || it->second.empty()) {
+            return fallback;
+        }
+        return it->second != "off";
+    };
     Snapshot s;
     s.symbol = L"\uE768"; // play
     bool has_session = false;
     bool playing = false;
     std::wstring title;
     std::wstring artist;
+    double position = 0.0;
+    double duration = 0.0;
     if (shared_ != nullptr) {
         std::lock_guard<std::mutex> lock(shared_->mutex);
         has_session = shared_->has_session;
         playing = shared_->playing;
         title = shared_->title;
         artist = shared_->artist;
+        position = shared_->position;
+        duration = shared_->duration;
     }
     if (!has_session) {
         s.value = L"Media";
         s.detail = L"Nothing playing";
         s.compact = L"Media";
+        s.state = L"none";
         return s;
     }
     s.symbol = playing ? L"\uE769" : L"\uE768"; // pause / play
+    s.state = playing ? L"playing" : L"paused";
     s.value = title;
-    s.detail = artist.empty() ? L"Playing" : artist;
+    const bool show_artist = option_on("showArtist", true);
+    const std::wstring fallback = playing ? L"Playing" : L"Paused";
+    s.detail = (show_artist && !artist.empty()) ? artist : fallback;
     s.compact = title.size() > 18 ? title.substr(0, 18) : title;
+    if (option_on("progressBar", true) && duration > 0.0) {
+        s.progress = std::clamp(static_cast<float>(position / duration), 0.0f, 1.0f);
+    }
     return s;
+}
+
+bool MediaComponent::show_artist() const {
+    const auto it = services_.options.find("showArtist");
+    return it == services_.options.end() || it->second.empty() || it->second != "off";
+}
+
+bool MediaComponent::transport_controls() const {
+    const auto it = services_.options.find("transport");
+    return it == services_.options.end() || it->second.empty() || it->second != "off";
 }
 
 MediaComponent::MediaState MediaComponent::media_state() const {

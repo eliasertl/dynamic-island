@@ -59,16 +59,32 @@ std::wstring weather_text(int code) {
     return L"Unknown";
 }
 
-std::wstring weather_symbol(int code) {
+std::wstring weather_symbol(int code, bool is_day, std::wstring& state) {
     if (code == 0 || code == 1) {
+        if (!is_day) {
+            state = L"night";
+            return L"\uE708"; // moon
+        }
+        state = L"clear";
         return L"\uE706"; // sun
     }
+    if (code == 2) {
+        state = L"partly";
+        return L"\uE753"; // cloud
+    }
     if (code >= 71 && code <= 77) {
+        state = L"snow";
         return L"\uE9C5"; // snow
     }
-    if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95) {
+    if (code >= 95) {
+        state = L"storm";
         return L"\uE9C4"; // rain
     }
+    if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) {
+        state = L"rain";
+        return L"\uE9C4"; // rain
+    }
+    state = (code == 45 || code == 48) ? L"fog" : L"cloudy";
     return L"\uE753"; // cloud
 }
 
@@ -80,6 +96,9 @@ struct WeatherComponent::Shared {
     std::wstring city;
     std::wstring error;
     double temperature_c = 0.0;
+    double apparent_c = 0.0;
+    bool has_apparent = false;
+    bool is_day = true;
     int code = -1;
     bool refreshing = false;
     std::time_t next_fetch = 0;
@@ -115,6 +134,8 @@ void WeatherComponent::load_cache() {
     const auto temp = root.find("temperature");
     const auto code = root.find("code");
     const auto fetched = root.find("fetched");
+    const auto apparent_it = root.find("apparent");
+    const auto is_day_it = root.find("isDay");
     if (city == root.end() || !city->is_string() || temp == root.end() || !temp->is_number() ||
         code == root.end() || !code->is_number_integer() || fetched == root.end() ||
         !fetched->is_number_integer()) {
@@ -124,6 +145,13 @@ void WeatherComponent::load_cache() {
     shared_->city = utf8_to_wide(city->get<std::string>());
     shared_->temperature_c = temp->get<double>();
     shared_->code = code->get<int>();
+    if (apparent_it != root.end() && apparent_it->is_number()) {
+        shared_->apparent_c = apparent_it->get<double>();
+        shared_->has_apparent = true;
+    }
+    if (is_day_it != root.end() && is_day_it->is_boolean()) {
+        shared_->is_day = is_day_it->get<bool>();
+    }
     shared_->has_data = true;
     const std::time_t fetched_time = static_cast<std::time_t>(fetched->get<long long>());
     const std::time_t now = std::time(nullptr);
@@ -178,10 +206,11 @@ void WeatherComponent::start_fetch() {
             city = utf8_to_wide(location_json["city"].get<std::string>());
         }
         wchar_t url[512]{};
-        swprintf_s(url,
-                   L"https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
-                   L"&current=temperature_2m,weather_code&timezone=auto",
-                   latitude, longitude);
+        swprintf_s(
+            url,
+            L"https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
+            L"&current=temperature_2m,apparent_temperature,is_day,weather_code&timezone=auto",
+            latitude, longitude);
         std::string forecast;
         if (!platform::http_get(url, forecast, error)) {
             finish_failure("Weather service unavailable (" + error + ")");
@@ -201,6 +230,14 @@ void WeatherComponent::start_fetch() {
             shared->city = city;
             shared->temperature_c = root["current"]["temperature_2m"].get<double>();
             shared->code = root["current"]["weather_code"].get<int>();
+            shared->has_apparent = root["current"].contains("apparent_temperature") &&
+                                   root["current"]["apparent_temperature"].is_number();
+            if (shared->has_apparent) {
+                shared->apparent_c = root["current"]["apparent_temperature"].get<double>();
+            }
+            shared->is_day =
+                !(root["current"].contains("is_day") && root["current"]["is_day"].is_number() &&
+                  root["current"]["is_day"].get<int>() == 0);
             shared->error.clear();
             shared->failures = 0;
             shared->next_fetch = std::time(nullptr) + 30 * 60;
@@ -214,6 +251,8 @@ void WeatherComponent::start_fetch() {
                 {"city", wide_to_utf8(city)},
                 {"temperature", root["current"]["temperature_2m"].get<double>()},
                 {"code", root["current"]["weather_code"].get<int>()},
+                {"apparent", shared->has_apparent ? shared->apparent_c : 0.0},
+                {"isDay", shared->is_day},
                 {"fetched", static_cast<long long>(std::time(nullptr))},
             };
             stream << cache.dump(2) << '\n';
@@ -268,31 +307,59 @@ void WeatherComponent::tick() {
 }
 
 Snapshot WeatherComponent::snapshot() const {
+    auto option_on = [&](const char* key, bool fallback) {
+        const auto it = services_.options.find(key);
+        if (it == services_.options.end() || it->second.empty()) {
+            return fallback;
+        }
+        return it->second != "off";
+    };
     Snapshot s;
     if (shared_ == nullptr) {
         s.symbol = L"\uE753";
         s.value = L"Weather";
         s.detail = L"Not started";
         s.compact = L"Weather";
+        s.state = L"cloudy";
         return s;
     }
     std::lock_guard<std::mutex> lock(shared_->mutex);
-    s.symbol = shared_->has_data ? weather_symbol(shared_->code) : L"\uE753";
-    if (shared_->has_data) {
+    const bool fahrenheit =
+        services_.options.contains("units") && services_.options.at("units") == "f";
+    auto temp_text = [&](double celsius) {
         wchar_t value[32]{};
-        const auto units = services_.options.find("units");
-        if (units != services_.options.end() && units->second == "f") {
-            swprintf_s(value, L"%.0f\u00B0F", shared_->temperature_c * 9.0 / 5.0 + 32.0);
+        if (fahrenheit) {
+            swprintf_s(value, L"%.0f\u00B0F", celsius * 9.0 / 5.0 + 32.0);
         } else {
-            swprintf_s(value, L"%.0f\u00B0C", shared_->temperature_c);
+            swprintf_s(value, L"%.0f\u00B0C", celsius);
         }
-        s.value = value;
-        s.compact = value;
-        std::wstring detail = shared_->city;
-        if (!detail.empty()) {
-            detail += L" \u00B7 ";
+        return std::wstring(value);
+    };
+    if (shared_->has_data) {
+        std::wstring state;
+        s.symbol = weather_symbol(shared_->code, shared_->is_day, state);
+        s.state = state;
+        s.value = temp_text(shared_->temperature_c);
+        s.compact = s.value;
+        std::wstring detail;
+        auto append = [&](const std::wstring& part) {
+            if (part.empty()) {
+                return;
+            }
+            if (!detail.empty()) {
+                detail += L" \u00B7 ";
+            }
+            detail += part;
+        };
+        if (option_on("showLocation", true)) {
+            append(shared_->city);
         }
-        detail += weather_text(shared_->code);
+        if (option_on("showCondition", true)) {
+            append(weather_text(shared_->code));
+        }
+        if (option_on("showFeelsLike", true) && shared_->has_apparent) {
+            append(L"Feels " + temp_text(shared_->apparent_c));
+        }
         if (!shared_->error.empty()) {
             detail += L" (stale)";
         }
@@ -301,6 +368,7 @@ Snapshot WeatherComponent::snapshot() const {
         s.value = L"Weather";
         s.compact = L"Weather";
         s.detail = shared_->error.empty() ? L"Loading\u2026" : shared_->error;
+        s.state = L"cloudy";
     }
     return s;
 }

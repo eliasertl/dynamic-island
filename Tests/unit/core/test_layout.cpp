@@ -181,11 +181,31 @@ TEST_CASE("version 4 layout fields parse, round trip and validate", "[core][layo
     REQUIRE_FALSE(find_slot(migrated.layout, "clock")->hidden);
     REQUIRE_FALSE(find_slot(migrated.layout, "clock")->icon_only);
 
-    // New fields round trip: hidden, icon-only, separator and the row options.
+    // Version 5 adds the text-only mode and the Wi-Fi / Bluetooth slots.
+    const LayoutResult v4 = parse_layout(
+        R"({"version":4,"mode":"island","components":[{"id":"clock","x":8,"y":4,"width":60,"height":22},{"id":"controlpanel","x":410,"y":4,"width":60,"height":22}]})",
+        AppMode::Island);
+    REQUIRE(v4.ok);
+    REQUIRE(v4.layout.version == kLayoutFileVersion);
+    REQUIRE(find_slot(v4.layout, "wifi") != nullptr);
+    REQUIRE(find_slot(v4.layout, "bluetooth") != nullptr);
+    REQUIRE(find_slot(v4.layout, "bluetooth")->icon_only);
+    REQUIRE_FALSE(find_slot(v4.layout, "wifi")->text_only);
+    REQUIRE(v4.layout.slots[1].id == "wifi");
+    REQUIRE(v4.layout.slots[2].id == "bluetooth");
+    REQUIRE(v4.layout.slots[3].id == "controlpanel");
+    REQUIRE(
+        parse_layout(
+            R"({"version":5,"mode":"bar","components":[{"id":"clock","x":8,"y":0,"width":48,"height":24,"textOnly":"yes"}]})",
+            AppMode::Bar)
+            .ok == false);
+
+    // New fields round trip: hidden, icon-only, text-only, separator and the row options.
     Layout layout = default_layout(AppMode::Bar);
     LayoutSlot* weather = find_slot(layout, "weather");
     weather->hidden = true;
     weather->icon_only = true;
+    find_slot(layout, "clock")->text_only = true;
     weather->min_width = 48.0f;
     layout.row_align = "center";
     layout.bar_height = 36.0f;
@@ -210,6 +230,8 @@ TEST_CASE("version 4 layout fields parse, round trip and validate", "[core][layo
     const LayoutSlot* loaded_weather = find_slot(loaded, "weather");
     REQUIRE(loaded_weather->hidden);
     REQUIRE(loaded_weather->icon_only);
+    REQUIRE(find_slot(loaded, "clock")->text_only);
+    REQUIRE(find_slot(loaded, "wifi") != nullptr);
     REQUIRE(loaded_weather->min_width == Catch::Approx(48.0f));
     REQUIRE(loaded.row_align == "center");
     REQUIRE(loaded.bar_height == Catch::Approx(36.0f));
@@ -251,11 +273,11 @@ TEST_CASE("version 4 layout fields parse, round trip and validate", "[core][layo
             AppMode::Bar)
             .ok);
     // Missing flags default to false for version 4 files too.
-    const LayoutResult v4 = parse_layout(
+    const LayoutResult legacy = parse_layout(
         R"({"version":4,"mode":"bar","components":[{"id":"clock","x":8,"y":0,"width":48,"height":24}]})",
         AppMode::Bar);
-    REQUIRE(v4.ok);
-    REQUIRE_FALSE(find_slot(v4.layout, "weather")->hidden);
+    REQUIRE(legacy.ok);
+    REQUIRE_FALSE(find_slot(legacy.layout, "weather")->hidden);
 }
 
 TEST_CASE("separators and slot order helpers", "[core][layout]") {

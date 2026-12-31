@@ -11,7 +11,7 @@
 namespace island::core {
 namespace {
 
-constexpr int kSettingsVersion = 2;
+constexpr int kSettingsVersion = 3;
 // Version 1 files have no themeVariant; it defaults to "auto" (today's look).
 using json = nlohmann::json;
 
@@ -249,6 +249,40 @@ SettingsResult parse_settings(std::string_view text) {
         }
     }
 
+    const auto overrides_it = root.find("iconOverrides");
+    if (overrides_it != root.end()) {
+        if (!overrides_it->is_object()) {
+            result.error = "'iconOverrides' must be an object";
+            return result;
+        }
+        auto hex_valid = [](const std::string& glyph) {
+            if (glyph.size() < 4 || glyph.size() > 5) {
+                return false;
+            }
+            for (const char ch : glyph) {
+                const bool hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+                                 (ch >= 'A' && ch <= 'F');
+                if (!hex) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        for (const auto& [id, values] : overrides_it->items()) {
+            if (id.empty() || !values.is_object()) {
+                result.error = "icon override groups must be objects with a component name";
+                return result;
+            }
+            for (const auto& [state, glyph] : values.items()) {
+                if (state.empty() || !glyph.is_string() || !hex_valid(glyph.get<std::string>())) {
+                    result.error = "icon overrides must be 4 or 5 hex digit codepoints";
+                    return result;
+                }
+                settings.icon_overrides[id][state] = glyph.get<std::string>();
+            }
+        }
+    }
+
     const auto extensions_it = root.find("extensions");
     if (extensions_it != root.end()) {
         if (!extensions_it->is_object()) {
@@ -388,6 +422,18 @@ bool save_settings(const std::filesystem::path& file, const Settings& settings,
             extension_permissions[id] = std::move(group);
         }
     }
+    json icon_overrides = json::object();
+    for (const auto& [id, values] : settings.icon_overrides) {
+        json group = json::object();
+        for (const auto& [state, glyph] : values) {
+            if (!glyph.empty()) {
+                group[state] = glyph;
+            }
+        }
+        if (!group.empty()) {
+            icon_overrides[id] = std::move(group);
+        }
+    }
     const json root = {
         {"version", kSettingsVersion},
         {"mode", std::string(to_string(settings.mode))},
@@ -400,6 +446,7 @@ bool save_settings(const std::filesystem::path& file, const Settings& settings,
         {"flyoutTrigger", settings.flyout_trigger},
         {"components", components},
         {"componentOptions", options},
+        {"iconOverrides", icon_overrides},
         {"extensions", extensions},
         {"extensionPermissions", extension_permissions},
         {"lastPane", settings.last_pane},

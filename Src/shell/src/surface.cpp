@@ -38,15 +38,24 @@ SurfaceLayout collapsed_card_start(const SurfaceLayout& target) {
 SurfaceLayout compute_surface(const SurfaceInput& input) {
     SurfaceLayout layout;
     const bool card = input.notification || input.notes;
-    // Panel-style cards (notes) use the panel radius; a notification uses the card radius.
-    const bool panel_card = input.notes && !input.notification;
-    const float card_height = input.notes ? kBarNotesHeight : kBarNotificationHeight;
+    // Panel-style cards (notes, Wi-Fi, Bluetooth) use the panel radius; a notification uses the
+    // card radius.
+    const bool panel_card = (input.notes && !input.notification) || input.card_panel;
+    const float card_width = input.card_width > 0.0f ? input.card_width : kBarNotificationWidth;
+    float card_height = input.notes ? kBarNotesHeight : kBarNotificationHeight;
+    if (input.card_height > 0.0f) {
+        card_height = input.card_height;
+    }
+    auto anchored_left = [&](float anchor_x, float surface_width) {
+        const float max_left =
+            std::max(kBarNotificationGap, surface_width - card_width - kBarNotificationGap);
+        return std::clamp(anchor_x - card_width * 0.5f, kBarNotificationGap, max_left);
+    };
     if (input.mode == core::AppMode::Bar) {
         const float bar_height = std::clamp(input.bar_height, 16.0f, 64.0f);
         const float bar_padding = std::clamp(input.bar_padding, 0.0f, 16.0f);
         const float bar_bottom = bar_padding * 2.0f + bar_height;
-        const float width =
-            std::max(kBarNotificationWidth + 2.0f * kBarSideMargin, input.monitor_width);
+        const float width = std::max(card_width + 2.0f * kBarSideMargin, input.monitor_width);
         layout.width = width;
         layout.main = ui::RectF{0.0f, bar_padding, width, bar_padding + bar_height};
         layout.main_radius = 0.0f; // solid full-width bar, no corners
@@ -55,12 +64,12 @@ SurfaceLayout compute_surface(const SurfaceInput& input) {
         // side); notifications follow the barNotificationPosition setting. Without a card
         // the rect is the card position collapsed to zero height, so opening and closing
         // animate as the card growing out of and back into the line.
-        const float left = input.use_anchor ? anchored_card_left(input.anchor_x, width)
+        const float left = input.use_anchor ? anchored_left(input.anchor_x, width)
                                             : bar_notification_rect(width, input.bar_position).left;
         const float top = bar_bottom + kBarNotificationGap;
         layout.notification_radius = panel_card ? input.panel_radius : input.card_radius;
         layout.notification =
-            ui::RectF{left, top, left + kBarNotificationWidth, card ? top + card_height : top};
+            ui::RectF{left, top, left + card_width, card ? top + card_height : top};
         layout.height = card ? top + card_height + kBarNotificationGap : bar_bottom;
         return layout;
     }
@@ -74,15 +83,15 @@ SurfaceLayout compute_surface(const SurfaceInput& input) {
     const float pill_monitor_left = (monitor - pill_width) * 0.5f;
     const float anchor_monitor =
         pill_monitor_left + (input.use_anchor ? input.anchor_x : pill_width * 0.5f);
-    const float card_monitor_left = anchored_card_left(anchor_monitor, monitor);
+    const float card_monitor_left =
+        anchored_card_left(anchor_monitor - (card_width - kBarNotificationWidth) * 0.5f, monitor);
     const float card_left_base = card_monitor_left - pill_monitor_left;
     const bool reserve_card = card || input.use_anchor;
     const float base_left =
         reserve_card ? std::min(0.0f, card_left_base - kBarNotificationGap) : 0.0f;
     const float base_right =
-        reserve_card
-            ? std::max(pill_width, card_left_base + kBarNotificationWidth + kBarNotificationGap)
-            : pill_width;
+        reserve_card ? std::max(pill_width, card_left_base + card_width + kBarNotificationGap)
+                     : pill_width;
     layout.width = base_right - base_left;
     layout.main = ui::RectF{-base_left, 0.0f, -base_left + pill_width, kIslandCompactHeight};
     layout.main_radius = input.island_radius;
@@ -90,8 +99,8 @@ SurfaceLayout compute_surface(const SurfaceInput& input) {
     const float card_left = card_left_base - base_left;
     const float top = kIslandCompactHeight + kBarNotificationGap;
     layout.notification_radius = panel_card ? input.panel_radius : input.card_radius;
-    layout.notification = ui::RectF{card_left, top, card_left + kBarNotificationWidth,
-                                    card ? top + card_height : top};
+    layout.notification =
+        ui::RectF{card_left, top, card_left + card_width, card ? top + card_height : top};
     layout.height = card ? top + card_height + kBarNotificationGap : kIslandCompactHeight;
     return layout;
 }

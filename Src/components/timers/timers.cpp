@@ -10,7 +10,7 @@ namespace island::components {
 namespace {
 
 constexpr int64_t kTimerMs = 5 * 60 * 1000;
-constexpr int64_t kPomodoroMs = 25 * 60 * 1000;
+constexpr int64_t kDefaultPomodoroMs = 25 * 60 * 1000;
 
 } // namespace
 
@@ -27,8 +27,15 @@ int64_t TimersComponent::total_ms() const {
     }
     case Mode::Stopwatch:
         return 0;
-    case Mode::Pomodoro:
-        return kPomodoroMs;
+    case Mode::Pomodoro: {
+        // Settings > Components option "pomodoro" (minutes presets, default 25).
+        const auto it = services_.options.find("pomodoro");
+        if (it != services_.options.end()) {
+            const int minutes = std::clamp(std::atoi(it->second.c_str()), 1, 180);
+            return static_cast<int64_t>(minutes) * 60 * 1000;
+        }
+        return kDefaultPomodoroMs;
+    }
     }
     return 0;
 }
@@ -114,6 +121,7 @@ void TimersComponent::tick() {
 Snapshot TimersComponent::snapshot() const {
     Snapshot s;
     s.symbol = L"\uE916"; // stopwatch
+    s.state = L"default";
     s.value = format(elapsed_ms());
     s.detail = mode_name();
     s.compact = s.value;

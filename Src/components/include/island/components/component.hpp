@@ -39,6 +39,10 @@ struct Snapshot {
     std::wstring detail;    // secondary line
     std::wstring compact;   // short text for compact bar items; empty uses value
     float progress = -1.0f; // 0..1, negative hides the progress bar
+    // Icon state key for overrides ("default", "full", "mute", "play", "rain", ...).
+    std::wstring state;
+    // Draw the glyph in the muted colour (for example Bluetooth when off or not connected).
+    bool dim = false;
 };
 
 struct ViewStyle {
@@ -49,6 +53,10 @@ struct ViewStyle {
     float icon_size = 0.0f;
     float text_size = 0.0f;
     bool icon_only = false;
+    // Show only the text (no glyph), for example the Clock text-only option.
+    bool text_only = false;
+    // Per-state glyph overrides (state key -> Segoe Fluent glyph). May be null.
+    const std::map<std::string, std::string>* icon_overrides = nullptr;
 };
 
 /// Built-in component interface. One component owns one folder in Src/components/.
@@ -103,6 +111,12 @@ public:
 
     /// Draw the component inside rect using theme tokens and the renderer.
     virtual void render(ui::Renderer& renderer, const ui::RectF& rect, const ViewStyle& style) = 0;
+
+    /// True when the component opens its own anchored card when its line slot is clicked
+    /// (Wi-Fi and Bluetooth). The App handles the click and card.
+    virtual bool has_slot_card() const {
+        return false;
+    }
 
 protected:
     ComponentServices services_;

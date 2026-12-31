@@ -12,9 +12,10 @@ void ControlPanelComponent::stop() {}
 
 Snapshot ControlPanelComponent::snapshot() const {
     Snapshot s;
-    s.symbol = L"\uE7E7"; // ActionCenter glyph, used for the Control Panel flyout
+    s.symbol = L"\uE8A9"; // View All glyph (Control Panel flyout)
     s.value = L"Control Panel";
     s.compact = L"Control Panel";
+    s.state = L"default";
     return s;
 }
 

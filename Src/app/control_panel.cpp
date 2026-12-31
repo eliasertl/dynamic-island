@@ -1,6 +1,7 @@
 #include "control_panel.hpp"
 
 #include "island/core/text.hpp"
+#include "island/platform/audio_outputs.hpp"
 #include "island/platform/brightness.hpp"
 #include "island/platform/quick_settings.hpp"
 #include "island/platform/volume.hpp"
@@ -14,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <string>
@@ -179,12 +181,56 @@ void draw_tile_outline(island::ui::Renderer& renderer, const island::ui::RectF& 
                            r, e, color);
 }
 
+/// COM scope for the Control Panel worker thread.
+struct ComInit {
+    HRESULT hr;
+    ComInit() : hr(CoInitializeEx(nullptr, COINIT_MULTITHREADED)) {}
+    ~ComInit() {
+        if (SUCCEEDED(hr)) {
+            CoUninitialize();
+        }
+    }
+    ComInit(const ComInit&) = delete;
+    ComInit& operator=(const ComInit&) = delete;
+};
+
 bool tile_is_round(int w, int h) {
     return (w == 1 && h == 1) || (w == 2 && h == 1);
 }
 
 float tile_exponent(int w, int h, float exponent) {
     return tile_is_round(w, h) ? 2.0f : exponent;
+}
+
+// Copy of a layout with the Sound tile expanded in place to 4x4; tiles below move down.
+shell::ControlPanelLayout expanded_layout_copy(const shell::ControlPanelLayout& base) {
+    shell::ControlPanelLayout shown = base;
+    shell::ControlPanelTile* sound = shell::find_control_tile(shown, "sound");
+    if (sound == nullptr || sound->h >= 4) {
+        return shown;
+    }
+    const int old_bottom = sound->row + sound->h;
+    const int extra_rows = 4 - sound->h;
+    sound->w = 4;
+    sound->h = 4;
+    for (shell::ControlPanelTile& tile : shown.tiles) {
+        if (tile.id == "sound") {
+            continue;
+        }
+        if (tile.row >= old_bottom) {
+            tile.row += extra_rows;
+        }
+    }
+    return shown;
+}
+
+float lerp_f(float a, float b, float t) {
+    return a + (b - a) * t;
+}
+
+island::ui::RectF lerp_rect(const island::ui::RectF& a, const island::ui::RectF& b, float t) {
+    return island::ui::RectF{lerp_f(a.left, b.left, t), lerp_f(a.top, b.top, t),
+                             lerp_f(a.right, b.right, t), lerp_f(a.bottom, b.bottom, t)};
 }
 
 /// Light ink overlay on glass and flat surfaces: white in the dark theme, black in the light
@@ -247,15 +293,74 @@ std::array<island::ui::RectF, 3> media_button_rects(const island::ui::RectF& rec
                               top + size}};
 }
 
-island::ui::RectF sound_mute_rect(const island::ui::RectF& rect) {
-    // Starts past the widest knob position (track ends at right - 88, knob radius 7).
+// Left mute button on the Sound slider tile: 30 DIP target around the speaker glyph left of
+// the slider track (the track starts at left + 42).
+island::ui::RectF sound_icon_rect(const island::ui::RectF& rect) {
     const float mid = rect.bottom - 24.0f;
-    return island::ui::RectF{rect.right - 81.0f, mid - 15.0f, rect.right - 51.0f, mid + 15.0f};
+    return island::ui::RectF{rect.left + 8.0f, mid - 15.0f, rect.left + 38.0f, mid + 15.0f};
+}
+
+constexpr float kOutputRowHeight = 34.0f;
+constexpr float kOutputRowGap = 2.0f;
+constexpr float kOutputRowPitch = kOutputRowHeight + kOutputRowGap;
+
+// Sound state key and default glyph for the volume value: mute, low, medium or high.
+const char* sound_state_key(bool muted, float level) {
+    if (muted) {
+        return "mute";
+    }
+    if (level < 0.34f) {
+        return "low";
+    }
+    if (level < 0.67f) {
+        return "medium";
+    }
+    return "high";
+}
+
+const wchar_t* sound_state_glyph(bool muted, float level) {
+    if (muted) {
+        return L"\uE74F";
+    }
+    if (level < 0.34f) {
+        return L"\uE993";
+    }
+    if (level < 0.67f) {
+        return L"\uE994";
+    }
+    return L"\uE767";
+}
+
+// Display state key and alpha for the brightness level.
+const char* display_state_key(int brightness) {
+    if (brightness < 34) {
+        return "display_low";
+    }
+    if (brightness < 67) {
+        return "display_medium";
+    }
+    return "display_high";
+}
+
+float display_state_alpha(int brightness) {
+    if (brightness < 34) {
+        return 0.55f;
+    }
+    if (brightness < 67) {
+        return 0.78f;
+    }
+    return 0.92f;
 }
 
 island::ui::RectF sound_output_rect(const island::ui::RectF& rect) {
     const float mid = rect.bottom - 24.0f;
     return island::ui::RectF{rect.right - 46.0f, mid - 16.0f, rect.right - 14.0f, mid + 16.0f};
+}
+
+// Output button in the header of the expanded 4x4 Sound tile.
+island::ui::RectF sound_header_output_rect(const island::ui::RectF& rect) {
+    return island::ui::RectF{rect.right - 46.0f, rect.top + 6.0f, rect.right - 14.0f,
+                             rect.top + 38.0f};
 }
 
 /// Decode arbitrary image bytes into a square cover-cropped BGRA image for the media tile.
@@ -359,6 +464,9 @@ void ControlPanel::start_worker() {
     }
     worker_started_ = true;
     worker_thread_ = std::thread([this] {
+        // Core Audio and the WLAN API need COM on the worker thread (output menu jobs).
+        ComInit com;
+        (void)com;
         for (;;) {
             std::function<void()> job;
             {
@@ -441,6 +549,10 @@ float ControlPanel::width_dip() const {
     return shell::control_panel_width(g.cell_size, g.gap);
 }
 
+shell::ControlPanelLayout ControlPanel::effective_layout() const {
+    return sound_expanded_ ? expanded_layout_copy(layout_) : layout_;
+}
+
 std::vector<std::string> ControlPanel::gallery_ids() const {
     std::vector<std::string> available;
     for (const BuiltinInfo& info : kBuiltins) {
@@ -474,8 +586,12 @@ float ControlPanel::gallery_height() const {
 
 float ControlPanel::height_dip() const {
     const shell::DesktopGrid g = grid();
+    // While the Sound tile morphs back to 4x1 the window keeps its tall size (the space below
+    // the shrinking panel is transparent), so the panel is never clipped during the animation.
+    const shell::ControlPanelLayout layout =
+        (sound_expanded_ || expand_motion_ > 0.0f) ? expanded_layout_copy(layout_) : layout_;
     const float grid_height =
-        shell::control_panel_height(g.cell_size, g.gap, shell::control_panel_rows(layout_));
+        shell::control_panel_height(g.cell_size, g.gap, shell::control_panel_rows(layout));
     const float error = last_error_.empty() ? 0.0f : kErrorGap + kErrorHeight;
     return grid_height + gallery_height() + kFooterGap + kFooterButtonHeight + error +
            kControlPanelPad;
@@ -546,6 +662,9 @@ void ControlPanel::set_edit_mode(bool edit) {
     if (edit_mode_ == edit) {
         return;
     }
+    if (edit) {
+        collapse_sound();
+    }
     dragging_ = false;
     drag_tile_.clear();
     press_target_.clear();
@@ -561,6 +680,126 @@ void ControlPanel::reload() {
     load_layout();
     refresh_media_and_media_volume();
     refresh_states();
+}
+
+std::wstring ControlPanel::state_icon(const std::string& component, const std::string& state,
+                                      const std::wstring& fallback) const {
+    if (host_.icon_override) {
+        const std::wstring custom = host_.icon_override(component, state);
+        if (!custom.empty()) {
+            return custom;
+        }
+    }
+    return fallback;
+}
+
+void ControlPanel::expand_sound() {
+    if (sound_expanded_) {
+        return;
+    }
+    show_error(L"");
+    sound_expanded_ = true;
+    expand_target_ = 1.0f;
+    if (!animations_enabled_) {
+        expand_motion_ = 1.0f;
+    }
+    outputs_scroll_ = 0;
+    outputs_error_.clear();
+    outputs_.clear();
+    outputs_loading_ = true;
+    request_outputs();
+    update_animating();
+    dirty_ = true;
+    if (host_.layout_changed) {
+        host_.layout_changed();
+    }
+    if (host_.wake) {
+        host_.wake();
+    }
+}
+
+void ControlPanel::collapse_sound() {
+    if (!sound_expanded_ && expand_target_ == 0.0f) {
+        return;
+    }
+    sound_expanded_ = false;
+    expand_target_ = 0.0f;
+    if (!animations_enabled_) {
+        expand_motion_ = 0.0f;
+    }
+    outputs_loading_ = false;
+    outputs_error_.clear();
+    outputs_scroll_ = 0;
+    outputs_.clear();
+    ++outputs_seq_; // drop in-flight output list results
+    update_animating();
+    dirty_ = true;
+    if (host_.layout_changed) {
+        host_.layout_changed();
+    }
+    if (host_.wake) {
+        host_.wake();
+    }
+}
+
+void ControlPanel::request_outputs() {
+    ++outputs_seq_;
+    const std::uint64_t seq = outputs_seq_;
+    enqueue_job(
+        [this, seq] {
+            WorkerResult result;
+            result.kind = WorkerResult::Kind::Outputs;
+            result.outputs_seq = seq;
+            std::vector<platform::AudioOutput> list;
+            if (platform::list_audio_outputs(list)) {
+                result.outputs = std::move(list);
+            } else {
+                result.error = "Could not list audio outputs.";
+            }
+            push_result(std::move(result));
+            if (host_.wake) {
+                host_.wake();
+            }
+        },
+        false);
+}
+
+void ControlPanel::set_default_output(std::size_t index) {
+    if (index >= outputs_.size()) {
+        return;
+    }
+    const std::wstring id = outputs_[index].id;
+    // Mark the clicked output at once; the worker result confirms the real default.
+    for (std::size_t i = 0; i < outputs_.size(); ++i) {
+        outputs_[i].is_default = i == index;
+    }
+    outputs_error_.clear();
+    dirty_ = true;
+    ++outputs_seq_;
+    const std::uint64_t seq = outputs_seq_;
+    enqueue_job(
+        [this, seq, id] {
+            WorkerResult result;
+            result.kind = WorkerResult::Kind::Outputs;
+            result.outputs_seq = seq;
+            std::wstring error;
+            if (!platform::set_default_audio_output(id, error)) {
+                result.error = error.empty() ? "Could not change the output device."
+                                             : island::core::wide_to_utf8(error);
+            }
+            std::vector<platform::AudioOutput> list;
+            if (platform::list_audio_outputs(list)) {
+                result.outputs = std::move(list);
+            }
+            push_result(std::move(result));
+            if (host_.wake) {
+                host_.wake();
+            }
+        },
+        true);
+    if (host_.wake) {
+        host_.wake();
+    }
 }
 
 void ControlPanel::refresh_media_and_media_volume() {
@@ -747,6 +986,18 @@ void ControlPanel::poll() {
                 show_error(to_wide(result.error));
             }
             break;
+        case WorkerResult::Kind::Outputs:
+            if (result.outputs_seq == outputs_seq_) {
+                if (!result.outputs.empty()) {
+                    outputs_ = std::move(result.outputs);
+                }
+                outputs_loading_ = false;
+                outputs_error_ = to_wide(result.error);
+                const int count = static_cast<int>(outputs_.size());
+                const int max_scroll = std::max(0, count - 1);
+                outputs_scroll_ = std::clamp(outputs_scroll_, 0, max_scroll);
+            }
+            break;
         }
     }
     dirty_ = true;
@@ -763,6 +1014,16 @@ void ControlPanel::reset_transient() {
     focus_tile_.clear();
     show_error(L"");
     pending_.clear();
+    // The Sound tile always closes its 4x4 output menu when the flyout hides; the window is
+    // already hidden here, so no relayout is requested.
+    sound_expanded_ = false;
+    expand_motion_ = 0.0f;
+    expand_target_ = 0.0f;
+    outputs_.clear();
+    outputs_loading_ = false;
+    outputs_error_.clear();
+    outputs_scroll_ = 0;
+    ++outputs_seq_;
 }
 
 bool ControlPanel::is_builtin(const std::string& id) const {
@@ -840,6 +1101,24 @@ void ControlPanel::advance_motions() {
     if (dt < 0.0 || dt > 0.1) {
         dt = 0.016; // first step or after a pause: one nominal frame
     }
+    // Sound 4x4 morph: about 200 ms to settle.
+    const float expand_before = expand_motion_;
+    if (expand_motion_ != expand_target_) {
+        if (!animations_enabled_) {
+            expand_motion_ = expand_target_;
+        } else {
+            const float alpha = static_cast<float>(1.0 - std::exp(-dt / 0.055));
+            expand_motion_ += (expand_target_ - expand_motion_) * alpha;
+            if (std::fabs(expand_target_ - expand_motion_) < 0.004f) {
+                expand_motion_ = expand_target_;
+            }
+        }
+    }
+    if (expand_before != 0.0f && expand_motion_ == 0.0f && !sound_expanded_ &&
+        host_.layout_changed) {
+        // Collapse settled: the window can shrink back to the 4x1 height.
+        host_.layout_changed();
+    }
     // Smooth exponential fades: about 150 ms to settle hover, about 100 ms to press down and
     // about 180 ms to spring back (D-051).
     const auto fade = [this, dt](Motion& motion, double tau) {
@@ -881,6 +1160,9 @@ void ControlPanel::update_animating() {
             }
         }
     }
+    if (expand_motion_ != expand_target_) {
+        animating_ = true;
+    }
 }
 
 float ControlPanel::hover_value(const std::string& key) const {
@@ -898,6 +1180,9 @@ void ControlPanel::clear_motions() {
     press_motions_.clear();
     hover_tile_.clear();
     hover_control_.clear();
+    if (expand_motion_ != expand_target_) {
+        expand_motion_ = expand_target_;
+    }
     animating_ = false;
     last_motion_step_ = std::chrono::steady_clock::now();
     dirty_ = true;
@@ -925,6 +1210,7 @@ void ControlPanel::set_animations_enabled(bool enabled) {
         for (auto& entry : press_motions_) {
             entry.second.value = entry.second.target;
         }
+        expand_motion_ = expand_target_;
         update_animating();
         dirty_ = true;
     }
@@ -971,6 +1257,13 @@ std::string ControlPanel::control_at(float x, float y) const {
     }
     if (contains(hits_.output_button, x, y)) {
         return ctl_key("output");
+    }
+    if (sound_expanded_) {
+        for (const auto& [index, rect] : hits_.output_rows) {
+            if (contains(rect, x, y)) {
+                return ctl_key("outputrow:" + std::to_string(index));
+            }
+        }
     }
     for (int i = 0; i < 3; ++i) {
         if (contains(hits_.media[static_cast<std::size_t>(i)], x, y)) {
@@ -1194,9 +1487,9 @@ island::ui::RectF ControlPanel::slider_track_rect(const std::string& id,
                                                   const island::ui::RectF& rect) const {
     const float y = rect.bottom - 27.0f;
     if (id == "sound") {
-        return island::ui::RectF{rect.left + 42.0f, y, rect.right - 88.0f, y + 6.0f};
+        return island::ui::RectF{rect.left + 42.0f, y, rect.right - 60.0f, y + 6.0f};
     }
-    return island::ui::RectF{rect.left + 42.0f, y, rect.right - 48.0f, y + 6.0f};
+    return island::ui::RectF{rect.left + 42.0f, y, rect.right - 24.0f, y + 6.0f};
 }
 
 bool ControlPanel::apply_slider(const std::string& id, const island::ui::RectF& rect, float x) {
@@ -1328,9 +1621,16 @@ void ControlPanel::perform_element(const std::string& key) {
         return;
     }
     if (name == "output") {
-        if (!platform::open_settings_page(L"ms-settings:sound")) {
-            show_error(L"Could not open the sound settings.");
+        if (sound_expanded_) {
+            collapse_sound();
+        } else {
+            expand_sound();
         }
+        return;
+    }
+    if (name.rfind("outputrow:", 0) == 0) {
+        const std::size_t index = static_cast<std::size_t>(std::atoi(name.c_str() + 10));
+        set_default_output(index);
         return;
     }
     if (name.rfind("media:", 0) == 0) {
@@ -1413,7 +1713,10 @@ void ControlPanel::on_mouse_down(float x, float y) {
         return;
     }
     // Slider tiles grab their track at once; the knob grows while hovered or dragged (D-051).
-    if (!edit_mode_ && control.empty() && (tile_id == "display" || tile_id == "sound")) {
+    // The expanded Sound output menu has no slider, so its body does not drag.
+    const bool sound_menu = tile_id == "sound" && sound_expanded_;
+    if (!edit_mode_ && control.empty() && !sound_menu &&
+        (tile_id == "display" || tile_id == "sound")) {
         const auto it = hits_.tiles.find(tile_id);
         if (it != hits_.tiles.end()) {
             slider_drag_ = tile_id;
@@ -1550,9 +1853,34 @@ void ControlPanel::on_mouse_up(float x, float y) {
     }
 }
 
+bool ControlPanel::on_wheel(float delta, float x, float y) {
+    if (!sound_expanded_ || !contains(hits_.outputs_area, x, y)) {
+        return false;
+    }
+    const int count = static_cast<int>(outputs_.size());
+    const int visible =
+        std::max(1, static_cast<int>(hits_.outputs_area.height() / kOutputRowPitch));
+    const int max_scroll = std::max(0, count - visible);
+    const int step = static_cast<int>(std::lround(delta));
+    const int next = std::clamp(outputs_scroll_ - step, 0, max_scroll);
+    if (next == outputs_scroll_) {
+        return false;
+    }
+    outputs_scroll_ = next;
+    dirty_ = true;
+    if (host_.wake) {
+        host_.wake();
+    }
+    return true;
+}
+
 bool ControlPanel::on_key(unsigned int vk) {
     if (vk == VK_ESCAPE && edit_mode_) {
         set_edit_mode(false);
+        return true;
+    }
+    if (vk == VK_ESCAPE && sound_expanded_) {
+        collapse_sound();
         return true;
     }
     if (vk == VK_TAB || vk == VK_RIGHT || vk == VK_DOWN) {
@@ -1670,14 +1998,13 @@ void ControlPanel::render_toggle(island::ui::Renderer& renderer, const island::u
     }
 }
 
-void ControlPanel::render_slider(island::ui::Renderer& renderer,
-                                 const shell::ControlPanelTile& tile, const island::ui::RectF& rect,
-                                 const core::Theme& theme, const core::ColorSet& colors,
-                                 float exponent, bool is_sound, float hover) {
+void ControlPanel::render_slider_bg(island::ui::Renderer& renderer,
+                                    const shell::ControlPanelTile& tile,
+                                    const island::ui::RectF& rect, const core::Theme& theme,
+                                    float exponent, float hover) {
     const float radius = tile_radius(rect);
-    const float shape_exp = tile_exponent(tile.w, tile.h, exponent);
-    const core::Color ink = colors.text;
-    const bool available = is_sound ? volume_available_ : brightness_available_;
+    const float shape_exp =
+        tile.id == "sound" ? sound_shape_exp_ : tile_exponent(tile.w, tile.h, exponent);
     // The sliders stay glass in Blur/Liquid even when the hardware reports no value (D-047).
     if (glass_ != core::GlassMode::Off) {
         draw_glass_tile(renderer, rect, radius, shape_exp, theme, dark_, glass_, hover, 0.0f);
@@ -1686,6 +2013,20 @@ void ControlPanel::render_slider(island::ui::Renderer& renderer,
             mix(neutral_module(dark_), dark_ ? white(0.18f) : black(0.10f), hover);
         draw_tile_surface(renderer, rect, radius, shape_exp, fill, module_border(dark_));
     }
+}
+
+void ControlPanel::render_slider(island::ui::Renderer& renderer,
+                                 const shell::ControlPanelTile& tile, const island::ui::RectF& rect,
+                                 const core::Theme& theme, const core::ColorSet& colors,
+                                 float exponent, bool is_sound, float hover, bool draw_bg,
+                                 float layer_alpha, bool draw_output) {
+    if (draw_bg) {
+        render_slider_bg(renderer, tile, rect, theme, exponent, hover);
+    }
+    const float la = std::clamp(layer_alpha, 0.0f, 1.0f);
+    auto A = [la](float value) { return value * la; };
+    const core::Color ink = colors.text;
+    const bool available = is_sound ? volume_available_ : brightness_available_;
     float value = 0.0f;
     if (is_sound) {
         value = volume_muted_ ? 0.0f : volume_;
@@ -1695,21 +2036,21 @@ void ControlPanel::render_slider(island::ui::Renderer& renderer,
     value = std::clamp(value, 0.0f, 1.0f);
 
     renderer.draw_text(tile.id == "display" ? L"Display" : L"Sound",
-                       island::ui::RectF{rect.left + 16.0f, rect.top + 10.0f, rect.right - 48.0f,
+                       island::ui::RectF{rect.left + 48.0f, rect.top + 10.0f, rect.right - 48.0f,
                                          rect.top + 28.0f},
                        kTitleSize, theme.typography.title_weight,
-                       with_alpha(ink, available ? 1.0f : 0.78f));
+                       with_alpha(ink, A(available ? 1.0f : 0.78f)));
 
     const island::ui::RectF track = slider_track_rect(tile.id, rect);
     const float track_mid = track.center().y;
     renderer.fill_squircle(track, track.height() * 0.5f, exponent,
-                           with_alpha(ink, available ? 0.24f : 0.12f));
+                           with_alpha(ink, A(available ? 0.24f : 0.12f)));
     const float knob_x = track.left + track.width() * value;
     const bool filled = available && !(is_sound && volume_muted_);
     if (knob_x > track.left + 1.0f) {
         renderer.fill_squircle(island::ui::RectF{track.left, track.top, knob_x, track.bottom},
                                track.height() * 0.5f, exponent,
-                               filled ? with_alpha(ink, 0.96f) : with_alpha(ink, 0.32f));
+                               filled ? with_alpha(ink, A(0.96f)) : with_alpha(ink, A(0.32f)));
     }
     // The knob grows a little while the slider tile is hovered or dragged (D-051); the tile
     // itself stays still so the track does not move under the pointer.
@@ -1717,51 +2058,172 @@ void ControlPanel::render_slider(island::ui::Renderer& renderer,
     draw_tile_surface(renderer,
                       island::ui::RectF{knob_x - knob_radius, track_mid - knob_radius,
                                         knob_x + knob_radius, track_mid + knob_radius},
-                      knob_radius, exponent, available ? white(0.97f) : with_alpha(ink, 0.45f),
-                      with_alpha(black(1.0f), 0.14f));
+                      knob_radius, exponent,
+                      available ? white(A(0.97f)) : with_alpha(ink, A(0.45f)),
+                      with_alpha(black(1.0f), A(0.14f)));
 
     const float icon_alpha = available ? 0.92f : 0.45f;
+    // The left icon is the only icon on the left side; it shows the value state. For Sound it
+    // is the mute button.
+    const island::ui::RectF icon_rect =
+        is_sound ? sound_icon_rect(rect)
+                 : island::ui::RectF{rect.left + 8.0f, track_mid - 15.0f, rect.left + 38.0f,
+                                     track_mid + 15.0f};
     if (is_sound) {
-        // Plain speaker at the left, speaker-with-waves as the mute toggle, and the round
-        // output button at the far right (D-047, matching the reference).
-        renderer.draw_symbol(L"\uE995",
-                             island::ui::RectF{rect.left + 14.0f, track_mid - 11.0f,
-                                               rect.left + 36.0f, track_mid + 11.0f},
-                             20.0f, with_alpha(ink, icon_alpha));
-        // Mute and output buttons inside the tile: own highlight fade and press scale (D-051).
-        const island::ui::RectF mute = sound_mute_rect(rect);
-        {
-            const float mute_hover = hover_value(ctl_key("mute"));
-            const float mute_press = press_value(ctl_key("mute"));
-            const float alpha = glass_feedback_alpha(dark_, mute_hover, mute_press);
-            if (alpha > 0.002f) {
-                renderer.fill_squircle(mute, mute.height() * 0.5f, 2.0f, overlay_ink(dark_, alpha));
-            }
-            PressScale scale(renderer, mute_press, mute.center().x, mute.center().y);
-            renderer.draw_symbol(
-                volume_muted_ ? L"\uE74F" : L"\uE767", mute, 22.0f,
-                with_alpha(ink, volume_muted_ ? (available ? 0.98f : 0.45f) : icon_alpha));
+        const std::string state_key =
+            sound_state_key(volume_muted_, volume_muted_ ? 0.0f : volume_);
+        const std::wstring glyph =
+            state_icon("volume", state_key, sound_state_glyph(volume_muted_, volume_));
+        const float mute_hover = hover_value(ctl_key("mute"));
+        const float mute_press = press_value(ctl_key("mute"));
+        const float hl = glass_feedback_alpha(dark_, mute_hover, mute_press);
+        if (hl > 0.002f) {
+            renderer.fill_squircle(icon_rect, icon_rect.height() * 0.5f, 2.0f,
+                                   overlay_ink(dark_, A(hl)));
         }
-        const island::ui::RectF output = sound_output_rect(rect);
-        {
+        PressScale scale(renderer, mute_press, icon_rect.center().x, icon_rect.center().y);
+        renderer.draw_symbol(
+            glyph, icon_rect, 22.0f,
+            with_alpha(ink, A(volume_muted_ ? (available ? 0.98f : 0.45f) : icon_alpha)));
+        if (draw_output) {
+            const island::ui::RectF output = sound_output_rect(rect);
             const float output_hover = hover_value(ctl_key("output"));
             const float output_press = press_value(ctl_key("output"));
-            PressScale scale(renderer, output_press, output.center().x, output.center().y);
-            draw_tile_surface(renderer, output, output.height() * 0.5f, 2.0f,
-                              with_alpha(ink, 0.11f + 0.07f * output_hover + 0.06f * output_press),
-                              with_alpha(ink, 0.06f));
-            renderer.draw_symbol(L"\uE772", output, 13.0f, with_alpha(ink, 0.85f));
+            PressScale output_scale(renderer, output_press, output.center().x, output.center().y);
+            const float extra = 0.06f * sound_morph_t_;
+            draw_tile_surface(
+                renderer, output, output.height() * 0.5f, 2.0f,
+                with_alpha(ink, A(0.11f + extra + 0.07f * output_hover + 0.06f * output_press)),
+                with_alpha(ink, A(0.06f)));
+            renderer.draw_symbol(L"\uE772", output, 13.0f, with_alpha(ink, A(0.85f)));
         }
     } else {
-        renderer.draw_symbol(L"\uE706",
-                             island::ui::RectF{rect.left + 14.0f, track_mid - 11.0f,
-                                               rect.left + 36.0f, track_mid + 11.0f},
-                             18.0f, with_alpha(ink, icon_alpha));
-        renderer.draw_symbol(L"\uE706",
-                             island::ui::RectF{rect.right - 42.0f, track_mid - 13.0f,
-                                               rect.right - 14.0f, track_mid + 13.0f},
-                             22.0f, with_alpha(ink, icon_alpha));
+        // Display: one monitor icon on the left whose state follows the brightness level
+        // (dimmed for low, brighter for medium and high). Settings can override the glyph
+        // per state (display_low / display_medium / display_high).
+        const int level = brightness_available_ ? brightness_ : 0;
+        const std::string state_key = display_state_key(level);
+        const std::wstring fallback = L"\uE706";
+        const std::wstring glyph = state_icon("volume", state_key, fallback);
+        const bool custom = glyph != fallback;
+        const float alpha =
+            custom ? (available ? 0.95f : 0.45f) : (available ? display_state_alpha(level) : 0.45f);
+        renderer.draw_symbol(glyph, icon_rect, 18.0f, with_alpha(ink, A(alpha)));
     }
+}
+
+void ControlPanel::render_sound_outputs(island::ui::Renderer& renderer,
+                                        const shell::ControlPanelTile& tile,
+                                        const island::ui::RectF& rect, const core::Theme& theme,
+                                        const core::ColorSet& colors, float exponent, float hover,
+                                        bool draw_bg, float layer_alpha, bool draw_output) {
+    if (draw_bg) {
+        render_slider_bg(renderer, tile, rect, theme, exponent, hover);
+    }
+    const float la = std::clamp(layer_alpha, 0.0f, 1.0f);
+    auto A = [la](float value) { return value * la; };
+    const core::Color ink = colors.text;
+
+    // Header: title on the left (no left glyph in the output list), output button on the right.
+    renderer.draw_text(L"Sound",
+                       island::ui::RectF{rect.left + 16.0f, rect.top + 10.0f, rect.right - 56.0f,
+                                         rect.top + 28.0f},
+                       kTitleSize, theme.typography.title_weight, with_alpha(ink, A(0.98f)));
+    if (draw_output) {
+        const island::ui::RectF output = sound_header_output_rect(rect);
+        const float output_hover = hover_value(ctl_key("output"));
+        const float output_press = press_value(ctl_key("output"));
+        PressScale scale(renderer, output_press, output.center().x, output.center().y);
+        draw_tile_surface(renderer, output, output.height() * 0.5f, 2.0f,
+                          with_alpha(ink, A(0.17f + 0.07f * output_hover + 0.06f * output_press)),
+                          with_alpha(ink, A(0.06f)));
+        renderer.draw_symbol(L"\uE772", output, 13.0f, with_alpha(ink, A(0.85f)));
+    }
+
+    const island::ui::RectF area{rect.left + 10.0f, rect.top + 42.0f, rect.right - 10.0f,
+                                 rect.bottom - 12.0f};
+    hits_.outputs_area = area;
+    hits_.output_rows.clear();
+    renderer.push_clip(area);
+    if (outputs_.empty()) {
+        std::wstring message;
+        core::Color color = with_alpha(ink, A(0.65f));
+        if (!outputs_error_.empty()) {
+            message = outputs_error_;
+            color = with_alpha(colors.danger, A(0.95f));
+        } else if (outputs_loading_) {
+            message = L"Loading\u2026";
+        } else {
+            message = L"No output devices";
+        }
+        renderer.draw_text(
+            ellipsize(renderer, message, kValueSize, theme.typography.weight, area.width()), area,
+            kValueSize, theme.typography.weight, color, island::ui::TextAlign::Center);
+    } else {
+        const int count = static_cast<int>(outputs_.size());
+        const int visible = std::max(1, static_cast<int>(area.height() / kOutputRowPitch));
+        const int max_scroll = std::max(0, count - visible);
+        outputs_scroll_ = std::clamp(outputs_scroll_, 0, max_scroll);
+        for (int row = 0; row < visible; ++row) {
+            const int index = outputs_scroll_ + row;
+            if (index >= count) {
+                break;
+            }
+            const float top = area.top + static_cast<float>(row) * kOutputRowPitch;
+            if (top + 12.0f > area.bottom) {
+                break;
+            }
+            const island::ui::RectF row_rect{area.left, top, area.right, top + kOutputRowHeight};
+            const platform::AudioOutput& device = outputs_[static_cast<std::size_t>(index)];
+            const std::string key = ctl_key("outputrow:" + std::to_string(index));
+            const float row_hover = hover_value(key);
+            const float row_press = press_value(key);
+            const float hl = glass_feedback_alpha(dark_, row_hover, row_press);
+            if (hl > 0.002f || device.is_default) {
+                const float base = device.is_default ? (dark_ ? 0.10f : 0.06f) : 0.0f;
+                renderer.fill_squircle(row_rect, 10.0f, exponent,
+                                       overlay_ink(dark_, A(std::max(base, hl))));
+            }
+            renderer.draw_symbol(L"\uE767",
+                                 island::ui::RectF{row_rect.left + 8.0f, row_rect.top,
+                                                   row_rect.left + 30.0f, row_rect.bottom},
+                                 15.0f, with_alpha(ink, A(device.is_default ? 0.95f : 0.70f)));
+            const float text_left = row_rect.left + 34.0f;
+            const float text_right = row_rect.right - (device.is_default ? 30.0f : 8.0f);
+            renderer.draw_text(
+                ellipsize(renderer, device.name, kValueSize + 1.0f, theme.typography.weight,
+                          std::max(0.0f, text_right - text_left)),
+                island::ui::RectF{text_left, row_rect.top, text_right, row_rect.bottom},
+                kValueSize + 1.0f, theme.typography.weight, with_alpha(ink, A(0.96f)));
+            if (device.is_default) {
+                renderer.draw_symbol(L"\uE73E",
+                                     island::ui::RectF{row_rect.right - 28.0f, row_rect.top,
+                                                       row_rect.right - 6.0f, row_rect.bottom},
+                                     13.0f, with_alpha(ink, A(0.85f)));
+            }
+            hits_.output_rows.emplace_back(static_cast<std::size_t>(index), row_rect);
+        }
+        if (max_scroll > 0) {
+            const float track_h = area.height();
+            const float thumb_h =
+                std::max(20.0f, track_h * static_cast<float>(visible) / static_cast<float>(count));
+            const float thumb_y =
+                area.top + (track_h - thumb_h) * (static_cast<float>(outputs_scroll_) /
+                                                  static_cast<float>(max_scroll));
+            renderer.fill_squircle(
+                island::ui::RectF{area.right - 3.0f, thumb_y, area.right, thumb_y + thumb_h}, 1.5f,
+                exponent, with_alpha(ink, A(0.30f)));
+        }
+        if (!outputs_error_.empty()) {
+            renderer.draw_text(
+                ellipsize(renderer, outputs_error_, kValueSize - 1.0f, theme.typography.weight,
+                          area.width()),
+                island::ui::RectF{area.left, area.bottom - 16.0f, area.right, area.bottom},
+                kValueSize - 1.0f, theme.typography.weight, with_alpha(colors.danger, A(0.95f)),
+                island::ui::TextAlign::Center);
+        }
+    }
+    renderer.pop_clip();
 }
 
 void ControlPanel::render_media(island::ui::Renderer& renderer, const island::ui::RectF& rect,
@@ -1893,12 +2355,55 @@ void ControlPanel::render_tile(island::ui::Renderer& renderer, const shell::Cont
     }
     // Press feedback scales the whole tile (background, content and glyph) around its center.
     PressScale scale(renderer, press, rect.center().x, rect.center().y);
-    if (tile.id == "display" || tile.id == "sound") {
-        if (tile.id == "sound") {
-            hits_.mute_button = sound_mute_rect(rect);
+    if (tile.id == "display") {
+        render_slider(renderer, tile, rect, theme, colors, exponent, false, hover);
+        return;
+    }
+    if (tile.id == "sound") {
+        const float t = std::clamp(sound_morph_t_, 0.0f, 1.0f);
+        if (t <= 0.001f && !sound_expanded_) {
             hits_.output_button = sound_output_rect(rect);
+            hits_.mute_button = sound_icon_rect(rect);
+            render_slider(renderer, tile, rect, theme, colors, exponent, true, hover);
+            return;
         }
-        render_slider(renderer, tile, rect, theme, colors, exponent, tile.id == "sound", hover);
+        if (t >= 0.999f && sound_expanded_) {
+            hits_.output_button = sound_header_output_rect(rect);
+            render_sound_outputs(renderer, tile, rect, theme, colors, exponent, hover, true, 1.0f);
+            return;
+        }
+        // In-place morph 4x1 <-> 4x4: the tile grows and its neighbours slide; the slider
+        // content (with its left glyph) fades out in the top 4x1 area while the output list
+        // fades in. No scaling and no dark veil.
+        const shell::DesktopGrid g = grid();
+        const island::ui::RectF slider_rect{rect.left, rect.top, rect.right,
+                                            rect.top + g.cell_size};
+        const float out_a = std::clamp(1.0f - t * 1.6f, 0.0f, 1.0f);
+        const float in_a = std::clamp((t - 0.25f) / 0.75f, 0.0f, 1.0f);
+        render_slider_bg(renderer, tile, rect, theme, exponent, hover);
+        if (out_a > 0.002f) {
+            render_slider(renderer, tile, slider_rect, theme, colors, exponent, true, hover, false,
+                          out_a, false);
+        }
+        if (in_a > 0.002f) {
+            render_sound_outputs(renderer, tile, rect, theme, colors, exponent, hover, false, in_a,
+                                 false);
+        }
+        if (t < 0.5f) {
+            hits_.mute_button = sound_icon_rect(slider_rect);
+        }
+        // One output button slides from the slider row to the card header.
+        const island::ui::RectF output =
+            lerp_rect(sound_output_rect(slider_rect), sound_header_output_rect(rect), t);
+        hits_.output_button = output;
+        const float output_hover = hover_value(ctl_key("output"));
+        const float output_press = press_value(ctl_key("output"));
+        PressScale output_scale(renderer, output_press, output.center().x, output.center().y);
+        draw_tile_surface(renderer, output, output.height() * 0.5f, 2.0f,
+                          with_alpha(colors.text, 0.11f + 0.06f * t + 0.07f * output_hover +
+                                                      0.06f * output_press),
+                          with_alpha(colors.text, 0.06f));
+        renderer.draw_symbol(L"\uE772", output, 13.0f, with_alpha(colors.text, 0.85f));
         return;
     }
     if (tile.id == "media") {
@@ -2025,10 +2530,24 @@ void ControlPanel::render(island::ui::Renderer& renderer, const core::Theme& the
     const float exponent = theme.squircle_exponent;
     const shell::DesktopGrid g = grid();
     const float width = shell::control_panel_width(g.cell_size, g.gap);
+    const shell::ControlPanelLayout collapsed = layout_;
+    const shell::ControlPanelLayout expanded = expanded_layout_copy(layout_);
+    const float m = std::clamp(expand_motion_, 0.0f, 1.0f);
+    const auto ease_out = [](float v) {
+        v = std::clamp(v, 0.0f, 1.0f);
+        const float inv = 1.0f - v;
+        return 1.0f - inv * inv * inv;
+    };
+    const float morph = sound_expanded_ ? ease_out(m) : (1.0f - ease_out(1.0f - m));
+    sound_morph_t_ = morph;
+    sound_shape_exp_ = 2.0f + (exponent - 2.0f) * morph;
+    const shell::ControlPanelLayout& shown = expanded;
+    const float grid_h0 =
+        shell::control_panel_height(g.cell_size, g.gap, shell::control_panel_rows(collapsed));
+    const float grid_h1 =
+        shell::control_panel_height(g.cell_size, g.gap, shell::control_panel_rows(expanded));
     const float grid_bottom =
-        kControlPanelPad +
-        shell::control_panel_height(g.cell_size, g.gap, shell::control_panel_rows(layout_)) -
-        kControlPanelPad * 2.0f;
+        kControlPanelPad + lerp_f(grid_h0, grid_h1, morph) - kControlPanelPad * 2.0f;
     const float gallery_h = gallery_height();
     const float footer_top = grid_bottom + gallery_h + kFooterGap;
     const float error_h = last_error_.empty() ? 0.0f : kErrorGap + kErrorHeight;
@@ -2063,9 +2582,15 @@ void ControlPanel::render(island::ui::Renderer& renderer, const core::Theme& the
     // falls back to today's solid theme panel.
     renderer.draw_blur_shadow(hits_.panel, kPanelRadius, exponent, kBlurFade, theme, dark, glass);
 
-    for (const shell::ControlPanelTile& tile : layout_.tiles) {
-        const island::ui::RectF rect =
+    for (const shell::ControlPanelTile& tile : shown.tiles) {
+        island::ui::RectF rect =
             shell::control_tile_rect(tile, kControlPanelPad, kControlPanelPad, g.cell_size, g.gap);
+        const shell::ControlPanelTile* base_tile = shell::find_control_tile(collapsed, tile.id);
+        if (base_tile != nullptr && morph < 0.999f && base_tile != &tile) {
+            const island::ui::RectF from_rect = shell::control_tile_rect(
+                *base_tile, kControlPanelPad, kControlPanelPad, g.cell_size, g.gap);
+            rect = lerp_rect(from_rect, rect, morph);
+        }
         hits_.tiles[tile.id] = rect;
         if (edit_mode_) {
             // Edit controls keep the 24 DIP minimum hit target.
@@ -2086,7 +2611,7 @@ void ControlPanel::render(island::ui::Renderer& renderer, const core::Theme& the
 
     if (edit_mode_) {
         // Per-tile controls above the tile content.
-        for (const shell::ControlPanelTile& tile : layout_.tiles) {
+        for (const shell::ControlPanelTile& tile : shown.tiles) {
             const auto remove_it = hits_.remove_buttons.find(tile.id);
             if (remove_it != hits_.remove_buttons.end()) {
                 const island::ui::RectF button = remove_it->second;

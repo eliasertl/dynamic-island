@@ -31,7 +31,7 @@ enum class BarNotificationPosition {
 
 /// App settings stored in %APPDATA%\dynamic-island\settings.json.
 struct Settings {
-    int version = 2;
+    int version = 3;
     AppMode mode = AppMode::Island;
     GlassMode glass_mode = GlassMode::Off;
     std::string theme = "default";
@@ -46,6 +46,8 @@ struct Settings {
     std::map<std::string, bool> components;
     /// Options per component (for example clock format); missing values use defaults.
     std::map<std::string, std::map<std::string, std::string>> component_options;
+    /// Per-state glyph overrides: component id -> state key -> 4 or 5 hex digit codepoint.
+    std::map<std::string, std::map<std::string, std::string>> icon_overrides;
     /// Installed extension id -> enabled. An extension is off unless enabled by the user.
     std::map<std::string, bool> extensions;
     /// Revoked extension permissions: extension id -> permission -> granted (only false is

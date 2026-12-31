@@ -35,9 +35,20 @@ const ZoneEntry kZones[] = {
 // Option slugs for the same zones (Settings > Components "cities", e.g. "new-york").
 const wchar_t* kZoneSlugs[] = {L"tokyo", L"london", L"new-york",    L"berlin",
                                L"paris", L"sydney", L"los-angeles", L"utc"};
+const wchar_t* const kDays[] = {L"Sun", L"Mon", L"Tue", L"Wed", L"Thu", L"Fri", L"Sat"};
+const wchar_t* const kMonths[] = {L"Jan", L"Feb", L"Mar", L"Apr", L"May", L"Jun",
+                                  L"Jul", L"Aug", L"Sep", L"Oct", L"Nov", L"Dec"};
+
+bool option_on(const std::map<std::string, std::string>& options, const char* key, bool fallback) {
+    const auto it = options.find(key);
+    if (it == options.end() || it->second.empty()) {
+        return fallback;
+    }
+    return it->second != "off";
+}
 
 std::wstring zone_time(const std::chrono::system_clock::time_point now, const char* zone_name,
-                       bool& ok) {
+                       bool twelve_hour, bool with_date, bool& ok) {
     try {
         const std::chrono::time_zone* zone = std::chrono::locate_zone(zone_name);
         const std::chrono::zoned_time zoned{zone, now};
@@ -50,10 +61,23 @@ std::wstring zone_time(const std::chrono::system_clock::time_point now, const ch
             ok = false;
             return {};
         }
-        wchar_t buffer[16]{};
-        swprintf_s(buffer, L"%02d:%02d", utc.tm_hour, utc.tm_min);
+        wchar_t buffer[48]{};
+        if (twelve_hour) {
+            const int hour = utc.tm_hour % 12 == 0 ? 12 : utc.tm_hour % 12;
+            swprintf_s(buffer, L"%d:%02d %s", hour, utc.tm_min, utc.tm_hour < 12 ? L"AM" : L"PM");
+        } else {
+            swprintf_s(buffer, L"%02d:%02d", utc.tm_hour, utc.tm_min);
+        }
+        std::wstring text = buffer;
+        if (with_date) {
+            wchar_t date[32]{};
+            swprintf_s(date, L"%s %s %d", kDays[utc.tm_wday % 7],
+                       kMonths[(utc.tm_mon < 0 ? 0 : utc.tm_mon) % 12], utc.tm_mday);
+            text += L" ";
+            text += date;
+        }
         ok = true;
-        return buffer;
+        return text;
     } catch (...) {
         ok = false;
         return {};
@@ -99,11 +123,14 @@ void WorldClockComponent::start(ComponentServices services) {
 
 void WorldClockComponent::update() const {
     const auto now = std::chrono::system_clock::now();
+    const bool twelve =
+        services_.options.contains("format") && services_.options.at("format") == "12h";
+    const bool with_date = option_on(services_.options, "showDate", false);
     std::vector<std::wstring> parts;
     bool ok = true;
     for (const int index : zones_) {
         bool zone_ok = true;
-        parts.push_back(zone_time(now, kZones[index].zone, zone_ok));
+        parts.push_back(zone_time(now, kZones[index].zone, twelve, with_date, zone_ok));
         ok = ok && zone_ok;
     }
     failed_ = !ok || parts.empty();
@@ -143,6 +170,7 @@ Snapshot WorldClockComponent::snapshot() const {
     }
     Snapshot s;
     s.symbol = L"\uE774"; // globe
+    s.state = L"default";
     if (failed_) {
         s.value = L"World clock";
         s.detail = L"Time zone data unavailable";
@@ -151,7 +179,8 @@ Snapshot WorldClockComponent::snapshot() const {
     }
     s.value = value_;
     s.detail = detail_;
-    s.compact = std::wstring(kZones[zones_[0]].code) + L" " + value_.substr(value_.size() - 5);
+    const std::wstring& first_time = value_.substr(value_.size() >= 5 ? value_.size() - 5 : 0);
+    s.compact = std::wstring(kZones[zones_[0]].code) + L" " + first_time;
     return s;
 }
 

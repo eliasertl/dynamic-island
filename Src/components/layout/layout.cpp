@@ -131,6 +131,28 @@ Snapshot LayoutComponent::snapshot() const {
     s.value = L"Layout";
     s.detail = L"Snap active window";
     s.compact = L"Layout";
+    s.state = L"default";
+    if (const auto it = services_.options.find("glyph");
+        it != services_.options.end() && it->second.size() == 4) {
+        unsigned int code = 0;
+        bool valid = true;
+        for (const char ch : it->second) {
+            code <<= 4;
+            if (ch >= '0' && ch <= '9') {
+                code |= static_cast<unsigned int>(ch - '0');
+            } else if (ch >= 'a' && ch <= 'f') {
+                code |= static_cast<unsigned int>(ch - 'a' + 10);
+            } else if (ch >= 'A' && ch <= 'F') {
+                code |= static_cast<unsigned int>(ch - 'A' + 10);
+            } else {
+                valid = false;
+                break;
+            }
+        }
+        if (valid && code >= 0xE000 && code <= 0xF8FF) {
+            s.symbol = std::wstring(1, static_cast<wchar_t>(code));
+        }
+    }
     return s;
 }
 

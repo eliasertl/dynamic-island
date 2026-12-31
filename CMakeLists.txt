@@ -98,7 +98,9 @@ island_configure_target(island_core)
 
 # island_platform: Win32/COM wrappers on island_core.
 add_library(island_platform STATIC
+    Src/platform/win/src/audio_outputs.cpp
     Src/platform/win/src/autostart.cpp
+    Src/platform/win/src/bluetooth.cpp
     Src/platform/win/src/brightness.cpp
     Src/platform/win/src/file_watcher.cpp
     Src/platform/win/src/gfx.cpp
@@ -108,13 +110,14 @@ add_library(island_platform STATIC
     Src/platform/win/src/screen_capture.cpp
     Src/platform/win/src/single_instance.cpp
     Src/platform/win/src/system.cpp
-    Src/platform/win/src/volume.cpp)
+    Src/platform/win/src/volume.cpp
+    Src/platform/win/src/wifi.cpp)
 target_include_directories(island_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Src/platform/include")
 target_include_directories(island_platform PRIVATE "${ISLAND_CPPWINRT_INCLUDE}")
 target_link_libraries(island_platform PUBLIC
     island_core
-    advapi32 d2d1 d3d11 dcomp dwrite dxva2 dxgi dxguid gdi32 ole32 pdh psapi user32
-    winhttp winmm
+    advapi32 bthprops d2d1 d3d11 dcomp dwrite dxva2 dxgi dxguid gdi32 ole32 pdh psapi user32
+    winhttp winmm wlanapi
     PRIVATE windowsapp)
 island_configure_target(island_platform)
 
@@ -127,7 +130,7 @@ add_library(island_ui STATIC
     Src/ui/src/window.cpp)
 target_include_directories(island_ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Src/ui/include")
 target_include_directories(island_ui PRIVATE "${ISLAND_SHADER_GENERATED_DIR}")
-target_link_libraries(island_ui PUBLIC island_core island_platform)
+target_link_libraries(island_ui PUBLIC island_core island_platform dwmapi)
 island_configure_target(island_ui)
 add_custom_target(island_liquid_glass_shader
     DEPENDS "${ISLAND_SHADER_GENERATED_DIR}/liquid_glass_shader.hpp")
@@ -194,6 +197,7 @@ island_configure_target(island_bad_abi_extension)
 # island_components: built-in M2 components.
 add_library(island_components STATIC
     Src/components/battery/battery.cpp
+    Src/components/bluetooth/bluetooth.cpp
     Src/components/clock/clock.cpp
     Src/components/controlpanel/controlpanel.cpp
     Src/components/launcher/launcher.cpp
@@ -204,6 +208,7 @@ add_library(island_components STATIC
     Src/components/timers/timers.cpp
     Src/components/volume/volume.cpp
     Src/components/weather/weather.cpp
+    Src/components/wifi/wifi.cpp
     Src/components/worldclock/worldclock.cpp)
 target_include_directories(island_components PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/Src/components/include"

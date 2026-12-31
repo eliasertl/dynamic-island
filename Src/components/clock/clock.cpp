@@ -13,16 +13,33 @@ const wchar_t* const kDays[] = {L"Sun", L"Mon", L"Tue", L"Wed", L"Thu", L"Fri", 
 const wchar_t* const kMonths[] = {L"Jan", L"Feb", L"Mar", L"Apr", L"May", L"Jun",
                                   L"Jul", L"Aug", L"Sep", L"Oct", L"Nov", L"Dec"};
 
+bool option_on(const std::map<std::string, std::string>& options, const char* key, bool fallback) {
+    const auto it = options.find(key);
+    if (it == options.end() || it->second.empty()) {
+        return fallback;
+    }
+    return it->second != "off";
+}
+
 } // namespace
 
 void ClockComponent::update() const {
     SYSTEMTIME now{};
     GetLocalTime(&now);
-    wchar_t time[16]{};
-    const auto format = services_.options.find("format");
-    if (format != services_.options.end() && format->second == "12h") {
-        const unsigned hour = now.wHour % 12 == 0 ? 12 : now.wHour % 12;
-        swprintf_s(time, L"%u:%02u %s", hour, now.wMinute, now.wHour < 12 ? L"AM" : L"PM");
+    const bool twelve =
+        services_.options.contains("format") && services_.options.at("format") == "12h";
+    const bool seconds = option_on(services_.options, "showSeconds", false);
+    wchar_t time[24]{};
+    const unsigned hour = now.wHour % 12 == 0 ? 12 : now.wHour % 12;
+    if (twelve) {
+        if (seconds) {
+            swprintf_s(time, L"%u:%02u:%02u %s", hour, now.wMinute, now.wSecond,
+                       now.wHour < 12 ? L"AM" : L"PM");
+        } else {
+            swprintf_s(time, L"%u:%02u %s", hour, now.wMinute, now.wHour < 12 ? L"AM" : L"PM");
+        }
+    } else if (seconds) {
+        swprintf_s(time, L"%02u:%02u:%02u", now.wHour, now.wMinute, now.wSecond);
     } else {
         swprintf_s(time, L"%02u:%02u", now.wHour, now.wMinute);
     }
@@ -36,6 +53,9 @@ void ClockComponent::update() const {
 int ClockComponent::next_tick_ms() const {
     SYSTEMTIME now{};
     GetLocalTime(&now);
+    if (option_on(services_.options, "showSeconds", false)) {
+        return 1000 - static_cast<int>(now.wMilliseconds) + 20;
+    }
     const int remaining =
         (59 - static_cast<int>(now.wSecond)) * 1000 + (1000 - static_cast<int>(now.wMilliseconds));
     return remaining + 20;
@@ -55,8 +75,11 @@ Snapshot ClockComponent::snapshot() const {
     Snapshot s;
     s.symbol = L"\uE823"; // clock
     s.value = time_;
-    s.detail = date_;
+    if (option_on(services_.options, "showDate", true)) {
+        s.detail = date_;
+    }
     s.compact = time_;
+    s.state = L"default";
     return s;
 }
 

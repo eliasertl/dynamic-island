@@ -39,6 +39,11 @@ struct SurfaceInput {
     float island_radius = 16.0f;
     float card_radius = 12.0f;
     float panel_radius = 16.0f;
+    // Element card overrides (Wi-Fi, Bluetooth): width and height in DIPs; 0 uses the default
+    // notification/notes card sizes. card_panel uses the panel corner radius.
+    float card_width = 0.0f;
+    float card_height = 0.0f;
+    bool card_panel = false;
     // Bar thickness in DIPs (Settings > Menu bar). Defaults to kBarHeight.
     float bar_height = kBarHeight;
     // Top and bottom padding around the bar in DIPs (Settings > Menu bar). Defaults to 0.

@@ -2,6 +2,8 @@
 
 #include "island/components/component.hpp"
 
+#include "island/core/text.hpp"
+
 #include <algorithm>
 
 namespace island::components {
@@ -14,6 +16,20 @@ inline bool is_compact(const ui::RectF& rect) {
 /// Text a chip shows in compact (one line) form.
 inline std::wstring chip_label(const Snapshot& snapshot, bool compact) {
     return compact && !snapshot.compact.empty() ? snapshot.compact : snapshot.value;
+}
+
+/// Glyph for a snapshot: a per-state override when set, otherwise the snapshot's own glyph.
+inline std::wstring chip_symbol(const Snapshot& snapshot, const ViewStyle& style) {
+    if (style.icon_overrides == nullptr) {
+        return snapshot.symbol;
+    }
+    const std::string key =
+        snapshot.state.empty() ? std::string("default") : core::wide_to_utf8(snapshot.state);
+    const auto it = style.icon_overrides->find(key);
+    if (it != style.icon_overrides->end() && !it->second.empty()) {
+        return core::utf8_to_wide(it->second);
+    }
+    return snapshot.symbol;
 }
 
 /// Compact glyph size in DIPs: the row option when set, otherwise the theme default (14).
@@ -36,7 +52,8 @@ inline float chip_width(ui::Renderer& renderer, const Snapshot& snapshot, bool c
         const float pad = ui::harmonic_scaled(theme.spacing.xs, style.dpi / 96.0f);
         return std::max(24.0f, pad * 2.0f + chip_icon_size(style) + 4.0f);
     }
-    const float icon_width = compact ? chip_icon_size(style) + 4.0f : 20.0f;
+    const float icon_width =
+        (compact && style.text_only) ? 0.0f : (compact ? chip_icon_size(style) + 4.0f : 20.0f);
     const float pad = ui::harmonic_scaled(theme.spacing.xs, style.dpi / 96.0f);
     const float value_size = compact ? chip_text_size(style) : theme.typography.body_size;
     const int weight = compact ? theme.typography.weight : theme.typography.title_weight;
@@ -60,18 +77,19 @@ inline void render_chip(ui::Renderer& renderer, const ui::RectF& rect, const Vie
     const bool show_progress = snapshot.progress >= 0.0f;
     const float bottom = show_progress ? rect.bottom - 6.0f * (style.dpi / 96.0f) : rect.bottom;
 
+    const std::wstring symbol = chip_symbol(snapshot, style);
+    const core::Color ink = snapshot.dim ? colors.text_muted : colors.text;
     if (compact && style.icon_only) {
-        if (!snapshot.symbol.empty()) {
-            renderer.draw_symbol(snapshot.symbol,
-                                 ui::RectF{rect.left, rect.top, rect.right, bottom}, icon_size,
-                                 colors.text, ui::TextAlign::Center);
+        if (!symbol.empty()) {
+            renderer.draw_symbol(symbol, ui::RectF{rect.left, rect.top, rect.right, bottom},
+                                 icon_size, ink, ui::TextAlign::Center);
         }
         return;
     }
 
-    if (!snapshot.symbol.empty()) {
-        renderer.draw_symbol(snapshot.symbol, ui::RectF{x, rect.top, x + icon_width, bottom},
-                             icon_size, colors.text, ui::TextAlign::Center);
+    if (!symbol.empty() && !(compact && style.text_only)) {
+        renderer.draw_symbol(symbol, ui::RectF{x, rect.top, x + icon_width, bottom}, icon_size, ink,
+                             ui::TextAlign::Center);
     }
 
     const bool two_lines = !compact && !snapshot.detail.empty() && rect.height() >= 36.0f;

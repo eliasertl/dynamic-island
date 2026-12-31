@@ -1,5 +1,6 @@
 #include "island/ui/window.hpp"
 
+#include <dwmapi.h>
 #include <spdlog/spdlog.h>
 #include <windowsx.h>
 
@@ -19,11 +20,12 @@ constexpr int kFrameTimerMs = 15;
 
 std::unique_ptr<Window> Window::create(HINSTANCE instance, const std::wstring& class_name,
                                        const std::wstring& title, platform::GfxDevice& gfx,
-                                       std::string& error, bool resizable) {
+                                       std::string& error, bool resizable, bool native_frame) {
     auto window = std::unique_ptr<Window>(new Window());
     window->instance_ = instance;
     window->gfx_ = &gfx;
     window->resizable_ = resizable;
+    window->native_frame_ = native_frame;
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -36,8 +38,11 @@ std::unique_ptr<Window> Window::create(HINSTANCE instance, const std::wstring& c
         return nullptr;
     }
 
-    const DWORD style = WS_POPUP | (resizable ? WS_THICKFRAME : 0);
-    constexpr DWORD ex_style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+    const DWORD style =
+        native_frame ? (WS_OVERLAPPEDWINDOW) : (WS_POPUP | (resizable ? WS_THICKFRAME : 0));
+    const DWORD ex_style = native_frame
+                               ? (WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW)
+                               : (WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST);
     HWND hwnd = CreateWindowExW(ex_style, class_name.c_str(), title.c_str(), style, 0, 0, 1, 1,
                                 nullptr, nullptr, instance, window.get());
     if (hwnd == nullptr) {
@@ -72,6 +77,31 @@ void Window::set_drag_area(float height_dip, float right_reserve_dip) {
     drag_right_reserve_dip_ = right_reserve_dip;
 }
 
+void Window::set_title_bar_dark(bool dark) {
+    if (hwnd_ == nullptr || !native_frame_) {
+        return;
+    }
+    const BOOL value = dark ? TRUE : FALSE;
+    // 20 is DWMWA_USE_IMMERSIVE_DARK_MODE on current Windows 11 builds (19 on older ones).
+    if (FAILED(DwmSetWindowAttribute(hwnd_, 20, &value, sizeof(value)))) {
+        DwmSetWindowAttribute(hwnd_, 19, &value, sizeof(value));
+    }
+}
+
+void Window::window_size_for_client(int client_w, int client_h, int& out_w, int& out_h) const {
+    out_w = client_w;
+    out_h = client_h;
+    if (hwnd_ == nullptr || !native_frame_) {
+        return;
+    }
+    RECT rect{0, 0, client_w, client_h};
+    const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_STYLE));
+    const DWORD ex_style = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE));
+    AdjustWindowRectExForDpi(&rect, style, FALSE, ex_style, static_cast<UINT>(dpi_));
+    out_w = rect.right - rect.left;
+    out_h = rect.bottom - rect.top;
+}
+
 void Window::configure_surface(int width_px, int height_px, float dpi) {
     if (surface_ == nullptr || width_px <= 0 || height_px <= 0) {
         return;
@@ -92,7 +122,12 @@ void Window::show(int x, int y, int width_px, int height_px) {
     if (hwnd_ == nullptr) {
         return;
     }
-    SetWindowPos(hwnd_, HWND_TOPMOST, x, y, width_px, height_px, SWP_SHOWWINDOW);
+    if (native_frame_) {
+        SetWindowPos(hwnd_, nullptr, x, y, width_px, height_px,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    } else {
+        SetWindowPos(hwnd_, HWND_TOPMOST, x, y, width_px, height_px, SWP_SHOWWINDOW);
+    }
     request_redraw();
 }
 
@@ -227,12 +262,12 @@ LRESULT Window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         return 0;
     case WM_NCCALCSIZE:
-        if (resizable_) {
+        if (resizable_ && !native_frame_) {
             return 0; // the client area is the whole window; the edges resize it
         }
         break;
     case WM_NCHITTEST:
-        if (resizable_) {
+        if (resizable_ && !native_frame_) {
             RECT rect{};
             GetWindowRect(hwnd_, &rect);
             const int x = GET_X_LPARAM(lparam);
@@ -298,9 +333,17 @@ LRESULT Window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
                          suggested->right - suggested->left, suggested->bottom - suggested->top,
                          SWP_NOZORDER | SWP_NOACTIVATE);
         }
-        configure_surface(
-            suggested != nullptr ? suggested->right - suggested->left : surface_->width_px(),
-            suggested != nullptr ? suggested->bottom - suggested->top : surface_->height_px(), dpi);
+        if (native_frame_ && hwnd_ != nullptr) {
+            RECT client{};
+            GetClientRect(hwnd_, &client);
+            configure_surface(std::max(1L, client.right - client.left),
+                              std::max(1L, client.bottom - client.top), dpi);
+        } else {
+            configure_surface(
+                suggested != nullptr ? suggested->right - suggested->left : surface_->width_px(),
+                suggested != nullptr ? suggested->bottom - suggested->top : surface_->height_px(),
+                dpi);
+        }
         if (callbacks_.message) {
             callbacks_.message(message, wparam, lparam);
         }

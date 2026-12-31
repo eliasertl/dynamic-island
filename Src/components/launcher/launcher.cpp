@@ -13,6 +13,13 @@ void LauncherComponent::stop() {}
 Snapshot LauncherComponent::snapshot() const {
     Snapshot s;
     s.symbol = L"\uE721"; // search
+    s.state = L"default";
+    const auto it = services_.options.find("showLabel");
+    const bool show_label =
+        it == services_.options.end() || it->second.empty() || it->second != "off";
+    if (!show_label) {
+        return s;
+    }
     s.value = L"Launcher";
     s.detail = L"Search apps, files, settings and actions";
     s.compact = L"Apps";

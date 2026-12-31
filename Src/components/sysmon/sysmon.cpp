@@ -233,9 +233,12 @@ Snapshot SysmonComponent::snapshot() const {
         metrics = it->second;
     }
     auto enabled = [&](const char* name) { return metrics.find(name) != std::string::npos; };
+    const auto labels_it = services_.options.find("labels");
+    const bool labels = labels_it == services_.options.end() || labels_it->second.empty() ||
+                        labels_it->second != "off";
     std::wstring value_text;
     std::wstring compact_text;
-    auto append = [&](const wchar_t* full, const wchar_t* short_text) {
+    auto append = [&](const wchar_t* full, const std::wstring& short_text) {
         if (!value_text.empty()) {
             value_text += L"  ";
             compact_text += L"  ";
@@ -243,29 +246,56 @@ Snapshot SysmonComponent::snapshot() const {
         value_text += full;
         compact_text += short_text;
     };
+    auto short_metric = [&](const wchar_t* label, const wchar_t* bare) {
+        return labels ? std::wstring(label) : std::wstring(bare);
+    };
     wchar_t part[32]{};
     if (enabled("cpu")) {
         swprintf_s(part, L"CPU %.0f%%", cpu_percent_);
-        wchar_t short_part[32]{};
-        swprintf_s(short_part, L"C %.0f%%", cpu_percent_);
-        append(part, short_part);
+        wchar_t label[32]{};
+        wchar_t bare[32]{};
+        swprintf_s(label, L"C %.0f%%", cpu_percent_);
+        swprintf_s(bare, L"%.0f%%", cpu_percent_);
+        append(part, short_metric(label, bare));
     }
     if (enabled("ram")) {
         swprintf_s(part, L"RAM %.0f%%", ram_percent_);
-        wchar_t short_part[32]{};
-        swprintf_s(short_part, L"R %.0f%%", ram_percent_);
-        append(part, short_part);
+        wchar_t label[32]{};
+        wchar_t bare[32]{};
+        swprintf_s(label, L"R %.0f%%", ram_percent_);
+        swprintf_s(bare, L"%.0f%%", ram_percent_);
+        append(part, short_metric(label, bare));
     }
     if (enabled("gpu")) {
-        append(gpu_text, gpu_short);
+        if (gpu_ok_) {
+            wchar_t label[32]{};
+            wchar_t bare[32]{};
+            swprintf_s(label, L"G %.0f%%", gpu_percent_);
+            swprintf_s(bare, L"%.0f%%", gpu_percent_);
+            append(gpu_text, short_metric(label, bare));
+        } else {
+            append(gpu_text, short_metric(L"G n/a", L"n/a"));
+        }
     }
     if (enabled("disk")) {
-        append(disk_text, disk_text);
+        if (disk_ok_) {
+            wchar_t label[32]{};
+            wchar_t bare[32]{};
+            swprintf_s(label, L"Disk %.0f%%", disk_percent_);
+            swprintf_s(bare, L"%.0f%%", disk_percent_);
+            append(disk_text, short_metric(label, bare));
+        } else {
+            append(disk_text, short_metric(L"Disk n/a", L"n/a"));
+        }
     }
     if (enabled("net")) {
         wchar_t net_text[64]{};
+        wchar_t net_label[64]{};
+        wchar_t net_bare[64]{};
         swprintf_s(net_text, L"Net \u2193%.0f \u2191%.0f KB/s", net_down_kbps_, net_up_kbps_);
-        append(net_text, net_text);
+        swprintf_s(net_label, L"Net \u2193%.0f \u2191%.0f", net_down_kbps_, net_up_kbps_);
+        swprintf_s(net_bare, L"\u2193%.0f \u2191%.0f", net_down_kbps_, net_up_kbps_);
+        append(net_text, short_metric(net_label, net_bare));
     }
     if (value_text.empty()) {
         value_text = L"System monitor";
@@ -285,6 +315,7 @@ Snapshot SysmonComponent::snapshot() const {
     s.value = value;
     s.detail = detail;
     s.compact = compact;
+    s.state = L"default";
     return s;
 }
 
