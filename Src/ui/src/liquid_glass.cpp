@@ -139,11 +139,11 @@ public:
         // The shader samples the backdrop up to the maximum lens displacement (and the slightly
         // wider chromatic samples) outside the rim. Ask Direct2D for that margin around the
         // output rect for both inputs (blurred and sharp backdrop), otherwise the input textures
-        // are cropped to the shape and the rim samples hit the empty border.
-        const float px_per_dip = params_.edge_data[1] > 0.001f ? params_.edge_data[1] : 1.0f;
+        // are cropped to the shape and the rim samples hit the empty border. Transform rectangles
+        // and the shader's pixel offsets are in pixels, so the margin is in pixels too (not DIPs).
         const float spread =
             std::max(0.0f, params_.edge_data[2]) * (1.0f + std::max(0.0f, params_.edge_data[3]));
-        const long expansion = static_cast<long>(std::ceil(spread / px_per_dip)) + 2;
+        const long expansion = static_cast<long>(std::ceil(spread)) + 2;
         for (UINT32 i = 0; i < input_rect_count; ++i) {
             input_rects[i].left = output_rect->left - expansion;
             input_rects[i].top = output_rect->top - expansion;

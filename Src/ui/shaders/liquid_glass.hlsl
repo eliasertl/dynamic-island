@@ -91,9 +91,10 @@ float2 squircle_normal(float2 p)
 
 D2D_PS_ENTRY(main)
 {
-    // Geometry is in backdrop pixels. Sampling offsets use the opaque texel step in coord.zw, so
-    // the shader never depends on how Direct2D maps texel space.
+    // Geometry is in backdrop pixels. Each effect input has its own texel-space mapping and
+    // opaque texel step (coord.zw), so sample each input with its own D2DGetInputCoordinate(N).
     float4 coord = D2DGetInputCoordinate(0);
+    float4 sharp_coord = D2DGetInputCoordinate(1);
     float2 size = image_data.xy;
     float2 p = D2DGetScenePosition().xy;
     float to_px = max(edge_data.y, 0.001);
@@ -123,9 +124,10 @@ D2D_PS_ENTRY(main)
     // Blurred center for the frosted regular look; sharp backdrop in the bevel band so the bend
     // shows real refracted detail and fades back into frost toward the interior.
     float3 frosted = D2DSampleInput(0, coord.xy + (base_p - p) * coord.zw).rgb;
-    float3 bent = D2DSampleInput(1, coord.xy + (base_p - p) * coord.zw).rgb;
-    bent.r = D2DSampleInput(1, coord.xy + (red_p - p) * coord.zw).r;
-    bent.b = D2DSampleInput(1, coord.xy + (blue_p - p) * coord.zw).b;
+    float3 bent =
+        D2DSampleInput(1, sharp_coord.xy + (base_p - p) * sharp_coord.zw).rgb;
+    bent.r = D2DSampleInput(1, sharp_coord.xy + (red_p - p) * sharp_coord.zw).r;
+    bent.b = D2DSampleInput(1, sharp_coord.xy + (blue_p - p) * sharp_coord.zw).b;
     float3 refracted = lerp(frosted, bent, saturate(lens * 0.95));
 
     // Keep colour alive under the frosted backdrop (regular glass) with a slight saturation and
