@@ -372,6 +372,9 @@ private:
         bool* fresh = nullptr;
         bool* excluded = nullptr;
         bool visible = false;
+        // Glass stays live while the window animates (the flyout open/close scale) instead of
+        // freezing the backdrop for the duration (D-051).
+        bool live_while_animating = false;
     };
     std::vector<BackdropTarget> backdrop_targets();
     void update_backdrops_live();
@@ -456,6 +459,11 @@ private:
     void toggle_control_panel();
     void open_control_panel();
     void close_control_panel();
+    void start_control_panel_animation(float to);
+    void finish_control_panel_hide();
+    void on_control_panel_frame();
+    void sync_control_panel_animation();
+    void on_control_panel_mouse_leave();
     void layout_control_panel_window();
     void request_control_panel_redraw();
     void render_control_panel_window(island::ui::Renderer& renderer, float paint_dpi);
@@ -581,7 +589,13 @@ private:
     std::unique_ptr<island::ui::Window> control_panel_window_;
     HWND control_panel_hwnd_ = nullptr;
     bool control_panel_shown_ = false;
+    bool control_panel_closing_ = false;
     bool control_panel_focus_guard_ = false;
+    double control_panel_anim_start_ = 0.0;
+    double control_panel_anim_duration_ = 0.0;
+    float control_panel_anim_from_ = 1.0f;
+    float control_panel_anim_to_ = 1.0f;
+    float control_panel_anim_ = 1.0f;
     bool control_panel_dismissed_by_click_ = false;
     float control_panel_dpi_ = 96.0f;
     int control_panel_x_ = 0;
@@ -1368,6 +1382,7 @@ void App::refresh_presentation() {
         dark_variant_ = false;
     }
     animations_on_ = island::platform::animations_enabled();
+    control_panel_.set_animations_enabled(animations_on_);
     effective_theme_ = theme_;
     if (island::platform::high_contrast_enabled()) {
         auto system_color = [](int index) {
@@ -1601,7 +1616,7 @@ std::vector<App::BackdropTarget> App::backdrop_targets() {
         targets.push_back({control_panel_window_.get(), control_panel_hwnd_, control_panel_x_,
                            control_panel_y_, control_panel_dpi_, &control_panel_backdrop_primed_,
                            &control_panel_backdrop_fresh_, &control_panel_capture_excluded_,
-                           control_panel_shown_});
+                           control_panel_shown_, true});
     }
     return targets;
 }
@@ -1613,7 +1628,7 @@ void App::update_backdrops_live() {
     bool active_job[4] = {false, false, false, false};
     for (std::size_t i = 0; i < count; ++i) {
         const BackdropTarget& target = targets[i];
-        if (!target.visible || target.window->animating()) {
+        if (!target.visible || (target.window->animating() && !target.live_while_animating)) {
             continue;
         }
         if (!*target.excluded) {
@@ -3738,7 +3753,7 @@ void App::on_mouse_down(float x, float y) {
             return;
         }
         if (item.id == "controlpanel") {
-            if (control_panel_shown_) {
+            if (control_panel_shown_ && !control_panel_closing_) {
                 close_control_panel();
             } else if (!flyout_dismissed) {
                 // The click that dismissed the flyout must not open it again at once.
@@ -3857,6 +3872,16 @@ void App::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
                 finish_launcher_hide();
             } else {
                 request_launcher_redraw();
+            }
+        }
+        if (!animations_on_ && control_panel_window_ != nullptr &&
+            control_panel_window_->animating()) {
+            control_panel_anim_ = control_panel_anim_to_;
+            sync_control_panel_animation();
+            if (control_panel_closing_ && control_panel_anim_to_ <= 0.0f) {
+                finish_control_panel_hide();
+            } else {
+                request_control_panel_redraw();
             }
         }
         if (window_ != nullptr) {
@@ -4111,6 +4136,7 @@ void App::on_extensions_wake() {
 
 void App::on_control_panel_wake() {
     control_panel_.poll();
+    sync_control_panel_animation();
     request_control_panel_redraw();
 }
 
@@ -4223,46 +4249,50 @@ void App::layout_control_panel_window() {
     }
 }
 
-void App::open_control_panel() {
-    if (control_panel_window_ == nullptr || control_panel_hwnd_ == nullptr) {
+void App::start_control_panel_animation(float to) {
+    control_panel_anim_from_ = control_panel_anim_;
+    control_panel_anim_to_ = to;
+    if (control_panel_window_ == nullptr) {
+        control_panel_anim_ = to;
+        if (to <= 0.0f) {
+            finish_control_panel_hide();
+        }
         return;
     }
-    if (launcher_open_ || launcher_shown_) {
-        close_launcher();
+    const float distance = std::fabs(control_panel_anim_from_ - to);
+    if (distance < 0.001f || !animations_on_) {
+        control_panel_anim_ = to;
+        if (to <= 0.0f) {
+            finish_control_panel_hide();
+        } else {
+            sync_control_panel_animation();
+            request_control_panel_redraw();
+        }
+        return;
     }
-    control_panel_.reset_transient();
-    control_panel_.reload();
-    layout_control_panel_window();
-    if (settings_.glass_mode != island::core::GlassMode::Off && !control_panel_capture_excluded_) {
-        control_panel_capture_excluded_ =
-            island::platform::exclude_window_from_capture(control_panel_hwnd_);
-    }
-    control_panel_backdrop_primed_ = false;
-    control_panel_backdrop_fresh_ = false;
-    if (control_panel_window_->renderer() != nullptr) {
-        control_panel_window_->renderer()->clear_backdrop();
-    }
-    control_panel_shown_ = true;
-    control_panel_dismissed_by_click_ = false;
-    control_panel_window_->show(control_panel_x_, control_panel_y_, control_panel_width_px_,
-                                control_panel_height_px_);
-    control_panel_window_->focus();
-    control_panel_focus_guard_ = true;
-    // The flyout needs a live backdrop at once even when the timer had slowed to its 2 s check.
-    update_glass_timer(true);
+    // Open uses the theme's medium motion (clamped to a visible range); close is a short
+    // 150 ms fade back to the slot. A reversal mid-animation runs the remaining distance (D-051).
+    const float open_ms =
+        std::clamp(static_cast<float>(effective_theme_.motion.medium_ms), 160.0f, 280.0f);
+    const float full_ms = to > 0.0f ? open_ms : 150.0f;
+    control_panel_anim_duration_ = static_cast<double>(full_ms * distance) / 1000.0;
+    control_panel_anim_start_ = now_seconds();
+    sync_control_panel_animation();
     request_control_panel_redraw();
 }
 
-void App::close_control_panel() {
-    if (!control_panel_shown_) {
-        return;
-    }
-    control_panel_shown_ = false;
-    control_panel_focus_guard_ = false;
-    control_panel_.reset_transient();
+void App::finish_control_panel_hide() {
     const bool was_foreground =
         control_panel_hwnd_ != nullptr && GetForegroundWindow() == control_panel_hwnd_;
+    control_panel_shown_ = false;
+    control_panel_closing_ = false;
+    control_panel_anim_ = 0.0f;
+    control_panel_anim_to_ = 0.0f;
+    control_panel_.reset_transient();
     if (control_panel_window_ != nullptr) {
+        if (control_panel_window_->animating()) {
+            control_panel_window_->set_animating(false);
+        }
         control_panel_window_->hide();
     }
     if (was_foreground && window_ != nullptr) {
@@ -4270,8 +4300,100 @@ void App::close_control_panel() {
     }
 }
 
+void App::sync_control_panel_animation() {
+    if (control_panel_window_ == nullptr) {
+        return;
+    }
+    const bool running = control_panel_shown_ && ((control_panel_anim_ != control_panel_anim_to_) ||
+                                                  control_panel_.animating());
+    if (control_panel_window_->animating() != running) {
+        control_panel_window_->set_animating(running);
+    }
+}
+
+void App::on_control_panel_frame() {
+    if (control_panel_window_ == nullptr) {
+        return;
+    }
+    if (control_panel_anim_ != control_panel_anim_to_ || control_panel_closing_) {
+        const float progress =
+            control_panel_anim_duration_ > 0.0
+                ? static_cast<float>((now_seconds() - control_panel_anim_start_) /
+                                     control_panel_anim_duration_)
+                : 1.0f;
+        if (progress >= 1.0f) {
+            control_panel_anim_ = control_panel_anim_to_;
+        } else {
+            // Quadratic ease-out: fast start, then it settles gently into the slot.
+            const float clamped = std::max(0.0f, progress);
+            const float t = 1.0f - (1.0f - clamped) * (1.0f - clamped);
+            control_panel_anim_ =
+                control_panel_anim_from_ + (control_panel_anim_to_ - control_panel_anim_from_) * t;
+        }
+        if (control_panel_closing_ && control_panel_anim_ <= 0.0f) {
+            finish_control_panel_hide();
+            return;
+        }
+    }
+    control_panel_.tick();
+    sync_control_panel_animation();
+}
+
+void App::open_control_panel() {
+    if (control_panel_window_ == nullptr || control_panel_hwnd_ == nullptr) {
+        return;
+    }
+    if (launcher_open_ || launcher_shown_) {
+        close_launcher();
+    }
+    // A reopen during the close animation reverses from the current frame (D-051).
+    const bool reversing = control_panel_shown_ && control_panel_closing_;
+    if (!reversing) {
+        control_panel_.reset_transient();
+        control_panel_.reload();
+        layout_control_panel_window();
+        if (settings_.glass_mode != island::core::GlassMode::Off &&
+            !control_panel_capture_excluded_) {
+            control_panel_capture_excluded_ =
+                island::platform::exclude_window_from_capture(control_panel_hwnd_);
+        }
+        control_panel_backdrop_primed_ = false;
+        control_panel_backdrop_fresh_ = false;
+        if (control_panel_window_->renderer() != nullptr) {
+            control_panel_window_->renderer()->clear_backdrop();
+        }
+        control_panel_anim_ = 0.0f;
+    }
+    const bool was_shown = control_panel_shown_;
+    control_panel_shown_ = true;
+    control_panel_closing_ = false;
+    control_panel_dismissed_by_click_ = false;
+    control_panel_window_->show(control_panel_x_, control_panel_y_, control_panel_width_px_,
+                                control_panel_height_px_);
+    control_panel_window_->focus();
+    control_panel_focus_guard_ = true;
+    if (!was_shown) {
+        // The flyout needs a live backdrop at once even when the timer had slowed to its 2 s
+        // check.
+        update_glass_timer(true);
+    }
+    start_control_panel_animation(1.0f);
+    request_control_panel_redraw();
+}
+
+void App::close_control_panel() {
+    if (!control_panel_shown_ || control_panel_closing_) {
+        return;
+    }
+    control_panel_closing_ = true;
+    control_panel_focus_guard_ = false;
+    // Transient state stays for the close fade (no highlight or progress bar pop) and is cleared
+    // in finish_control_panel_hide().
+    start_control_panel_animation(0.0f);
+}
+
 void App::toggle_control_panel() {
-    if (control_panel_shown_) {
+    if (control_panel_shown_ && !control_panel_closing_) {
         close_control_panel();
     } else {
         open_control_panel();
@@ -4281,11 +4403,25 @@ void App::toggle_control_panel() {
 void App::render_control_panel_window(island::ui::Renderer& renderer, float paint_dpi) {
     (void)paint_dpi;
     control_panel_.set_dark(dark_variant_);
+    // Blur shadow, tiles and footer share one transform: scale from 0.94 to 1.0 around the top
+    // center under the Control Panel slot and fade (D-051).
+    const bool animating = control_panel_anim_ < 0.999f;
+    if (animating) {
+        const float alpha = std::clamp(control_panel_anim_, 0.0f, 1.0f);
+        const float scale = 0.94f + 0.06f * alpha;
+        renderer.push_frame_effect(scale, control_panel_.width_dip() * 0.5f, 0.0f, alpha);
+    }
     control_panel_.render(renderer, effective_theme_, dark_variant_, settings_.glass_mode,
                           control_panel_dpi_);
+    if (animating) {
+        renderer.pop_frame_effect();
+    }
 }
 
 void App::on_control_panel_key(UINT vk) {
+    if (control_panel_closing_) {
+        return;
+    }
     if (vk == VK_ESCAPE) {
         if (control_panel_.on_key(vk)) {
             return;
@@ -4297,17 +4433,42 @@ void App::on_control_panel_key(UINT vk) {
 }
 
 void App::on_control_panel_mouse_down(float x, float y) {
+    if (control_panel_closing_) {
+        return;
+    }
     control_panel_.on_mouse_down(x, y);
+    sync_control_panel_animation();
     request_control_panel_redraw();
 }
 
 void App::on_control_panel_mouse_move(float x, float y) {
-    control_panel_.on_mouse_move(x, y);
-    request_control_panel_redraw();
+    if (control_panel_closing_) {
+        return;
+    }
+    const bool changed = control_panel_.on_mouse_move(x, y);
+    sync_control_panel_animation();
+    if (changed) {
+        request_control_panel_redraw();
+    }
+}
+
+void App::on_control_panel_mouse_leave() {
+    if (control_panel_closing_) {
+        return;
+    }
+    const bool changed = control_panel_.on_mouse_leave();
+    sync_control_panel_animation();
+    if (changed) {
+        request_control_panel_redraw();
+    }
 }
 
 void App::on_control_panel_mouse_up(float x, float y) {
+    if (control_panel_closing_) {
+        return;
+    }
     control_panel_.on_mouse_up(x, y);
+    sync_control_panel_animation();
     request_control_panel_redraw();
 }
 
@@ -4425,8 +4586,10 @@ void App::on_settings_mouse_down(float x, float y) {
 }
 
 void App::on_settings_mouse_move(float x, float y) {
-    settings_ui_.on_mouse_move(x, y);
-    request_settings_redraw();
+    // Plain hover does nothing in Settings; only sliders and drags need a repaint.
+    if (settings_ui_.on_mouse_move(x, y)) {
+        request_settings_redraw();
+    }
 }
 
 void App::on_settings_mouse_up(float x, float y) {
@@ -5513,6 +5676,8 @@ void App::init_m4() {
         callbacks.mouse_down = [this](float x, float y) { on_control_panel_mouse_down(x, y); };
         callbacks.mouse_move = [this](float x, float y) { on_control_panel_mouse_move(x, y); };
         callbacks.mouse_up = [this](float x, float y) { on_control_panel_mouse_up(x, y); };
+        callbacks.mouse_leave = [this] { on_control_panel_mouse_leave(); };
+        callbacks.tick = [this] { on_control_panel_frame(); };
         callbacks.focus_lost = [this] { on_control_panel_focus_lost(); };
         callbacks.close_requested = [this] { close_control_panel(); };
         control_panel_window_->set_callbacks(std::move(callbacks));

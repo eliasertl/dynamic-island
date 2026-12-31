@@ -21,10 +21,11 @@ public:
         std::function<void(Renderer&, float dpi)> paint;
         std::function<void(UINT vk)> key_down;
         std::function<void(wchar_t ch)> character;
-        std::function<void(float x, float y)> mouse_down;               // DIPs
-        std::function<void(float x, float y)> mouse_move;               // DIPs
-        std::function<void(float x, float y)> mouse_up;                 // DIPs
-        std::function<void(float x, float y)> right_click;              // DIPs
+        std::function<void(float x, float y)> mouse_down;  // DIPs
+        std::function<void(float x, float y)> mouse_move;  // DIPs, also without a button
+        std::function<void()> mouse_leave;                 // pointer left the window
+        std::function<void(float x, float y)> mouse_up;    // DIPs
+        std::function<void(float x, float y)> right_click; // DIPs
         std::function<void(float delta, float x, float y)> mouse_wheel; // wheel notches, DIPs
         std::function<void()> focus_lost;
         /// Called on WM_CLOSE instead of destroying the window (Settings hides on close).

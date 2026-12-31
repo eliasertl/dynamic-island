@@ -7,11 +7,17 @@
 #include "island/ui/renderer.hpp"
 
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -79,9 +85,9 @@ public:
     /// Reload layouts\controlpanel.json and widget states. Called when the flyout opens and on
     /// settings or file changes.
     void reload();
-    /// Start reading radios and Focus state on a worker thread; wake() is called when done.
+    /// Queue a worker read of radios, SSID, Focus and Nearby Sharing; wake() is called when done.
     void refresh_states();
-    /// Join finished worker results on the UI thread.
+    /// Apply finished worker results on the UI thread. Never waits for the worker.
     void poll();
     /// Signal from extension runtimes: repaint.
     void mark_dirty() {
@@ -90,6 +96,14 @@ public:
     /// Pull fresh media state (title, artist, artwork) without reloading the layout.
     void refresh_media();
 
+    /// Step the hover and press animations; returns true while any of them still runs.
+    bool tick();
+    bool animating() const {
+        return animating_;
+    }
+    /// Windows "show animations": when off, hover and press states switch at once.
+    void set_animations_enabled(bool enabled);
+
     const shell::ControlPanelLayout& layout() const {
         return layout_;
     }
@@ -97,7 +111,8 @@ public:
         return edit_mode_;
     }
     void set_edit_mode(bool edit);
-    /// Close transient state (edit mode, drags, focus) when the flyout hides.
+    /// Close transient state (edit mode, drags, focus, hover and press animations) when the
+    /// flyout hides.
     void reset_transient();
 
     float width_dip() const;
@@ -107,7 +122,9 @@ public:
     void render(ui::Renderer& renderer, const core::Theme& theme, bool dark, core::GlassMode glass,
                 float dpi);
     void on_mouse_down(float x, float y);
-    void on_mouse_move(float x, float y);
+    /// Returns true when a hover, press or slider state changed and a repaint is needed.
+    bool on_mouse_move(float x, float y);
+    bool on_mouse_leave();
     void on_mouse_up(float x, float y);
     /// Keyboard: Esc leaves edit mode; arrows/Tab move the tile focus; Enter or Space activates
     /// the focused tile; Delete removes it and R resizes it in edit mode.
@@ -119,7 +136,36 @@ public:
     }
 
 private:
-    struct WorkerState;
+    struct Motion {
+        float value = 0.0f;
+        float target = 0.0f;
+    };
+    struct WorkerResult {
+        enum class Kind {
+            Refresh,
+            Radio,
+            Focus,
+            Nearby,
+            Ssid,
+            Action,
+        };
+        Kind kind = Kind::Refresh;
+        std::uint64_t seq = 0;       // radio sequence for Radio/Ssid, focus sequence for Focus
+        std::uint64_t focus_seq = 0; // Refresh: focus sequence when the job was queued
+        int attempt = 0;             // Ssid: retry number (1-based)
+        std::string error;
+        bool have_radios = false;
+        platform::RadioStates radios;
+        std::wstring ssid;
+        bool have_focus = false;
+        platform::ToggleState focus;
+        bool have_nearby = false;
+        platform::ToggleState nearby;
+    };
+    struct DelayedJob {
+        std::chrono::steady_clock::time_point due;
+        std::function<void()> job;
+    };
     struct Hits {
         island::ui::RectF panel;
         island::ui::RectF footer_button;
@@ -137,11 +183,16 @@ private:
 
     bool is_extension_id(const std::string& id) const;
     bool is_builtin(const std::string& id) const;
-    void run_job(std::function<void(std::shared_ptr<WorkerState>)> job);
+    void start_worker();
+    void enqueue_job(std::function<void()> job, bool urgent);
+    void enqueue_job_delayed(std::function<void()> job, std::chrono::milliseconds delay);
+    void push_result(WorkerResult result);
     void toggle_radio(const std::string& id);
     void load_layout();
-    void save_layout();
     void refresh_media_and_media_volume();
+    void refresh_nearby();
+    void maybe_schedule_ssid_retry();
+    void schedule_ssid_retry(int attempt);
     void toggle_widget(const std::string& id, const island::ui::RectF& rect);
     void open_snap_layouts();
     void activate_focused();
@@ -153,6 +204,21 @@ private:
     island::ui::RectF slider_track_rect(const std::string& id, const island::ui::RectF& rect) const;
     bool apply_slider(const std::string& id, const island::ui::RectF& rect, float x);
 
+    // Pointer elements and hover/press animation (D-051).
+    static std::string tile_key(const std::string& id);
+    static std::string ctl_key(const std::string& name);
+    std::string tile_at(float x, float y) const;
+    std::string control_at(float x, float y) const;
+    std::string element_at(float x, float y) const;
+    bool set_target(std::map<std::string, Motion>& motions, const std::string& key, float target);
+    bool update_hover_targets(const std::string& tile, const std::string& control);
+    void advance_motions();
+    void update_animating();
+    float hover_value(const std::string& key) const;
+    float press_value(const std::string& key) const;
+    void clear_motions();
+    void perform_element(const std::string& key);
+
     void render_tile(island::ui::Renderer& renderer, const shell::ControlPanelTile& tile,
                      const island::ui::RectF& rect, const core::Theme& theme,
                      const core::ColorSet& colors, float exponent, bool focused);
@@ -160,17 +226,17 @@ private:
                        const core::Theme& theme, const core::ColorSet& colors, float exponent,
                        const std::wstring& symbol, const std::wstring& title,
                        const std::wstring& value, bool on, bool available, int tile_w, int tile_h,
-                       bool pending, bool hovered, bool pressed);
+                       bool pending, float hover, float press);
     void render_slider(island::ui::Renderer& renderer, const shell::ControlPanelTile& tile,
                        const island::ui::RectF& rect, const core::Theme& theme,
-                       const core::ColorSet& colors, float exponent, bool is_sound, bool hovered);
+                       const core::ColorSet& colors, float exponent, bool is_sound, float hover);
     void render_media(island::ui::Renderer& renderer, const island::ui::RectF& rect,
                       const core::Theme& theme, const core::ColorSet& colors, float exponent,
-                      bool hovered);
+                      float hover);
     void render_round(island::ui::Renderer& renderer, const island::ui::RectF& rect,
                       const core::Theme& theme, const core::ColorSet& colors, float exponent,
-                      const std::wstring& symbol, bool dim, bool error, bool selected, bool hovered,
-                      bool pressed);
+                      const std::wstring& symbol, bool dim, bool error, bool selected, float hover,
+                      float press);
     ControlPanelHost host_;
     bool dark_ = false;
     bool dirty_ = true;
@@ -189,7 +255,7 @@ private:
     std::shared_ptr<const std::vector<std::uint8_t>> artwork_source_;
     std::vector<std::uint8_t> artwork_pixels_;
     bool artwork_valid_ = false;
-    std::string pending_; // tile waiting on a worker action (progress indicator)
+    std::set<std::string> pending_; // tiles waiting on a worker action (slim progress bar)
 
     std::string drag_tile_;
     bool dragging_ = false;
@@ -198,15 +264,33 @@ private:
     std::string slider_drag_;
 
     std::string hover_tile_;
-    std::string pressed_tile_;
-    float hover_x_ = -1000.0f;
-    float hover_y_ = -1000.0f;
+    std::string hover_control_;
+    std::string press_target_;
+    std::map<std::string, Motion> hover_motions_;
+    std::map<std::string, Motion> press_motions_;
+    bool animating_ = false;
+    bool animations_enabled_ = true;
+    std::chrono::steady_clock::time_point last_motion_step_{};
+
     std::string focus_tile_;
     bool keyboard_mode_ = false;
     std::wstring last_error_;
 
-    std::shared_ptr<WorkerState> worker_;
+    // One persistent worker thread runs radio/Focus/shell work; the UI thread never joins it.
+    std::mutex worker_mutex_;
+    std::condition_variable worker_cv_;
+    std::deque<std::function<void()>> worker_urgent_;
+    std::deque<std::function<void()>> worker_jobs_;
+    std::deque<DelayedJob> worker_delayed_;
+    bool ssid_retry_active_ = false;
+    bool worker_started_ = false;
+    bool worker_stop_ = false;
     std::thread worker_thread_;
+    std::mutex results_mutex_;
+    std::vector<WorkerResult> results_;
+    std::atomic<std::uint64_t> radio_seq_{0};
+    std::atomic<std::uint64_t> focus_seq_{0};
+
     Hits hits_{};
 };
 

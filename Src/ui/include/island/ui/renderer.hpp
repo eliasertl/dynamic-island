@@ -9,11 +9,14 @@
 #include "island/ui/shapes.hpp"
 
 #include <d2d1_1.h>
+#include <d2d1helper.h>
 #include <dwrite.h>
 
 #include <map>
 #include <string>
 #include <tuple>
+#include <utility>
+#include <vector>
 
 namespace island::ui {
 
@@ -44,6 +47,11 @@ public:
     /// Push before drawing and pop after drawing, before the frame ends.
     void push_frame_effect(float scale, float center_x, float center_y, float opacity);
     void pop_frame_effect();
+    /// Scale subsequent drawing around a DIPs point (press feedback on a tile or button).
+    /// Pair every call with pop_transform(). Nested inside push_frame_effect() it keeps the
+    /// frame transform.
+    void push_scale(float scale, float center_x, float center_y);
+    void pop_transform();
 
     void fill_squircle(const RectF& rect, float radius, float exponent, const core::Color& color);
     void draw_squircle_glass(const RectF& rect, float radius, float exponent,
@@ -66,6 +74,10 @@ public:
     /// Draw an icon glyph from Segoe Fluent Icons (falls back to Segoe MDL2 Assets).
     void draw_symbol(const std::wstring& glyph, const RectF& layout_rect, float size,
                      const core::Color& color, TextAlign align = TextAlign::Center);
+    /// Draw an icon glyph centered by its visible shape (ink bounds) inside layout_rect, so
+    /// the empty space looks the same on the left, right, top and bottom (D-051).
+    void draw_symbol_centered(const std::wstring& glyph, const RectF& layout_rect, float size,
+                              const core::Color& color);
     /// Draw a premultiplied BGRA icon (from `island::launcher::IconImage`) scaled into
     /// dest_rect. The bitmap is cached by key until the cache is cleared.
     void draw_icon(const std::wstring& key, const uint8_t* bgra, int width, int height,
@@ -86,6 +98,9 @@ private:
     IDWriteTextLayout* get_text_layout(const std::wstring& text, const RectF& layout_rect,
                                        float size, int weight, TextAlign align,
                                        const std::wstring& family, bool wrap = false);
+    /// Offset from a centered symbol box's corner to the same box shifted so the visible glyph
+    /// ink is centered. Cached per glyph and size; returns false when the glyph has no outline.
+    bool symbol_ink_offset(const std::wstring& glyph, float size, float& dx, float& dy);
     ID2D1Effect* ensure_liquid_effect();
     ID2D1LinearGradientBrush* ensure_blur_shadow_mask(bool horizontal, float start, float end,
                                                       float fraction);
@@ -109,6 +124,8 @@ private:
     bool liquid_shader_failed_ = false;
     bool liquid_params_valid_ = false;
     bool frame_effect_active_ = false;
+    std::vector<D2D1::Matrix3x2F> transform_stack_;
+    std::map<std::pair<std::wstring, int>, std::pair<float, float>> symbol_offset_cache_;
     int clip_depth_ = 0;
     LiquidGlassParams liquid_params_{};
     std::wstring font_family_ = L"Segoe UI Variable Text";

@@ -347,13 +347,25 @@ LRESULT Window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case WM_MOUSEMOVE: {
-        if ((wparam & MK_LBUTTON) != 0 && callbacks_.mouse_move != nullptr) {
+        // Track the leave so hover feedback clears when the pointer exits the window. Hover
+        // moves go to the callback even without a pressed button (D-051).
+        if (callbacks_.mouse_move != nullptr) {
+            TRACKMOUSEEVENT track{};
+            track.cbSize = sizeof(track);
+            track.dwFlags = TME_LEAVE;
+            track.hwndTrack = hwnd_;
+            TrackMouseEvent(&track);
             const float scale = 96.0f / std::max(1.0f, dpi_);
             callbacks_.mouse_move(static_cast<float>(GET_X_LPARAM(lparam)) * scale,
                                   static_cast<float>(GET_Y_LPARAM(lparam)) * scale);
         }
         return 0;
     }
+    case WM_MOUSELEAVE:
+        if (callbacks_.mouse_leave) {
+            callbacks_.mouse_leave();
+        }
+        return 0;
     case WM_LBUTTONUP: {
         ReleaseCapture();
         const float scale = 96.0f / std::max(1.0f, dpi_);

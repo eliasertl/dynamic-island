@@ -178,7 +178,8 @@ public:
     void render(island::ui::Renderer& renderer, float width, float height,
                 const island::core::Theme& theme, bool dark, float dpi, const SettingsData& data);
     void on_mouse_down(float x, float y);
-    void on_mouse_move(float x, float y);
+    /// Returns true when a slider, drag or drop indicator changed and a repaint is needed.
+    bool on_mouse_move(float x, float y);
     void on_mouse_up(float x, float y);
     void on_wheel(float delta, float x, float y);
     /// Returns true when the key was consumed. Esc cancels an edit field first.

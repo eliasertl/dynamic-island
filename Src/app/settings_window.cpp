@@ -1679,20 +1679,20 @@ void SettingsWindow::on_mouse_down(float x, float y) {
     }
 }
 
-void SettingsWindow::on_mouse_move(float x, float y) {
+bool SettingsWindow::on_mouse_move(float x, float y) {
     if (!slider_drag_.empty()) {
         apply_slider_value(slider_drag_, x);
-        return;
+        return true;
     }
     if (drag_slot_.empty()) {
-        return;
+        return false;
     }
     if (!drag_moved_ &&
         (std::fabs(x - drag_start_.x) > 4.0f || std::fabs(y - drag_start_.y) > 4.0f)) {
         drag_moved_ = true;
     }
     if (!drag_moved_) {
-        return;
+        return false;
     }
     const bool in_content = rect_contains(preview_content_.inset(-6.0f), x, y);
     if (drag_from_hidden_) {
@@ -1703,8 +1703,9 @@ void SettingsWindow::on_mouse_move(float x, float y) {
             }
             drag_slot_.clear();
             drop_indicator_x_ = -1.0f;
+            return true;
         }
-        return;
+        return false;
     }
     // Pull the element out of the strip (well above or below it) to hide it.
     const float out_margin = 14.0f;
@@ -1717,8 +1718,9 @@ void SettingsWindow::on_mouse_move(float x, float y) {
             if (actions_.preview_set_hidden) {
                 actions_.preview_set_hidden(id, true);
             }
+            return true;
         }
-        return;
+        return false;
     }
     // Reorder: find the closest other element to the pointer.
     const std::string moving = drag_slot_;
@@ -1752,6 +1754,7 @@ void SettingsWindow::on_mouse_move(float x, float y) {
     if (actions_.request_redraw) {
         actions_.request_redraw();
     }
+    return true;
 }
 
 void SettingsWindow::on_mouse_up(float x, float y) {

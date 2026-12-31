@@ -38,6 +38,10 @@ constexpr float kChipSize = 40.0f;
 constexpr float kChipGlyph = 28.0f;
 constexpr float kRoundGlyph = 32.0f;
 constexpr int kArtworkPixels = 128;
+// Wi-Fi turned on shows `On` until the network name arrives; after a toggle the SSID is re-read
+// a few times while Windows connects (D-051).
+constexpr int kSsidRetryMax = 6;
+constexpr int kSsidRetryStepMs = 400;
 constexpr float kFooterButtonHeight = 28.0f;
 constexpr float kFooterGap = 8.0f;
 constexpr float kFooterSettingsWidth = 88.0f;
@@ -93,7 +97,8 @@ std::wstring to_wide(std::string_view text) {
 }
 
 bool contains(const island::ui::RectF& rect, float x, float y) {
-    return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    return rect.width() > 0.0f && rect.height() > 0.0f && x >= rect.left && x <= rect.right &&
+           y >= rect.top && y <= rect.bottom;
 }
 
 island::core::Color with_alpha(island::core::Color color, float alpha) {
@@ -182,19 +187,52 @@ float tile_exponent(int w, int h, float exponent) {
     return tile_is_round(w, h) ? 2.0f : exponent;
 }
 
-/// Inactive module surface: glass in Blur and Liquid modes, flat neutral otherwise. Hover and
-/// press add a light ink overlay on glass.
-island::core::Color hover_overlay(bool dark, bool pressed) {
-    return dark ? white(pressed ? 0.16f : 0.10f) : black(pressed ? 0.12f : 0.06f);
+/// Light ink overlay on glass and flat surfaces: white in the dark theme, black in the light
+/// theme. Hover fades in a soft shade (0.10 / 0.06), press adds a little more (D-051).
+island::core::Color overlay_ink(bool dark, float alpha) {
+    return dark ? white(alpha) : black(alpha);
+}
+float hover_base_alpha(bool dark) {
+    return dark ? 0.10f : 0.06f;
+}
+/// Hover and press shade of an inactive glass tile as one alpha value (0 when neither runs).
+float glass_feedback_alpha(bool dark, float hover, float press) {
+    return std::clamp(hover_base_alpha(dark) * hover + 0.06f * press, 0.0f, 1.0f);
 }
 void draw_glass_tile(island::ui::Renderer& renderer, const island::ui::RectF& rect, float radius,
                      float exponent, const island::core::Theme& theme, bool dark,
-                     core::GlassMode glass, bool hovered, bool pressed) {
+                     core::GlassMode glass, float hover, float press) {
     renderer.draw_squircle_glass(rect, radius, exponent, theme, dark, glass);
-    if (hovered || pressed) {
-        renderer.fill_squircle(rect, radius, exponent, hover_overlay(dark, pressed));
+    const float alpha = glass_feedback_alpha(dark, hover, press);
+    if (alpha > 0.002f) {
+        renderer.fill_squircle(rect, radius, exponent, overlay_ink(dark, alpha));
     }
 }
+
+/// Press feedback scales an element down to about 0.96 around its center (D-051).
+float pressed_scale(float press) {
+    return 1.0f - 0.04f * std::clamp(press, 0.0f, 1.0f);
+}
+/// Applies the press scale for one scope and restores the previous transform on destruction.
+struct PressScale {
+    PressScale(island::ui::Renderer& renderer, float press, float center_x, float center_y)
+        : renderer_(&renderer), active_(press > 0.001f) {
+        if (active_) {
+            renderer_->push_scale(pressed_scale(press), center_x, center_y);
+        }
+    }
+    ~PressScale() {
+        if (active_) {
+            renderer_->pop_transform();
+        }
+    }
+    PressScale(const PressScale&) = delete;
+    PressScale& operator=(const PressScale&) = delete;
+
+private:
+    island::ui::Renderer* renderer_;
+    bool active_;
+};
 
 std::array<island::ui::RectF, 3> media_button_rects(const island::ui::RectF& rect) {
     // Plain glyph-only transport row at the bottom of the 2x2 tile (D-047).
@@ -295,27 +333,14 @@ bool decode_artwork_cover(const std::vector<std::uint8_t>& bytes, int target,
 
 } // namespace
 
-struct ControlPanel::WorkerState {
-    std::mutex mutex;
-    bool cancelled = false;
-    bool applied = false;
-    bool have_radios = false;
-    platform::RadioStates radios;
-    std::wstring ssid;
-    bool have_focus = false;
-    platform::ToggleState focus;
-    bool have_nearby = false;
-    platform::ToggleState nearby;
-    std::string failure;
-};
-
 ControlPanel::ControlPanel() = default;
 
 ControlPanel::~ControlPanel() {
-    if (worker_ != nullptr) {
-        std::lock_guard<std::mutex> lock(worker_->mutex);
-        worker_->cancelled = true;
+    {
+        std::lock_guard<std::mutex> lock(worker_mutex_);
+        worker_stop_ = true;
     }
+    worker_cv_.notify_all();
     if (worker_thread_.joinable()) {
         worker_thread_.join();
     }
@@ -325,6 +350,84 @@ void ControlPanel::init(ControlPanelHost host) {
     host_ = std::move(host);
     load_layout();
     refresh_media_and_media_volume();
+    last_motion_step_ = std::chrono::steady_clock::now();
+}
+
+void ControlPanel::start_worker() {
+    if (worker_started_) {
+        return;
+    }
+    worker_started_ = true;
+    worker_thread_ = std::thread([this] {
+        for (;;) {
+            std::function<void()> job;
+            {
+                std::unique_lock<std::mutex> lock(worker_mutex_);
+                for (;;) {
+                    if (worker_stop_) {
+                        return;
+                    }
+                    // Delayed jobs (SSID retries) join the normal queue when they are due.
+                    const auto now = std::chrono::steady_clock::now();
+                    while (!worker_delayed_.empty() && worker_delayed_.front().due <= now) {
+                        worker_jobs_.push_back(std::move(worker_delayed_.front().job));
+                        worker_delayed_.pop_front();
+                    }
+                    if (!worker_urgent_.empty() || !worker_jobs_.empty()) {
+                        break;
+                    }
+                    if (worker_delayed_.empty()) {
+                        worker_cv_.wait(lock);
+                    } else {
+                        worker_cv_.wait_until(lock, worker_delayed_.front().due);
+                    }
+                }
+                // Toggle jobs jump ahead of state refreshes, so a click reaches Windows at once
+                // even while a slow refresh is still in flight.
+                std::deque<std::function<void()>>& queue =
+                    !worker_urgent_.empty() ? worker_urgent_ : worker_jobs_;
+                job = std::move(queue.front());
+                queue.pop_front();
+            }
+            if (job) {
+                job();
+            }
+        }
+    });
+}
+
+void ControlPanel::enqueue_job(std::function<void()> job, bool urgent) {
+    start_worker();
+    {
+        std::lock_guard<std::mutex> lock(worker_mutex_);
+        if (worker_stop_) {
+            return;
+        }
+        (urgent ? worker_urgent_ : worker_jobs_).push_back(std::move(job));
+    }
+    worker_cv_.notify_one();
+}
+
+void ControlPanel::enqueue_job_delayed(std::function<void()> job, std::chrono::milliseconds delay) {
+    start_worker();
+    {
+        std::lock_guard<std::mutex> lock(worker_mutex_);
+        if (worker_stop_) {
+            return;
+        }
+        const DelayedJob delayed{std::chrono::steady_clock::now() + delay, std::move(job)};
+        auto it = worker_delayed_.begin();
+        while (it != worker_delayed_.end() && it->due <= delayed.due) {
+            ++it;
+        }
+        worker_delayed_.insert(it, delayed);
+    }
+    worker_cv_.notify_one();
+}
+
+void ControlPanel::push_result(WorkerResult result) {
+    std::lock_guard<std::mutex> lock(results_mutex_);
+    results_.push_back(std::move(result));
 }
 
 shell::DesktopGrid ControlPanel::grid() const {
@@ -445,7 +548,8 @@ void ControlPanel::set_edit_mode(bool edit) {
     }
     dragging_ = false;
     drag_tile_.clear();
-    pressed_tile_.clear();
+    press_target_.clear();
+    clear_motions();
     edit_mode_ = edit;
     keyboard_mode_ = false;
     focus_tile_.clear();
@@ -470,7 +574,6 @@ void ControlPanel::refresh_media_and_media_volume() {
         volume_muted_ = volume.muted;
     }
     brightness_available_ = platform::get_brightness(brightness_) && brightness_ >= 0;
-    nearby_ = platform::get_nearby_sharing();
 }
 
 void ControlPanel::refresh_media() {
@@ -480,74 +583,172 @@ void ControlPanel::refresh_media() {
     dirty_ = true;
 }
 
-void ControlPanel::run_job(std::function<void(std::shared_ptr<WorkerState>)> job) {
-    if (worker_thread_.joinable()) {
-        worker_thread_.join();
-    }
-    auto state = std::make_shared<WorkerState>();
-    worker_ = state;
-    auto wake = host_.wake;
-    worker_thread_ = std::thread([state, wake, job = std::move(job)] {
-        job(state);
-        if (wake) {
-            wake();
-        }
-    });
+void ControlPanel::refresh_states() {
+    const std::uint64_t rseq = radio_seq_.load();
+    const std::uint64_t fseq = focus_seq_.load();
+    enqueue_job(
+        [this, rseq, fseq] {
+            // Stop early when a toggle started meanwhile, so that toggle job runs next instead
+            // of waiting for the remaining slow reads.
+            const auto stale = [this, rseq, fseq] {
+                return radio_seq_.load() != rseq || focus_seq_.load() != fseq;
+            };
+            WorkerResult result;
+            result.kind = WorkerResult::Kind::Refresh;
+            result.seq = rseq;
+            result.focus_seq = fseq;
+            result.radios = platform::get_radio_states();
+            if (stale()) {
+                return;
+            }
+            result.ssid = result.radios.wifi.on ? platform::get_wifi_ssid() : std::wstring();
+            if (stale()) {
+                return;
+            }
+            result.have_radios = true;
+            result.focus = platform::get_focus();
+            if (stale()) {
+                return;
+            }
+            result.have_focus = true;
+            result.nearby = platform::get_nearby_sharing();
+            result.have_nearby = true;
+            push_result(std::move(result));
+            if (host_.wake) {
+                host_.wake();
+            }
+        },
+        false);
 }
 
-void ControlPanel::refresh_states() {
-    run_job([](std::shared_ptr<WorkerState> state) {
-        const platform::RadioStates radios = platform::get_radio_states();
-        const std::wstring ssid = radios.wifi.on ? platform::get_wifi_ssid() : std::wstring();
-        const platform::ToggleState focus = platform::get_focus();
-        const platform::ToggleState nearby = platform::get_nearby_sharing();
-        std::lock_guard<std::mutex> lock(state->mutex);
-        if (state->cancelled) {
-            return;
-        }
-        state->radios = radios;
-        state->ssid = ssid;
-        state->have_radios = true;
-        state->focus = focus;
-        state->have_focus = true;
-        state->nearby = nearby;
-        state->have_nearby = true;
-    });
+void ControlPanel::refresh_nearby() {
+    enqueue_job(
+        [this] {
+            WorkerResult result;
+            result.kind = WorkerResult::Kind::Nearby;
+            result.nearby = platform::get_nearby_sharing();
+            result.have_nearby = true;
+            push_result(std::move(result));
+            if (host_.wake) {
+                host_.wake();
+            }
+        },
+        false);
+}
+
+void ControlPanel::maybe_schedule_ssid_retry() {
+    if (wifi_.on && wifi_ssid_.empty() && !ssid_retry_active_) {
+        schedule_ssid_retry(1);
+    }
+}
+
+void ControlPanel::schedule_ssid_retry(int attempt) {
+    ssid_retry_active_ = true;
+    const std::uint64_t seq = radio_seq_.load();
+    enqueue_job_delayed(
+        [this, attempt, seq] {
+            WorkerResult result;
+            result.kind = WorkerResult::Kind::Ssid;
+            result.seq = seq;
+            result.attempt = attempt;
+            result.ssid = platform::get_wifi_ssid();
+            push_result(std::move(result));
+            if (host_.wake) {
+                host_.wake();
+            }
+        },
+        std::chrono::milliseconds(kSsidRetryStepMs * attempt));
 }
 
 void ControlPanel::poll() {
-    if (worker_thread_.joinable()) {
-        worker_thread_.join();
+    std::vector<WorkerResult> results;
+    {
+        std::lock_guard<std::mutex> lock(results_mutex_);
+        results.swap(results_);
     }
-    if (worker_ == nullptr) {
+    if (results.empty()) {
         return;
     }
-    std::lock_guard<std::mutex> lock(worker_->mutex);
-    if (worker_->cancelled || worker_->applied) {
-        return;
-    }
-    worker_->applied = true;
-    if (worker_->have_radios) {
-        wifi_ = worker_->radios.wifi;
-        bluetooth_ = worker_->radios.bluetooth;
-        wifi_ssid_ = worker_->ssid;
-        if (!wifi_.available) {
-            wifi_.detail = L"Unavailable";
+    for (WorkerResult& result : results) {
+        switch (result.kind) {
+        case WorkerResult::Kind::Refresh:
+            if (result.have_radios && result.seq == radio_seq_.load()) {
+                wifi_ = result.radios.wifi;
+                bluetooth_ = result.radios.bluetooth;
+                wifi_ssid_ = result.ssid;
+                if (!wifi_.available) {
+                    wifi_.detail = L"Unavailable";
+                }
+                maybe_schedule_ssid_retry();
+            }
+            if (result.have_focus && result.focus_seq == focus_seq_.load()) {
+                focus_ = result.focus;
+                if (!focus_.available) {
+                    focus_.detail = L"Unavailable";
+                }
+            }
+            if (result.have_nearby) {
+                nearby_ = result.nearby;
+            }
+            break;
+        case WorkerResult::Kind::Radio:
+            // A newer radio toggle owns the tiles now; only its result is applied.
+            if (result.seq == radio_seq_.load() && result.have_radios) {
+                wifi_ = result.radios.wifi;
+                bluetooth_ = result.radios.bluetooth;
+                wifi_ssid_ = result.ssid;
+                if (!wifi_.available) {
+                    wifi_.detail = L"Unavailable";
+                }
+                pending_.erase("wifi");
+                pending_.erase("bluetooth");
+                if (!result.error.empty()) {
+                    show_error(to_wide(result.error));
+                }
+                maybe_schedule_ssid_retry();
+            }
+            break;
+        case WorkerResult::Kind::Ssid:
+            // A newer radio toggle owns the tiles and starts its own retry chain.
+            if (result.seq != radio_seq_.load()) {
+                break;
+            }
+            ssid_retry_active_ = false;
+            if (!result.ssid.empty()) {
+                if (wifi_.on) {
+                    wifi_ssid_ = result.ssid;
+                    dirty_ = true;
+                }
+            } else if (wifi_.on && result.attempt < kSsidRetryMax) {
+                schedule_ssid_retry(result.attempt + 1);
+            }
+            break;
+        case WorkerResult::Kind::Focus:
+            if (result.seq == focus_seq_.load()) {
+                if (result.have_focus) {
+                    focus_ = result.focus;
+                    if (!focus_.available) {
+                        focus_.detail = L"Unavailable";
+                    }
+                }
+                pending_.erase("focus");
+                if (!result.error.empty()) {
+                    show_error(to_wide(result.error));
+                }
+            }
+            break;
+        case WorkerResult::Kind::Nearby:
+            if (result.have_nearby) {
+                nearby_ = result.nearby;
+            }
+            break;
+        case WorkerResult::Kind::Action:
+            if (!result.error.empty()) {
+                show_error(to_wide(result.error));
+            }
+            break;
         }
     }
-    if (worker_->have_focus) {
-        focus_ = worker_->focus;
-        if (!focus_.available) {
-            focus_.detail = L"Unavailable";
-        }
-    }
-    if (worker_->have_nearby) {
-        nearby_ = worker_->nearby;
-    }
-    if (!worker_->failure.empty()) {
-        show_error(to_wide(worker_->failure));
-    }
-    pending_.clear();
     dirty_ = true;
 }
 
@@ -556,8 +757,8 @@ void ControlPanel::reset_transient() {
     dragging_ = false;
     drag_tile_.clear();
     slider_drag_.clear();
-    pressed_tile_.clear();
-    hover_tile_.clear();
+    press_target_.clear();
+    clear_motions();
     keyboard_mode_ = false;
     focus_tile_.clear();
     show_error(L"");
@@ -582,39 +783,277 @@ bool ControlPanel::is_extension_id(const std::string& id) const {
     return false;
 }
 
-void ControlPanel::toggle_radio(const std::string& id) {
-    pending_ = id;
-    show_error(L"");
+std::string ControlPanel::tile_key(const std::string& id) {
+    return "tile:" + id;
+}
+
+std::string ControlPanel::ctl_key(const std::string& name) {
+    return "ctl:" + name;
+}
+
+bool ControlPanel::set_target(std::map<std::string, Motion>& motions, const std::string& key,
+                              float target) {
+    Motion& motion = motions[key];
+    if (motion.target == target) {
+        return false;
+    }
+    motion.target = target;
+    if (!animations_enabled_) {
+        motion.value = target;
+    }
     dirty_ = true;
-    run_job([id](std::shared_ptr<WorkerState> state) {
-        std::string error;
-        const platform::RadioStates before = platform::get_radio_states();
-        bool target_wifi = before.wifi.on;
-        bool target_bt = before.bluetooth.on;
+    return true;
+}
+
+bool ControlPanel::update_hover_targets(const std::string& tile, const std::string& control) {
+    bool changed = false;
+    if (hover_tile_ != tile) {
+        if (!hover_tile_.empty()) {
+            changed |= set_target(hover_motions_, tile_key(hover_tile_), 0.0f);
+        }
+        hover_tile_ = tile;
+        if (!hover_tile_.empty()) {
+            changed |= set_target(hover_motions_, tile_key(hover_tile_), 1.0f);
+        }
+    }
+    if (hover_control_ != control) {
+        if (!hover_control_.empty()) {
+            changed |= set_target(hover_motions_, hover_control_, 0.0f);
+        }
+        hover_control_ = control;
+        if (!hover_control_.empty()) {
+            changed |= set_target(hover_motions_, hover_control_, 1.0f);
+        }
+    }
+    // Slider knobs grow while the pointer is on the slider tile or drags its track.
+    changed |= set_target(hover_motions_, "knob:display",
+                          (hover_tile_ == "display" || slider_drag_ == "display") ? 1.0f : 0.0f);
+    changed |= set_target(hover_motions_, "knob:sound",
+                          (hover_tile_ == "sound" || slider_drag_ == "sound") ? 1.0f : 0.0f);
+    return changed;
+}
+
+void ControlPanel::advance_motions() {
+    const auto now = std::chrono::steady_clock::now();
+    double dt = std::chrono::duration<double>(now - last_motion_step_).count();
+    last_motion_step_ = now;
+    if (dt < 0.0 || dt > 0.1) {
+        dt = 0.016; // first step or after a pause: one nominal frame
+    }
+    // Smooth exponential fades: about 150 ms to settle hover, about 100 ms to press down and
+    // about 180 ms to spring back (D-051).
+    const auto fade = [this, dt](Motion& motion, double tau) {
+        if (motion.value == motion.target) {
+            return;
+        }
+        if (!animations_enabled_) {
+            motion.value = motion.target;
+            return;
+        }
+        const float alpha = static_cast<float>(1.0 - std::exp(-dt / tau));
+        motion.value += (motion.target - motion.value) * alpha;
+        if (std::fabs(motion.target - motion.value) < 0.004f) {
+            motion.value = motion.target;
+        }
+    };
+    const double hover_tau = 0.15 / 4.0;
+    for (auto& entry : hover_motions_) {
+        fade(entry.second, hover_tau);
+    }
+    for (auto& entry : press_motions_) {
+        fade(entry.second, entry.second.target > entry.second.value ? 0.10 / 4.0 : 0.18 / 4.0);
+    }
+}
+
+void ControlPanel::update_animating() {
+    animating_ = false;
+    for (const auto& entry : hover_motions_) {
+        if (entry.second.value != entry.second.target) {
+            animating_ = true;
+            break;
+        }
+    }
+    if (!animating_) {
+        for (const auto& entry : press_motions_) {
+            if (entry.second.value != entry.second.target) {
+                animating_ = true;
+                break;
+            }
+        }
+    }
+}
+
+float ControlPanel::hover_value(const std::string& key) const {
+    const auto it = hover_motions_.find(key);
+    return it != hover_motions_.end() ? it->second.value : 0.0f;
+}
+
+float ControlPanel::press_value(const std::string& key) const {
+    const auto it = press_motions_.find(key);
+    return it != press_motions_.end() ? it->second.value : 0.0f;
+}
+
+void ControlPanel::clear_motions() {
+    hover_motions_.clear();
+    press_motions_.clear();
+    hover_tile_.clear();
+    hover_control_.clear();
+    animating_ = false;
+    last_motion_step_ = std::chrono::steady_clock::now();
+    dirty_ = true;
+}
+
+bool ControlPanel::tick() {
+    if (!animating_) {
+        return false;
+    }
+    advance_motions();
+    update_animating();
+    dirty_ = true;
+    return animating_;
+}
+
+void ControlPanel::set_animations_enabled(bool enabled) {
+    if (animations_enabled_ == enabled) {
+        return;
+    }
+    animations_enabled_ = enabled;
+    if (!enabled) {
+        for (auto& entry : hover_motions_) {
+            entry.second.value = entry.second.target;
+        }
+        for (auto& entry : press_motions_) {
+            entry.second.value = entry.second.target;
+        }
+        update_animating();
+        dirty_ = true;
+    }
+}
+
+std::string ControlPanel::tile_at(float x, float y) const {
+    for (const auto& [id, rect] : hits_.tiles) {
+        if (contains(rect, x, y)) {
+            return id;
+        }
+    }
+    return {};
+}
+
+std::string ControlPanel::control_at(float x, float y) const {
+    if (edit_mode_) {
+        for (const auto& [id, rect] : hits_.gallery) {
+            if (contains(rect, x, y)) {
+                return ctl_key("gallery:" + id);
+            }
+        }
+        for (const auto& [id, rect] : hits_.remove_buttons) {
+            if (contains(rect, x, y)) {
+                return ctl_key("remove:" + id);
+            }
+        }
+        for (const auto& [id, rect] : hits_.resize_buttons) {
+            if (contains(rect, x, y)) {
+                return ctl_key("resize:" + id);
+            }
+        }
+        if (contains(hits_.reset_button, x, y)) {
+            return ctl_key("reset");
+        }
+    }
+    if (contains(hits_.settings_button, x, y)) {
+        return ctl_key("settings");
+    }
+    if (contains(hits_.footer_button, x, y)) {
+        return ctl_key("edit");
+    }
+    if (contains(hits_.mute_button, x, y)) {
+        return ctl_key("mute");
+    }
+    if (contains(hits_.output_button, x, y)) {
+        return ctl_key("output");
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (contains(hits_.media[static_cast<std::size_t>(i)], x, y)) {
+            return ctl_key("media:" + std::to_string(i));
+        }
+    }
+    return {};
+}
+
+std::string ControlPanel::element_at(float x, float y) const {
+    const std::string control = control_at(x, y);
+    if (!control.empty()) {
+        return control;
+    }
+    if (edit_mode_) {
+        return {}; // tiles drag in edit mode instead of pressing
+    }
+    const std::string id = tile_at(x, y);
+    if (id.empty() || id == "display" || id == "sound" || id == "media") {
+        return {}; // sliders drag their track; the media tile has its own buttons
+    }
+    return tile_key(id);
+}
+
+void ControlPanel::toggle_radio(const std::string& id) {
+    show_error(L"");
+    // Flip the tile at once (D-051). The worker talks to Windows; its result applies the real
+    // state (a rollback on failure). An unavailable radio keeps its look and only shows the
+    // slim progress bar.
+    bool target_wifi = wifi_.on;
+    bool target_bt = bluetooth_.on;
+    bool optimistic = false;
+    if (id == "wifi") {
+        if (wifi_.available) {
+            target_wifi = !wifi_.on;
+            optimistic = true;
+        } else {
+            target_wifi = true;
+        }
+    } else {
+        if (bluetooth_.available) {
+            target_bt = !bluetooth_.on;
+            optimistic = true;
+        } else {
+            target_bt = true;
+        }
+    }
+    if (optimistic) {
         if (id == "wifi") {
-            target_wifi = !before.wifi.on;
-            if (!before.wifi.available) {
-                target_wifi = true;
+            wifi_.on = target_wifi;
+            if (!target_wifi) {
+                wifi_ssid_.clear();
             }
-        } else if (id == "bluetooth") {
-            target_bt = !before.bluetooth.on;
-            if (!before.bluetooth.available) {
-                target_bt = true;
+        } else {
+            bluetooth_.on = target_bt;
+        }
+    }
+    pending_.insert(id);
+    ssid_retry_active_ = false;
+    const std::uint64_t seq = ++radio_seq_;
+    dirty_ = true;
+    enqueue_job(
+        [this, id, seq, target_wifi, target_bt] {
+            std::string error;
+            const platform::RadioStates before = platform::get_radio_states();
+            const bool wifi_target = id == "wifi" ? target_wifi : before.wifi.on;
+            const bool bt_target = id == "bluetooth" ? target_bt : before.bluetooth.on;
+            WorkerResult result;
+            result.kind = WorkerResult::Kind::Radio;
+            result.seq = seq;
+            if (!platform::set_radio(wifi_target, bt_target, false, error)) {
+                spdlog::warn("Control Panel toggle '{}' failed: {}", id, error);
+                result.error = "Could not change the radio state.";
             }
-        }
-        std::string failure;
-        if (!platform::set_radio(target_wifi, target_bt, false, error)) {
-            spdlog::warn("Control Panel toggle '{}' failed: {}", id, error);
-            failure = "Could not change the radio state.";
-        }
-        const platform::RadioStates radios = platform::get_radio_states();
-        const std::wstring ssid = radios.wifi.on ? platform::get_wifi_ssid() : std::wstring();
-        std::lock_guard<std::mutex> lock(state->mutex);
-        state->radios = radios;
-        state->ssid = ssid;
-        state->have_radios = true;
-        state->failure = failure;
-    });
+            result.radios = platform::get_radio_states();
+            result.ssid = result.radios.wifi.on ? platform::get_wifi_ssid() : std::wstring();
+            result.have_radios = true;
+            push_result(std::move(result));
+            if (host_.wake) {
+                host_.wake();
+            }
+        },
+        true);
 }
 
 void ControlPanel::open_snap_layouts() {
@@ -653,10 +1092,21 @@ void ControlPanel::toggle_widget(const std::string& id, const island::ui::RectF&
         return;
     }
     if (id == "nearby") {
-        if (!platform::open_settings_page(L"ms-settings:nearbysharing")) {
-            show_error(L"Could not open Nearby Sharing settings.");
-        }
-        nearby_ = platform::get_nearby_sharing();
+        // Opening the Windows settings page can stall in the shell; keep it off the UI thread.
+        enqueue_job(
+            [this] {
+                WorkerResult result;
+                result.kind = WorkerResult::Kind::Action;
+                if (!platform::open_settings_page(L"ms-settings:nearbysharing")) {
+                    result.error = "Could not open Nearby Sharing settings.";
+                }
+                push_result(std::move(result));
+                if (host_.wake) {
+                    host_.wake();
+                }
+            },
+            true);
+        refresh_nearby();
         dirty_ = true;
         return;
     }
@@ -674,21 +1124,26 @@ void ControlPanel::toggle_widget(const std::string& id, const island::ui::RectF&
             return;
         }
         const bool target = !focus_.on;
-        pending_ = id;
+        focus_.on = target; // flip at once; the worker result confirms or rolls back (D-051)
+        pending_.insert(id);
+        const std::uint64_t seq = ++focus_seq_;
         dirty_ = true;
-        run_job([target](std::shared_ptr<WorkerState> state) {
-            std::string failure;
-            if (!platform::set_focus(target)) {
-                failure = "Could not change the Focus session.";
-            }
-            const platform::ToggleState focus = platform::get_focus();
-            std::lock_guard<std::mutex> lock(state->mutex);
-            if (focus.available) {
-                state->focus = focus;
-                state->have_focus = true;
-            }
-            state->failure = failure;
-        });
+        enqueue_job(
+            [this, seq, target] {
+                WorkerResult result;
+                result.kind = WorkerResult::Kind::Focus;
+                result.seq = seq;
+                if (!platform::set_focus(target)) {
+                    result.error = "Could not change the Focus session.";
+                }
+                result.focus = platform::get_focus();
+                result.have_focus = true;
+                push_result(std::move(result));
+                if (host_.wake) {
+                    host_.wake();
+                }
+            },
+            true);
         return;
     }
     if (id == "media") {
@@ -712,11 +1167,22 @@ void ControlPanel::toggle_widget(const std::string& id, const island::ui::RectF&
             host_.start_timers();
         }
     } else if (id == "calculator") {
-        const HINSTANCE result =
-            ShellExecuteW(nullptr, L"open", L"calc.exe", nullptr, nullptr, SW_SHOWNORMAL);
-        if (reinterpret_cast<INT_PTR>(result) <= 32) {
-            show_error(L"Could not start Calculator.");
-        }
+        // Shell launch off the UI thread; an error comes back through poll().
+        enqueue_job(
+            [this] {
+                const HINSTANCE result =
+                    ShellExecuteW(nullptr, L"open", L"calc.exe", nullptr, nullptr, SW_SHOWNORMAL);
+                if (reinterpret_cast<INT_PTR>(result) <= 32) {
+                    WorkerResult failed;
+                    failed.kind = WorkerResult::Kind::Action;
+                    failed.error = "Could not start Calculator.";
+                    push_result(std::move(failed));
+                    if (host_.wake) {
+                        host_.wake();
+                    }
+                }
+            },
+            true);
     } else if (id == "worldclock") {
         if (host_.open_world_clock) {
             host_.open_world_clock();
@@ -821,22 +1287,29 @@ void ControlPanel::activate_focused() {
     }
 }
 
-void ControlPanel::on_mouse_down(float x, float y) {
-    keyboard_mode_ = false;
-    if (!contains(hits_.panel, x, y)) {
+void ControlPanel::perform_element(const std::string& key) {
+    if (key.rfind("tile:", 0) == 0) {
+        const std::string id = key.substr(5);
+        const auto it = hits_.tiles.find(id);
+        const island::ui::RectF rect = it != hits_.tiles.end() ? it->second : island::ui::RectF{};
+        toggle_widget(id, rect);
         return;
     }
-    if (contains(hits_.settings_button, x, y)) {
+    if (key.rfind("ctl:", 0) != 0) {
+        return;
+    }
+    const std::string name = key.substr(4);
+    if (name == "settings") {
         if (host_.open_settings) {
             host_.open_settings();
         }
         return;
     }
-    if (contains(hits_.footer_button, x, y)) {
+    if (name == "edit") {
         set_edit_mode(!edit_mode_);
         return;
     }
-    if (edit_mode_ && contains(hits_.reset_button, x, y)) {
+    if (name == "reset") {
         std::vector<std::string> ids =
             host_.extension_ids ? host_.extension_ids() : std::vector<std::string>{};
         shell::reset_control_panel_layout(layout_, ids);
@@ -845,149 +1318,139 @@ void ControlPanel::on_mouse_down(float x, float y) {
         after_layout_change(true);
         return;
     }
-    if (edit_mode_) {
-        for (const auto& [id, rect] : hits_.gallery) {
-            if (contains(rect, x, y)) {
-                const BuiltinInfo* info = builtin_info(id);
-                const int w = info ? info->w : 1;
-                const int h = info ? info->h : 1;
-                if (shell::add_control_tile(layout_, id, w, h)) {
-                    show_error(L"");
-                    after_layout_change(true);
-                } else {
-                    show_error(L"No room. Remove a tile first.");
-                    if (host_.wake) {
-                        host_.wake();
-                    }
-                }
-                return;
-            }
+    if (name == "mute") {
+        if (volume_available_ && platform::set_mute(!volume_muted_)) {
+            refresh_media_and_media_volume();
+        } else if (volume_available_) {
+            show_error(L"Could not change the mute state.");
         }
-        for (const auto& [id, rect] : hits_.remove_buttons) {
-            if (contains(rect, x, y)) {
-                if (shell::remove_control_tile(layout_, id)) {
-                    if (focus_tile_ == id) {
-                        focus_tile_.clear();
-                    }
-                    show_error(L"");
-                    after_layout_change(true);
-                }
-                return;
-            }
-        }
-        for (const auto& [id, rect] : hits_.resize_buttons) {
-            if (contains(rect, x, y)) {
-                const shell::ControlPanelTile* tile = shell::find_control_tile(layout_, id);
-                if (tile != nullptr) {
-                    const int new_w = tile->w == 2 ? 4 : 2;
-                    if (shell::resize_control_tile(layout_, id, new_w, 1)) {
-                        show_error(L"");
-                        after_layout_change(true);
-                    } else {
-                        show_error(L"No room for the wider tile.");
-                        if (host_.wake) {
-                            host_.wake();
-                        }
-                    }
-                }
-                return;
-            }
-        }
+        dirty_ = true;
+        return;
     }
-    if (!last_error_.empty()) {
-        show_error(L"");
-        if (host_.wake) {
-            host_.wake();
+    if (name == "output") {
+        if (!platform::open_settings_page(L"ms-settings:sound")) {
+            show_error(L"Could not open the sound settings.");
         }
+        return;
     }
-    for (const auto& [id, rect] : hits_.tiles) {
-        if (!contains(rect, x, y)) {
-            continue;
+    if (name.rfind("media:", 0) == 0) {
+        if (host_.media_command) {
+            // Buttons: previous, play/pause, next -> commands 2, 0, 1.
+            const int index = name.size() > 6 ? name[6] - '0' : 0;
+            const int command = index == 0 ? 2 : (index == 1 ? 0 : 1);
+            host_.media_command(command);
         }
-        if (edit_mode_) {
-            drag_tile_ = id;
-            dragging_ = true;
-            drag_moved_ = false;
-            drag_start_ = island::ui::PointF{x, y};
-            focus_tile_ = id;
-            pressed_tile_ = id;
+        return;
+    }
+    if (name.rfind("gallery:", 0) == 0) {
+        const std::string id = name.substr(8);
+        const BuiltinInfo* info = builtin_info(id);
+        const int w = info ? info->w : 1;
+        const int h = info ? info->h : 1;
+        if (shell::add_control_tile(layout_, id, w, h)) {
+            show_error(L"");
+            after_layout_change(true);
+        } else {
+            show_error(L"No room. Remove a tile first.");
             if (host_.wake) {
                 host_.wake();
             }
-            return;
         }
-        if (id == "display" || id == "sound") {
-            if (id == "sound" && contains(hits_.mute_button, x, y)) {
-                if (volume_available_ && platform::set_mute(!volume_muted_)) {
-                    refresh_media_and_media_volume();
-                } else if (volume_available_) {
-                    show_error(L"Could not change the mute state.");
-                }
-                dirty_ = true;
+        return;
+    }
+    if (name.rfind("remove:", 0) == 0) {
+        const std::string id = name.substr(7);
+        if (shell::remove_control_tile(layout_, id)) {
+            if (focus_tile_ == id) {
+                focus_tile_.clear();
+            }
+            show_error(L"");
+            after_layout_change(true);
+        }
+        return;
+    }
+    if (name.rfind("resize:", 0) == 0) {
+        const std::string id = name.substr(7);
+        const shell::ControlPanelTile* tile = shell::find_control_tile(layout_, id);
+        if (tile != nullptr) {
+            const int new_w = tile->w == 2 ? 4 : 2;
+            if (shell::resize_control_tile(layout_, id, new_w, 1)) {
+                show_error(L"");
+                after_layout_change(true);
+            } else {
+                show_error(L"No room for the wider tile.");
                 if (host_.wake) {
                     host_.wake();
                 }
-                return;
             }
-            if (id == "sound" && contains(hits_.output_button, x, y)) {
-                if (!platform::open_settings_page(L"ms-settings:sound")) {
-                    show_error(L"Could not open the sound settings.");
-                }
-                if (host_.wake) {
-                    host_.wake();
-                }
-                return;
-            }
-            slider_drag_ = id;
-            pressed_tile_ = id;
-            apply_slider(id, rect, x);
-            if (host_.wake) {
-                host_.wake();
-            }
-            return;
-        }
-        if (id == "media") {
-            for (int i = 0; i < 3; ++i) {
-                if (contains(hits_.media[static_cast<std::size_t>(i)], x, y)) {
-                    if (host_.media_command) {
-                        // Buttons: previous, play/pause, next -> commands 2, 0, 1.
-                        const int command = i == 0 ? 2 : (i == 1 ? 0 : 1);
-                        host_.media_command(command);
-                    }
-                    return;
-                }
-            }
-            pressed_tile_ = id;
-            if (host_.wake) {
-                host_.wake();
-            }
-            return;
-        }
-        pressed_tile_ = id;
-        toggle_widget(id, rect);
-        if (host_.wake) {
-            host_.wake();
         }
         return;
     }
 }
 
-void ControlPanel::on_mouse_move(float x, float y) {
+void ControlPanel::on_mouse_down(float x, float y) {
     keyboard_mode_ = false;
-    hover_x_ = x;
-    hover_y_ = y;
+    if (!contains(hits_.panel, x, y)) {
+        return;
+    }
+    advance_motions();
+    if (!last_error_.empty()) {
+        show_error(L"");
+    }
+    const std::string tile_id = tile_at(x, y);
+    const std::string control = control_at(x, y);
+    // Edit mode drags whole tiles; the buttons on the tiles and in the footer still press.
+    if (edit_mode_ && control.empty() && !tile_id.empty()) {
+        drag_tile_ = tile_id;
+        dragging_ = true;
+        drag_moved_ = false;
+        drag_start_ = island::ui::PointF{x, y};
+        focus_tile_ = tile_id;
+        dirty_ = true;
+        if (host_.wake) {
+            host_.wake();
+        }
+        return;
+    }
+    // Slider tiles grab their track at once; the knob grows while hovered or dragged (D-051).
+    if (!edit_mode_ && control.empty() && (tile_id == "display" || tile_id == "sound")) {
+        const auto it = hits_.tiles.find(tile_id);
+        if (it != hits_.tiles.end()) {
+            slider_drag_ = tile_id;
+            update_hover_targets(hover_tile_, hover_control_);
+            update_animating();
+            apply_slider(tile_id, it->second, x);
+            if (host_.wake) {
+                host_.wake();
+            }
+        }
+        return;
+    }
+    const std::string element = element_at(x, y);
+    if (!element.empty()) {
+        press_target_ = element;
+        set_target(press_motions_, element, 1.0f);
+        update_animating();
+        if (host_.wake) {
+            host_.wake();
+        }
+    }
+}
+
+bool ControlPanel::on_mouse_move(float x, float y) {
+    keyboard_mode_ = false;
     if (dragging_) {
         if (!drag_moved_ &&
             (std::fabs(x - drag_start_.x) > 6.0f || std::fabs(y - drag_start_.y) > 6.0f)) {
             drag_moved_ = true;
         }
         if (!drag_moved_) {
-            return;
+            return false;
         }
         const shell::DesktopGrid g = grid();
         const shell::ControlPanelTile* tile = shell::find_control_tile(layout_, drag_tile_);
         if (tile == nullptr) {
-            return;
+            return false;
         }
         int col = 0;
         int row = 0;
@@ -996,15 +1459,16 @@ void ControlPanel::on_mouse_move(float x, float y) {
         if (shell::move_control_tile(layout_, drag_tile_, col, row)) {
             dirty_ = true;
             after_layout_change(true);
+            return true;
         }
-        return;
+        return false;
     }
     if (!slider_drag_.empty()) {
         const shell::DesktopGrid g = grid();
         const shell::ControlPanelTile* tile = shell::find_control_tile(layout_, slider_drag_);
         if (tile == nullptr) {
             slider_drag_.clear();
-            return;
+            return true;
         }
         const island::ui::RectF rect =
             shell::control_tile_rect(*tile, kControlPanelPad, kControlPanelPad, g.cell_size, g.gap);
@@ -1012,52 +1476,77 @@ void ControlPanel::on_mouse_move(float x, float y) {
         if (host_.wake) {
             host_.wake();
         }
-        return;
+        return true;
     }
-    std::string hover;
-    for (const auto& [id, rect] : hits_.tiles) {
-        if (contains(rect, x, y)) {
-            hover = id;
-            break;
-        }
+    advance_motions();
+    bool changed = false;
+    // Press-and-drag-off cancels the press and the action on release (D-051).
+    if (!press_target_.empty() && element_at(x, y) != press_target_) {
+        changed |= set_target(press_motions_, press_target_, 0.0f);
+        press_target_.clear();
     }
-    if (hover != hover_tile_) {
-        hover_tile_ = hover;
-        dirty_ = true;
-        if (host_.wake) {
-            host_.wake();
-        }
+    changed |= update_hover_targets(tile_at(x, y), control_at(x, y));
+    update_animating();
+    if (changed && host_.wake) {
+        host_.wake();
     }
+    return changed;
+}
+
+bool ControlPanel::on_mouse_leave() {
+    advance_motions();
+    bool changed = update_hover_targets({}, {});
+    if (!press_target_.empty()) {
+        changed |= set_target(press_motions_, press_target_, 0.0f);
+        press_target_.clear();
+    }
+    update_animating();
+    if (changed && host_.wake) {
+        host_.wake();
+    }
+    return changed;
 }
 
 void ControlPanel::on_mouse_up(float x, float y) {
-    (void)x;
-    (void)y;
     if (dragging_) {
         dragging_ = false;
         drag_tile_.clear();
-        pressed_tile_.clear();
         if (edit_mode_) {
             after_layout_change(true);
-        }
-        if (host_.wake) {
+        } else if (host_.wake) {
             host_.wake();
         }
+        return;
     }
     if (!slider_drag_.empty()) {
         slider_drag_.clear();
-        pressed_tile_.clear();
+        advance_motions();
+        // Refresh hover from the release point: dragging off the tile clears its highlight and
+        // lets the knob shrink again.
+        update_hover_targets(tile_at(x, y), control_at(x, y));
+        update_animating();
         refresh_media_and_media_volume();
         if (host_.wake) {
             host_.wake();
         }
+        return;
     }
-    if (!pressed_tile_.empty()) {
-        pressed_tile_.clear();
-        dirty_ = true;
-        if (host_.wake) {
-            host_.wake();
-        }
+    advance_motions();
+    bool activate = false;
+    std::string key;
+    if (!press_target_.empty()) {
+        key = press_target_;
+        press_target_.clear();
+        set_target(press_motions_, key, 0.0f);
+        activate = element_at(x, y) == key;
+    }
+    update_animating();
+    dirty_ = true;
+    if (activate) {
+        perform_element(key);
+    }
+    if (host_.wake) {
+        host_.wake();
     }
 }
 
@@ -1115,8 +1604,8 @@ void ControlPanel::render_toggle(island::ui::Renderer& renderer, const island::u
                                  const core::Theme& theme, const core::ColorSet& colors,
                                  float exponent, const std::wstring& symbol,
                                  const std::wstring& title, const std::wstring& value, bool on,
-                                 bool available, int tile_w, int tile_h, bool pending, bool hovered,
-                                 bool pressed) {
+                                 bool available, int tile_w, int tile_h, bool pending, float hover,
+                                 float press) {
     const bool compact_tile = tile_w == 1 && tile_h == 1;
     const float radius = tile_radius(rect);
     const float shape_exp = tile_exponent(tile_w, tile_h, exponent);
@@ -1137,17 +1626,11 @@ void ControlPanel::render_toggle(island::ui::Renderer& renderer, const island::u
         draw_tile_surface(renderer, rect, radius, shape_exp,
                           with_alpha(neutral_module(dark_), 0.45f), module_border(dark_));
     } else if (glass_tile) {
-        draw_glass_tile(renderer, rect, radius, shape_exp, theme, dark_, glass_, hovered, pressed);
+        draw_glass_tile(renderer, rect, radius, shape_exp, theme, dark_, glass_, hover, press);
     } else {
-        core::Color fill = neutral_module(dark_);
-        const core::Color border = module_border(dark_);
-        if (hovered) {
-            fill = dark_ ? white(0.19f) : black(0.11f);
-        }
-        if (pressed) {
-            fill = mix(fill, ink, 0.10f);
-        }
-        draw_tile_surface(renderer, rect, radius, shape_exp, fill, border);
+        core::Color fill = mix(neutral_module(dark_), dark_ ? white(0.19f) : black(0.11f), hover);
+        fill = mix(fill, ink, 0.10f * press);
+        draw_tile_surface(renderer, rect, radius, shape_exp, fill, module_border(dark_));
     }
 
     // The glyph chip is a true circle (exponent 2) on every pill size (D-048); the glyph is
@@ -1157,11 +1640,14 @@ void ControlPanel::render_toggle(island::ui::Renderer& renderer, const island::u
     const float badge_y = rect.top + (rect.height() - badge) * 0.5f;
     const island::ui::RectF badge_rect{badge_x, badge_y, badge_x + badge, badge_y + badge};
     renderer.fill_squircle(badge_rect, badge * 0.5f, 2.0f, badge_fill);
-    renderer.draw_symbol(symbol, badge_rect, kChipGlyph, badge_glyph);
 
     if (compact_tile) {
+        renderer.draw_symbol(symbol, badge_rect, kChipGlyph, badge_glyph);
         return;
     }
+    // Pills center the glyph by its visible shape inside the 40 DIP chip, so the padding looks
+    // the same on the left, right, top and bottom (D-051).
+    renderer.draw_symbol_centered(symbol, badge_rect, kChipGlyph, badge_glyph);
     const float text_left = badge_rect.right + 5.0f;
     const float text_right = rect.right - (edit_mode_ ? 30.0f : 4.0f);
     const float title_width = std::max(0.0f, text_right - text_left);
@@ -1170,11 +1656,10 @@ void ControlPanel::render_toggle(island::ui::Renderer& renderer, const island::u
         ellipsize(renderer, title, kTitleSize, theme.typography.title_weight, title_width),
         island::ui::RectF{text_left, rect.top + 14.0f, text_right, rect.top + 32.0f}, kTitleSize,
         theme.typography.title_weight, title_ink);
-    renderer.draw_text(
-        pending ? std::wstring(L"\u2026")
-                : ellipsize(renderer, value, kValueSize, theme.typography.weight, value_width),
-        island::ui::RectF{text_left, rect.top + 32.0f, text_right, rect.top + 49.0f}, kValueSize,
-        theme.typography.weight, sub_ink);
+    // The value shows the flipped state at once while the progress bar runs (D-051).
+    renderer.draw_text(ellipsize(renderer, value, kValueSize, theme.typography.weight, value_width),
+                       island::ui::RectF{text_left, rect.top + 32.0f, text_right, rect.top + 49.0f},
+                       kValueSize, theme.typography.weight, sub_ink);
     if (pending) {
         const island::ui::RectF track{text_left, rect.bottom - 11.0f, rect.right - 14.0f,
                                       rect.bottom - 8.0f};
@@ -1188,17 +1673,17 @@ void ControlPanel::render_toggle(island::ui::Renderer& renderer, const island::u
 void ControlPanel::render_slider(island::ui::Renderer& renderer,
                                  const shell::ControlPanelTile& tile, const island::ui::RectF& rect,
                                  const core::Theme& theme, const core::ColorSet& colors,
-                                 float exponent, bool is_sound, bool hovered) {
+                                 float exponent, bool is_sound, float hover) {
     const float radius = tile_radius(rect);
     const float shape_exp = tile_exponent(tile.w, tile.h, exponent);
     const core::Color ink = colors.text;
     const bool available = is_sound ? volume_available_ : brightness_available_;
     // The sliders stay glass in Blur/Liquid even when the hardware reports no value (D-047).
     if (glass_ != core::GlassMode::Off) {
-        draw_glass_tile(renderer, rect, radius, shape_exp, theme, dark_, glass_, hovered, false);
+        draw_glass_tile(renderer, rect, radius, shape_exp, theme, dark_, glass_, hover, 0.0f);
     } else {
         const core::Color fill =
-            hovered ? (dark_ ? white(0.18f) : black(0.10f)) : neutral_module(dark_);
+            mix(neutral_module(dark_), dark_ ? white(0.18f) : black(0.10f), hover);
         draw_tile_surface(renderer, rect, radius, shape_exp, fill, module_border(dark_));
     }
     float value = 0.0f;
@@ -1226,11 +1711,14 @@ void ControlPanel::render_slider(island::ui::Renderer& renderer,
                                track.height() * 0.5f, exponent,
                                filled ? with_alpha(ink, 0.96f) : with_alpha(ink, 0.32f));
     }
-    draw_tile_surface(
-        renderer,
-        island::ui::RectF{knob_x - 7.0f, track_mid - 7.0f, knob_x + 7.0f, track_mid + 7.0f}, 7.0f,
-        exponent, available ? white(0.97f) : with_alpha(ink, 0.45f),
-        with_alpha(black(1.0f), 0.14f));
+    // The knob grows a little while the slider tile is hovered or dragged (D-051); the tile
+    // itself stays still so the track does not move under the pointer.
+    const float knob_radius = 7.0f * (1.0f + 0.10f * hover_value("knob:" + tile.id));
+    draw_tile_surface(renderer,
+                      island::ui::RectF{knob_x - knob_radius, track_mid - knob_radius,
+                                        knob_x + knob_radius, track_mid + knob_radius},
+                      knob_radius, exponent, available ? white(0.97f) : with_alpha(ink, 0.45f),
+                      with_alpha(black(1.0f), 0.14f));
 
     const float icon_alpha = available ? 0.92f : 0.45f;
     if (is_sound) {
@@ -1240,14 +1728,30 @@ void ControlPanel::render_slider(island::ui::Renderer& renderer,
                              island::ui::RectF{rect.left + 14.0f, track_mid - 11.0f,
                                                rect.left + 36.0f, track_mid + 11.0f},
                              20.0f, with_alpha(ink, icon_alpha));
+        // Mute and output buttons inside the tile: own highlight fade and press scale (D-051).
         const island::ui::RectF mute = sound_mute_rect(rect);
-        renderer.draw_symbol(
-            volume_muted_ ? L"\uE74F" : L"\uE767", mute, 22.0f,
-            with_alpha(ink, volume_muted_ ? (available ? 0.98f : 0.45f) : icon_alpha));
+        {
+            const float mute_hover = hover_value(ctl_key("mute"));
+            const float mute_press = press_value(ctl_key("mute"));
+            const float alpha = glass_feedback_alpha(dark_, mute_hover, mute_press);
+            if (alpha > 0.002f) {
+                renderer.fill_squircle(mute, mute.height() * 0.5f, 2.0f, overlay_ink(dark_, alpha));
+            }
+            PressScale scale(renderer, mute_press, mute.center().x, mute.center().y);
+            renderer.draw_symbol(
+                volume_muted_ ? L"\uE74F" : L"\uE767", mute, 22.0f,
+                with_alpha(ink, volume_muted_ ? (available ? 0.98f : 0.45f) : icon_alpha));
+        }
         const island::ui::RectF output = sound_output_rect(rect);
-        draw_tile_surface(renderer, output, output.height() * 0.5f, 2.0f,
-                          with_alpha(ink, hovered ? 0.18f : 0.11f), with_alpha(ink, 0.06f));
-        renderer.draw_symbol(L"\uE772", output, 13.0f, with_alpha(ink, 0.85f));
+        {
+            const float output_hover = hover_value(ctl_key("output"));
+            const float output_press = press_value(ctl_key("output"));
+            PressScale scale(renderer, output_press, output.center().x, output.center().y);
+            draw_tile_surface(renderer, output, output.height() * 0.5f, 2.0f,
+                              with_alpha(ink, 0.11f + 0.07f * output_hover + 0.06f * output_press),
+                              with_alpha(ink, 0.06f));
+            renderer.draw_symbol(L"\uE772", output, 13.0f, with_alpha(ink, 0.85f));
+        }
     } else {
         renderer.draw_symbol(L"\uE706",
                              island::ui::RectF{rect.left + 14.0f, track_mid - 11.0f,
@@ -1262,13 +1766,13 @@ void ControlPanel::render_slider(island::ui::Renderer& renderer,
 
 void ControlPanel::render_media(island::ui::Renderer& renderer, const island::ui::RectF& rect,
                                 const core::Theme& theme, const core::ColorSet& colors,
-                                float exponent, bool hovered) {
+                                float exponent, float hover) {
     const float radius = tile_radius(rect);
     if (glass_ != core::GlassMode::Off) {
-        draw_glass_tile(renderer, rect, radius, exponent, theme, dark_, glass_, hovered, false);
+        draw_glass_tile(renderer, rect, radius, exponent, theme, dark_, glass_, hover, 0.0f);
     } else {
         const core::Color fill =
-            hovered ? (dark_ ? white(0.18f) : black(0.10f)) : neutral_module(dark_);
+            mix(neutral_module(dark_), dark_ ? white(0.18f) : black(0.10f), hover);
         draw_tile_surface(renderer, rect, radius, exponent, fill, module_border(dark_));
     }
     const core::Color ink = colors.text;
@@ -1319,12 +1823,21 @@ void ControlPanel::render_media(island::ui::Renderer& renderer, const island::ui
         island::ui::RectF{text_left, title_top + 17.5f, text_right, title_top + 33.5f}, kValueSize,
         theme.typography.weight, muted);
 
-    // Plain white glyph transport controls, no button pills (D-047 reference).
+    // Plain glyph transport controls (D-047 reference): each button fades in a soft round
+    // highlight on hover and scales down a little when pressed (D-051).
     const auto buttons = media_button_rects(rect);
     const std::array<const wchar_t*, 3> glyphs = {L"\uE892", media_.playing ? L"\uE769" : L"\uE768",
                                                   L"\uE893"};
     for (int i = 0; i < 3; ++i) {
         const island::ui::RectF& b = buttons[static_cast<std::size_t>(i)];
+        const std::string key = ctl_key("media:" + std::to_string(i));
+        const float button_hover = hover_value(key);
+        const float button_press = press_value(key);
+        const float alpha = glass_feedback_alpha(dark_, button_hover, button_press);
+        if (alpha > 0.002f) {
+            renderer.fill_squircle(b, b.height() * 0.5f, 2.0f, overlay_ink(dark_, alpha));
+        }
+        PressScale scale(renderer, button_press, b.center().x, b.center().y);
         const float size = i == 1 ? 23.0f : 19.0f;
         renderer.draw_symbol(glyphs[static_cast<std::size_t>(i)], b, size,
                              media_.available ? with_alpha(ink, 0.96f) : with_alpha(ink, 0.38f));
@@ -1334,23 +1847,21 @@ void ControlPanel::render_media(island::ui::Renderer& renderer, const island::ui
 void ControlPanel::render_round(island::ui::Renderer& renderer, const island::ui::RectF& rect,
                                 const core::Theme& theme, const core::ColorSet& colors,
                                 float exponent, const std::wstring& symbol, bool dim, bool error,
-                                bool selected, bool hovered, bool pressed) {
+                                bool selected, float hover, float press) {
     (void)exponent;
     const float radius = std::min(rect.width(), rect.height()) * 0.5f;
     const core::Color ink = colors.text;
     if (!error && !dim && glass_ != core::GlassMode::Off) {
-        draw_glass_tile(renderer, rect, radius, 2.0f, theme, dark_, glass_, hovered, pressed);
+        draw_glass_tile(renderer, rect, radius, 2.0f, theme, dark_, glass_, hover, press);
     } else {
         core::Color fill = error ? with_alpha(colors.danger, 0.24f) : neutral_module(dark_);
         core::Color border = error ? with_alpha(colors.danger, 0.85f) : module_border(dark_);
         if (selected) {
             border = with_alpha(colors.accent, 0.95f);
         }
-        if (hovered) {
-            fill = dark_ ? white(0.19f) : black(0.11f);
-        }
-        if (pressed) {
-            fill = mix(fill, ink, 0.10f);
+        if (!error) {
+            fill = mix(fill, dark_ ? white(0.19f) : black(0.11f), hover);
+            fill = mix(fill, ink, 0.10f * press);
         }
         if (dim) {
             fill = with_alpha(fill, 0.35f);
@@ -1368,8 +1879,9 @@ void ControlPanel::render_tile(island::ui::Renderer& renderer, const shell::Cont
                                const island::ui::RectF& rect, const core::Theme& theme,
                                const core::ColorSet& colors, float exponent, bool focused) {
     const bool compact_tile = tile.w == 1 && tile.h == 1;
-    const bool hovered = hover_tile_ == tile.id;
-    const bool pressed = pressed_tile_ == tile.id;
+    const std::string key = tile_key(tile.id);
+    const float hover = hover_value(key);
+    const float press = press_value(key);
     const bool ring = focused && keyboard_mode_;
 
     if (ring) {
@@ -1379,13 +1891,14 @@ void ControlPanel::render_tile(island::ui::Renderer& renderer, const shell::Cont
                                radius + 3.0f, tile_exponent(tile.w, tile.h, exponent),
                                with_alpha(colors.accent, 0.95f));
     }
+    // Press feedback scales the whole tile (background, content and glyph) around its center.
+    PressScale scale(renderer, press, rect.center().x, rect.center().y);
     if (tile.id == "display" || tile.id == "sound") {
-        const island::ui::RectF track = slider_track_rect(tile.id, rect);
         if (tile.id == "sound") {
             hits_.mute_button = sound_mute_rect(rect);
             hits_.output_button = sound_output_rect(rect);
         }
-        render_slider(renderer, tile, rect, theme, colors, exponent, tile.id == "sound", hovered);
+        render_slider(renderer, tile, rect, theme, colors, exponent, tile.id == "sound", hover);
         return;
     }
     if (tile.id == "media") {
@@ -1393,7 +1906,7 @@ void ControlPanel::render_tile(island::ui::Renderer& renderer, const shell::Cont
         for (int i = 0; i < 3; ++i) {
             hits_.media[static_cast<std::size_t>(i)] = buttons[static_cast<std::size_t>(i)];
         }
-        render_media(renderer, rect, theme, colors, exponent, hovered);
+        render_media(renderer, rect, theme, colors, exponent, hover);
         return;
     }
     if (is_extension_id(tile.id)) {
@@ -1406,8 +1919,8 @@ void ControlPanel::render_tile(island::ui::Renderer& renderer, const shell::Cont
             error ? L"Error" : (ext.title.empty() ? to_wide(tile.id) : ext.title);
         if (compact_tile) {
             render_round(renderer, rect, theme, colors, exponent,
-                         ext.symbol.empty() ? L"\uE90F" : ext.symbol, false, error, ring, hovered,
-                         pressed);
+                         ext.symbol.empty() ? L"\uE90F" : ext.symbol, false, error, ring, hover,
+                         press);
             return;
         }
         const float radius = tile_radius(rect);
@@ -1420,15 +1933,12 @@ void ControlPanel::render_tile(island::ui::Renderer& renderer, const shell::Cont
         // Active extension pills keep the glass surface and normal text; only the glyph
         // background turns white and the glyph blue (D-049).
         if (!error && glass_ != core::GlassMode::Off) {
-            draw_glass_tile(renderer, rect, radius, shape_exp, theme, dark_, glass_, hovered,
-                            pressed);
+            draw_glass_tile(renderer, rect, radius, shape_exp, theme, dark_, glass_, hover, press);
         } else {
             core::Color fill = error ? with_alpha(colors.danger, 0.24f) : neutral_module(dark_);
-            if (hovered && !error) {
-                fill = dark_ ? white(0.19f) : black(0.11f);
-            }
-            if (pressed && !error) {
-                fill = mix(fill, colors.text, 0.10f);
+            if (!error) {
+                fill = mix(fill, dark_ ? white(0.19f) : black(0.11f), hover);
+                fill = mix(fill, colors.text, 0.10f * press);
             }
             const core::Color border =
                 error ? with_alpha(colors.danger, 0.85f) : module_border(dark_);
@@ -1436,8 +1946,8 @@ void ControlPanel::render_tile(island::ui::Renderer& renderer, const shell::Cont
         }
         renderer.fill_squircle(badge_rect, badge * 0.5f, 2.0f,
                                ext.on ? white(0.97f) : (dark_ ? white(0.16f) : black(0.08f)));
-        renderer.draw_symbol(ext.symbol.empty() ? L"\uE90F" : ext.symbol, badge_rect, kChipGlyph,
-                             ext.on ? active_ink : colors.text);
+        renderer.draw_symbol_centered(ext.symbol.empty() ? L"\uE90F" : ext.symbol, badge_rect,
+                                      kChipGlyph, ext.on ? active_ink : colors.text);
         const float text_left = badge_rect.right + 5.0f;
         const float title_right = rect.right - (edit_mode_ ? 30.0f : 4.0f);
         const float title_width = std::max(0.0f, title_right - text_left);
@@ -1498,12 +2008,12 @@ void ControlPanel::render_tile(island::ui::Renderer& renderer, const shell::Cont
                           : L"Off");
         }
         render_toggle(renderer, rect, theme, colors, exponent, info->symbol, info->title, value, on,
-                      available, tile.w, tile.h, pending_ == tile.id, hovered, pressed);
+                      available, tile.w, tile.h, pending_.count(tile.id) > 0, hover, press);
         return;
     }
     const BuiltinInfo* info = builtin_info(tile.id);
     render_round(renderer, rect, theme, colors, exponent,
-                 info != nullptr ? info->symbol : L"\uE90F", false, false, ring, hovered, pressed);
+                 info != nullptr ? info->symbol : L"\uE90F", false, false, ring, hover, press);
 }
 
 void ControlPanel::render(island::ui::Renderer& renderer, const core::Theme& theme, bool dark,
@@ -1580,9 +2090,14 @@ void ControlPanel::render(island::ui::Renderer& renderer, const core::Theme& the
             const auto remove_it = hits_.remove_buttons.find(tile.id);
             if (remove_it != hits_.remove_buttons.end()) {
                 const island::ui::RectF button = remove_it->second;
-                draw_tile_surface(renderer, button, button.height() * 0.5f, exponent,
-                                  with_alpha(colors.surface, 0.92f),
-                                  with_alpha(colors.accent, 0.9f));
+                const std::string key = ctl_key("remove:" + tile.id);
+                const float hover = hover_value(key);
+                const float press = press_value(key);
+                PressScale scale(renderer, press, button.center().x, button.center().y);
+                draw_tile_surface(
+                    renderer, button, button.height() * 0.5f, exponent,
+                    mix(with_alpha(colors.surface, 0.92f), colors.accent, 0.14f * hover),
+                    with_alpha(colors.accent, 0.9f));
                 const float cx = button.center().x;
                 const float cy = button.center().y;
                 const float arm = 4.0f;
@@ -1592,9 +2107,14 @@ void ControlPanel::render(island::ui::Renderer& renderer, const core::Theme& the
             const auto resize_it = hits_.resize_buttons.find(tile.id);
             if (resize_it != hits_.resize_buttons.end()) {
                 const island::ui::RectF button = resize_it->second;
-                draw_tile_surface(renderer, button, button.height() * 0.5f, exponent,
-                                  with_alpha(colors.surface, 0.90f),
-                                  with_alpha(colors.accent, 0.9f));
+                const std::string key = ctl_key("resize:" + tile.id);
+                const float hover = hover_value(key);
+                const float press = press_value(key);
+                PressScale scale(renderer, press, button.center().x, button.center().y);
+                draw_tile_surface(
+                    renderer, button, button.height() * 0.5f, exponent,
+                    mix(with_alpha(colors.surface, 0.90f), colors.accent, 0.14f * hover),
+                    with_alpha(colors.accent, 0.9f));
                 renderer.draw_text(tile.w == 2 ? L"2\u00D71" : L"4\u00D71", button,
                                    kGallerySize - 1.0f, theme.typography.title_weight, colors.text,
                                    island::ui::TextAlign::Center);
@@ -1619,10 +2139,15 @@ void ControlPanel::render(island::ui::Renderer& renderer, const core::Theme& the
                     inner_left + static_cast<float>(col) * (chip_width + kGalleryGap) + chip_width,
                     gy + static_cast<float>(row) * (kGalleryChipHeight + kGalleryGap) +
                         kGalleryChipHeight};
-                const bool hot = contains(chip, hover_x_, hover_y_);
-                draw_tile_surface(renderer, chip, chip.height() * 0.5f, exponent,
-                                  hot ? (dark_ ? white(0.22f) : black(0.12f))
-                                      : (dark_ ? white(0.12f) : black(0.07f)),
+                const std::string key = ctl_key("gallery:" + available[i]);
+                const float hover = hover_value(key);
+                const float press = press_value(key);
+                PressScale scale(renderer, press, chip.center().x, chip.center().y);
+                const core::Color base = dark_ ? white(0.12f) : black(0.07f);
+                const core::Color hot = dark_ ? white(0.22f) : black(0.12f);
+                core::Color fill = mix(base, hot, hover);
+                fill = mix(fill, colors.text, 0.10f * press);
+                draw_tile_surface(renderer, chip, chip.height() * 0.5f, exponent, fill,
                                   dark_ ? white(0.06f) : black(0.05f));
                 const BuiltinInfo* info = builtin_info(available[i]);
                 std::wstring label =
@@ -1644,21 +2169,27 @@ void ControlPanel::render(island::ui::Renderer& renderer, const core::Theme& the
 
     // Footer: Settings and Edit Controls (Reset, Settings and Done in edit mode).
     const float footer_radius = kFooterButtonHeight * 0.5f;
-    auto footer_button = [&](const island::ui::RectF& rect, const std::wstring& label) {
+    auto footer_button = [&](const island::ui::RectF& rect, const std::wstring& label,
+                             const std::string& key) {
+        const float hover = hover_value(key);
+        const float press = press_value(key);
+        PressScale scale(renderer, press, rect.center().x, rect.center().y);
         if (glass != core::GlassMode::Off) {
-            draw_glass_tile(renderer, rect, footer_radius, 2.0f, theme, dark, glass, false, false);
+            draw_glass_tile(renderer, rect, footer_radius, 2.0f, theme, dark, glass, hover, press);
         } else {
-            draw_tile_surface(renderer, rect, footer_radius, exponent, neutral_module(dark_),
-                              module_border(dark_));
+            core::Color fill =
+                mix(neutral_module(dark_), dark_ ? white(0.19f) : black(0.11f), hover);
+            fill = mix(fill, colors.text, 0.10f * press);
+            draw_tile_surface(renderer, rect, footer_radius, exponent, fill, module_border(dark_));
         }
         renderer.draw_text(label, rect, kFooterSize, theme.typography.title_weight, colors.text,
                            island::ui::TextAlign::Center);
     };
-    footer_button(hits_.settings_button, L"Settings");
+    footer_button(hits_.settings_button, L"Settings", ctl_key("settings"));
     if (edit_mode_) {
-        footer_button(hits_.reset_button, L"Reset");
+        footer_button(hits_.reset_button, L"Reset", ctl_key("reset"));
     }
-    footer_button(hits_.footer_button, edit_mode_ ? L"Done" : L"Edit Controls");
+    footer_button(hits_.footer_button, edit_mode_ ? L"Done" : L"Edit Controls", ctl_key("edit"));
     if (!last_error_.empty()) {
         const island::ui::RectF error_rect{
             kControlPanelPad, footer_top + kFooterButtonHeight + kErrorGap,

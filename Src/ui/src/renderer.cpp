@@ -26,6 +26,153 @@ core::Color glass_tint_color(const core::GlassTokens& glass, const core::ColorSe
                        glass.tint.b * colors.surface.b, glass.tint.a * glass.strength};
 }
 
+// Captures the visible ink bounds of a text layout's glyph runs, so a symbol can be centered
+// by its shape instead of its advance box (D-051). Stack object: COM ref counting is inert.
+class InkBoundsCapture final : public IDWriteTextRenderer {
+public:
+    explicit InkBoundsCapture(ID2D1Factory* factory) : factory_(factory) {}
+
+    bool have_bounds() const {
+        return have_bounds_;
+    }
+    D2D1_RECT_F bounds() const {
+        return bounds_;
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) override {
+        if (object == nullptr) {
+            return E_POINTER;
+        }
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IDWriteTextRenderer)) {
+            *object = static_cast<IDWriteTextRenderer*>(this);
+            return S_OK;
+        }
+        *object = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return 2;
+    }
+    ULONG STDMETHODCALLTYPE Release() override {
+        return 1;
+    }
+
+    HRESULT STDMETHODCALLTYPE IsPixelSnappingDisabled(void* client_drawing_context,
+                                                      BOOL* is_disabled) override {
+        (void)client_drawing_context;
+        if (is_disabled != nullptr) {
+            *is_disabled = TRUE;
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetCurrentTransform(void* client_drawing_context,
+                                                  DWRITE_MATRIX* transform) override {
+        (void)client_drawing_context;
+        if (transform != nullptr) {
+            *transform = DWRITE_MATRIX{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetPixelsPerDip(void* client_drawing_context,
+                                              FLOAT* pixels_per_dip) override {
+        (void)client_drawing_context;
+        if (pixels_per_dip != nullptr) {
+            *pixels_per_dip = 1.0f;
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE
+    DrawGlyphRun(void* client_drawing_context, FLOAT baseline_x, FLOAT baseline_y,
+                 DWRITE_MEASURING_MODE measuring_mode, const DWRITE_GLYPH_RUN* glyph_run,
+                 const DWRITE_GLYPH_RUN_DESCRIPTION* glyph_run_description,
+                 IUnknown* client_drawing_effect) override {
+        (void)client_drawing_context;
+        (void)measuring_mode;
+        (void)glyph_run_description;
+        (void)client_drawing_effect;
+        if (factory_ == nullptr || glyph_run == nullptr || glyph_run->glyphCount == 0 ||
+            glyph_run->fontFace == nullptr) {
+            return S_OK;
+        }
+        Microsoft::WRL::ComPtr<ID2D1PathGeometry> geometry;
+        if (FAILED(factory_->CreatePathGeometry(&geometry)) || geometry == nullptr) {
+            return S_OK;
+        }
+        Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+        if (FAILED(geometry->Open(&sink)) || sink == nullptr) {
+            return S_OK;
+        }
+        if (FAILED(glyph_run->fontFace->GetGlyphRunOutline(
+                glyph_run->fontEmSize, glyph_run->glyphIndices, glyph_run->glyphAdvances,
+                glyph_run->glyphOffsets, glyph_run->glyphCount, glyph_run->isSideways,
+                (glyph_run->bidiLevel & 1) != 0, sink.Get()))) {
+            return S_OK;
+        }
+        if (FAILED(sink->Close())) {
+            return S_OK;
+        }
+        D2D1_RECT_F local{};
+        if (FAILED(geometry->GetBounds(D2D1::IdentityMatrix(), &local))) {
+            return S_OK;
+        }
+        if (local.right <= local.left || local.bottom <= local.top) {
+            return S_OK; // empty outline (for example a space): no ink to measure
+        }
+        const D2D1_RECT_F placed{local.left + baseline_x, local.top + baseline_y,
+                                 local.right + baseline_x, local.bottom + baseline_y};
+        if (!have_bounds_) {
+            bounds_ = placed;
+            have_bounds_ = true;
+        } else {
+            bounds_.left = std::min(bounds_.left, placed.left);
+            bounds_.top = std::min(bounds_.top, placed.top);
+            bounds_.right = std::max(bounds_.right, placed.right);
+            bounds_.bottom = std::max(bounds_.bottom, placed.bottom);
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DrawUnderline(void* client_drawing_context, FLOAT baseline_x,
+                                            FLOAT baseline_y, const DWRITE_UNDERLINE* underline,
+                                            IUnknown* client_drawing_effect) override {
+        (void)client_drawing_context;
+        (void)baseline_x;
+        (void)baseline_y;
+        (void)underline;
+        (void)client_drawing_effect;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DrawStrikethrough(void* client_drawing_context, FLOAT baseline_x,
+                                                FLOAT baseline_y,
+                                                const DWRITE_STRIKETHROUGH* strikethrough,
+                                                IUnknown* client_drawing_effect) override {
+        (void)client_drawing_context;
+        (void)baseline_x;
+        (void)baseline_y;
+        (void)strikethrough;
+        (void)client_drawing_effect;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DrawInlineObject(void* client_drawing_context, FLOAT origin_x,
+                                               FLOAT origin_y, IDWriteInlineObject* inline_object,
+                                               BOOL is_sideways, BOOL is_right_to_left,
+                                               IUnknown* client_drawing_effect) override {
+        (void)client_drawing_context;
+        (void)origin_x;
+        (void)origin_y;
+        (void)inline_object;
+        (void)is_sideways;
+        (void)is_right_to_left;
+        (void)client_drawing_effect;
+        return S_OK;
+    }
+
+private:
+    ID2D1Factory* factory_ = nullptr;
+    bool have_bounds_ = false;
+    D2D1_RECT_F bounds_{};
+};
+
 } // namespace
 
 Renderer::Renderer(platform::GfxDevice& device) : device_(&device) {
@@ -47,6 +194,7 @@ bool Renderer::begin_frame(platform::CompositionSurface& surface) {
     context->SetDpi(dpi_, dpi_);
     context->SetTransform(D2D1::Matrix3x2F::Identity());
     frame_effect_active_ = false;
+    transform_stack_.clear();
     context->BeginDraw();
     context->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
     return true;
@@ -120,6 +268,31 @@ void Renderer::pop_frame_effect() {
     context->PopLayer();
     context->SetTransform(D2D1::Matrix3x2F::Identity());
     frame_effect_active_ = false;
+}
+
+void Renderer::push_scale(float scale, float center_x, float center_y) {
+    ID2D1DeviceContext* context = device_->d2d_context();
+    if (context == nullptr) {
+        transform_stack_.push_back(D2D1::Matrix3x2F::Identity());
+        return;
+    }
+    D2D1::Matrix3x2F current = D2D1::Matrix3x2F::Identity();
+    context->GetTransform(&current);
+    transform_stack_.push_back(current);
+    const D2D1::Matrix3x2F local =
+        D2D1::Matrix3x2F::Scale(scale, scale, D2D1::Point2F(center_x, center_y));
+    context->SetTransform(local * current);
+}
+
+void Renderer::pop_transform() {
+    if (transform_stack_.empty()) {
+        return;
+    }
+    const D2D1::Matrix3x2F previous = transform_stack_.back();
+    transform_stack_.pop_back();
+    if (ID2D1DeviceContext* context = device_->d2d_context()) {
+        context->SetTransform(previous);
+    }
 }
 
 ID2D1PathGeometry* Renderer::get_squircle_geometry(const RectF& rect, float radius,
@@ -304,6 +477,45 @@ void Renderer::draw_symbol(const std::wstring& glyph, const RectF& layout_rect, 
     draw_text(glyph, layout_rect, size, 400, color, align, L"Segoe Fluent Icons");
 }
 
+bool Renderer::symbol_ink_offset(const std::wstring& glyph, float size, float& dx, float& dy) {
+    const auto key = std::make_pair(glyph, round_int(size * 10.0f));
+    const auto found = symbol_offset_cache_.find(key);
+    if (found != symbol_offset_cache_.end()) {
+        dx = found->second.first;
+        dy = found->second.second;
+        return found->second.first != 0.0f || found->second.second != 0.0f;
+    }
+    dx = 0.0f;
+    dy = 0.0f;
+    // A centered layout in a square reference box: alignment shifts linearly with the box, so
+    // the offset between the box center and the ink center is the same for any square box.
+    const RectF reference{0.0f, 0.0f, 1000.0f, 1000.0f};
+    IDWriteTextLayout* layout =
+        get_text_layout(glyph, reference, size, 400, TextAlign::Center, L"Segoe Fluent Icons");
+    ID2D1Factory* factory = device_ != nullptr ? device_->d2d_factory() : nullptr;
+    if (layout != nullptr && factory != nullptr) {
+        InkBoundsCapture capture(factory);
+        if (SUCCEEDED(layout->Draw(nullptr, &capture, 0.0f, 0.0f)) && capture.have_bounds()) {
+            const D2D1_RECT_F bounds = capture.bounds();
+            dx = reference.width() * 0.5f - (bounds.left + bounds.right) * 0.5f;
+            dy = reference.height() * 0.5f - (bounds.top + bounds.bottom) * 0.5f;
+        }
+    }
+    symbol_offset_cache_.emplace(key, std::make_pair(dx, dy));
+    return dx != 0.0f || dy != 0.0f;
+}
+
+void Renderer::draw_symbol_centered(const std::wstring& glyph, const RectF& layout_rect, float size,
+                                    const core::Color& color) {
+    float dx = 0.0f;
+    float dy = 0.0f;
+    symbol_ink_offset(glyph, size, dx, dy);
+    draw_text(glyph,
+              RectF{layout_rect.left + dx, layout_rect.top + dy, layout_rect.right + dx,
+                    layout_rect.bottom + dy},
+              size, 400, color, TextAlign::Center, L"Segoe Fluent Icons");
+}
+
 void Renderer::draw_icon(const std::wstring& key, const uint8_t* bgra, int width, int height,
                          const RectF& dest_rect, float corner_radius, float exponent) {
     ID2D1DeviceContext* context = device_->d2d_context();
@@ -368,6 +580,7 @@ void Renderer::set_font_family(const std::wstring& family) {
 void Renderer::invalidate_text_cache() {
     format_cache_.clear();
     layout_cache_.clear();
+    symbol_offset_cache_.clear();
 }
 
 void Renderer::fail_liquid_shader(const std::string& reason) {
